@@ -1,7 +1,8 @@
 use indexmap::IndexMap;
 
 use crate::games::gen6::rom::script::{self, Script};
-use crate::games::sm::naming::{interaction_line, label};
+use crate::games::sm::naming::{interaction_line, interaction_lines, label, nearest_door};
+use crate::games::sm::zones::{Record, WARP_DOOR};
 
 fn interaction() -> Script {
     let instructions = IndexMap::from([
@@ -55,16 +56,80 @@ fn test_conditional_or_non_message_callbacks_are_not_used_as_names() {
 }
 
 #[test]
+fn test_story_branches_keep_all_candidate_messages() {
+    let mut script = interaction();
+    script.instructions.insert(31, (53, vec![36]));
+    for (cell, instruction) in [
+        (32, (script::PUSH_CONSTANT, vec![1])),
+        (33, (script::PUSH_CONSTANT, vec![0])),
+        (34, (script::PUSH_CONSTANT, vec![5])),
+        (35, (script::PUSH_CONSTANT, vec![12])),
+        (36, (script::CALL, vec![56])),
+        (40, (script::PROC, vec![])),
+        (41, (script::PUSH_CONSTANT, vec![1])),
+        (42, (script::PUSH_CONSTANT, vec![0])),
+        (43, (script::PUSH_CONSTANT, vec![6])),
+        (44, (script::PUSH_CONSTANT, vec![12])),
+        (45, (script::CALL, vec![20])),
+        (47, (script::RETN, vec![])),
+    ] {
+        script.instructions.insert(cell, instruction);
+    }
+    script.order = script.instructions.keys().copied().collect();
+    script.order.sort_unstable();
+    assert_eq!(interaction_lines(&script, &[0xFD1CF919], 3), [5, 6]);
+}
+
+#[test]
 fn test_short_rom_descriptions_preserve_accents_and_non_latin_text() {
     assert_eq!(
         label("É um console\nde videogame!"),
-        Some("É um console de videogame!".into())
+        Some("console de videogame".into())
+    );
+    assert_eq!(
+        label("São as Frutas favoritas de Meowth!"),
+        Some("Frutas favoritas de Meowth".into())
+    );
+    assert_eq!(
+        label("É a tigela favorita de Meowth. Você trouxe ela lá de Kanto com você."),
+        Some("tigela favorita de Meowth".into())
+    );
+    assert_eq!(
+        label(
+            "É um fogão elétrico com tampo de vidro! Dá para cozinhar direto na superfície lisa!"
+        ),
+        Some("fogão elétrico com tampo de vidro".into())
+    );
+    assert_eq!(
+        label("Uma geladeira nova comprada aqui em Alola!"),
+        Some("geladeira nova comprada aqui em Alola".into())
     );
     assert_eq!(label("ポケモン"), Some("ポケモン".into()));
     assert_eq!(label("\0damaged"), None);
     assert_eq!(label("\u{1}"), None);
     assert_eq!(label(" \n "), None);
-    assert_eq!(label(&"x".repeat(181)), None);
+    assert_eq!(label(&"x".repeat(73)), None);
+}
+
+#[test]
+fn test_a_plate_names_only_one_nearby_door() {
+    let sign = Record {
+        x: 100.0,
+        z: 100.0,
+        zone: Some(7),
+        ..Default::default()
+    };
+    let door = |x, zone| Record {
+        x,
+        z: 100.0,
+        zone: Some(zone),
+        kind: WARP_DOOR,
+        ..Default::default()
+    };
+    let doors = [door(200.0, 7), door(700.0, 7), door(110.0, 8)];
+    assert_eq!(nearest_door(&sign, &doors), Some(&doors[0]));
+    let ambiguous = [door(150.0, 7), door(155.0, 7)];
+    assert_eq!(nearest_door(&sign, &ambiguous), None);
 }
 
 #[test]

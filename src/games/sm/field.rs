@@ -631,12 +631,12 @@ impl SunFieldReader {
                 .collect()
         };
         let mut out: Vec<Interactable> = Vec::new();
-        for item in shown.values() {
+        for item in group_exits(shown.values().cloned().collect()) {
             let (first, size) = turned_box(item.cell, item.size, self.turn.get());
             out.push(Interactable {
                 cell: first,
                 size,
-                ..item.clone()
+                ..item
             });
         }
         Ok(out)
@@ -984,6 +984,51 @@ impl SunFieldReader {
         let at = bounds.starts.partition_point(|&start| start <= address) as i64 - 1;
         at >= 0 && address + size <= bounds.blocks[at as usize].1
     }
+}
+
+fn beside(a: &Interactable, b: &Interactable) -> bool {
+    let a_end = (a.cell.0 + a.size.0 - 1, a.cell.1 + a.size.1 - 1);
+    let b_end = (b.cell.0 + b.size.0 - 1, b.cell.1 + b.size.1 - 1);
+    a.cell.0 <= b_end.0 + 1
+        && b.cell.0 <= a_end.0 + 1
+        && a.cell.1 <= b_end.1 + 1
+        && b.cell.1 <= a_end.1 + 1
+}
+
+/// Adjacent records of one transition are one exit. Ultra uses side-by-side door records and
+/// rows of records across some diagonal boundaries; listing each record separately is noise.
+pub(crate) fn group_exits(mut items: Vec<Interactable>) -> Vec<Interactable> {
+    let mut index = 0;
+    while index < items.len() {
+        let mut other = index + 1;
+        while other < items.len() {
+            let same = items[index].category == "exits"
+                && items[other].category == "exits"
+                && items[index].zone == items[other].zone
+                && items[index].home == items[other].home
+                && items[index].kind == items[other].kind
+                && items[index].code == items[other].code
+                && beside(&items[index], &items[other]);
+            if !same {
+                other += 1;
+                continue;
+            }
+            let joined = items.remove(other);
+            let first = (
+                items[index].cell.0.min(joined.cell.0),
+                items[index].cell.1.min(joined.cell.1),
+            );
+            let end = (
+                (items[index].cell.0 + items[index].size.0).max(joined.cell.0 + joined.size.0),
+                (items[index].cell.1 + items[index].size.1).max(joined.cell.1 + joined.size.1),
+            );
+            items[index].cell = first;
+            items[index].size = (end.0 - first.0, end.1 - first.1);
+            items[index].source = items[index].source.min(joined.source);
+        }
+        index += 1;
+    }
+    items
 }
 
 /// `a < b` on two `(float, int)` tuples as Python compares them: by the first items unless they

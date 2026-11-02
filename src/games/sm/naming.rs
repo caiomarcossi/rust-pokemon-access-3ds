@@ -6,7 +6,7 @@
 //! the verified message wrapper supply its label; cutscenes and ambiguous callbacks are left out.
 //! Player names retain priority through `core::names::Names::use_game`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use indexmap::IndexMap;
 
@@ -25,6 +25,10 @@ use crate::py::{self, Result};
 const FIELD_MODELS: &str = "a/2/0/0";
 const BATTLE_MODELS: &str = "a/0/9/4";
 const SPECIES: i64 = 60;
+const TRAINER_NAMES: i64 = 110;
+const TRAINER_CLASSES: i64 = 111;
+const TRAINER_DATA: &str = "a/1/0/6";
+const TRAINER_SCRIPT_BASE: i64 = 1000;
 const BATTLE_FILES: i64 = 9;
 // Hashed native identifier in Ultra's AMX native table, measured from the ROM's message wrapper.
 const SHOW_MESSAGE: i64 = 0xFD1CF919;
@@ -34,6 +38,8 @@ const PUSH_STACK: i64 = 190;
 pub struct AutomaticNames {
     pub sprites: IndexMap<i64, String>,
     pub places: IndexMap<(i64, i64), String>,
+    pub door_names: usize,
+    pub native_names: usize,
 }
 
 impl AutomaticNames {
@@ -41,10 +47,21 @@ impl AutomaticNames {
         if ![super::ULTRA_SUN, super::ULTRA_MOON].contains(&rom.title_id) {
             return Ok(Self::default());
         }
-        let text = SunText::load(rom, language, &[SPECIES])?;
+        let text = SunText::load(rom, language, &[SPECIES, TRAINER_NAMES, TRAINER_CLASSES])?;
         let species = &text.files[&SPECIES];
+        let mut sprites = pokemon_names(rom, species)?;
+        if let Some(zones) = zones {
+            for (model, name) in trainer_names(
+                rom,
+                zones,
+                &text.files[&TRAINER_NAMES],
+                &text.files[&TRAINER_CLASSES],
+            )? {
+                sprites.entry(model).or_insert(name);
+            }
+        }
         let mut out = Self {
-            sprites: pokemon_names(rom, species)?,
+            sprites,
             ..Self::default()
         };
         if let Some(zones) = zones {
@@ -65,6 +82,8 @@ impl AutomaticNames {
         let (event_start, event_spans) = garc_spans(rom, zones::EVENTS)?;
         let rooms = current().prefixed("ultra-zone-");
         let mut proposed: HashMap<(i64, i64), HashSet<String>> = HashMap::new();
+        let mut exit_fallbacks: HashMap<(i64, i64), String> = HashMap::new();
+        let mut by_native: HashMap<(i64, i64), Vec<((i64, i64), Option<String>)>> = HashMap::new();
         for (&area, records) in &zones.areas {
             // The eighth area file is ZS, one Pawn script per zone in the events' part order.
             let index = area * zones::AREA_FILES + 7;
@@ -90,10 +109,10 @@ impl AutomaticNames {
                     };
                     let place = rooms.get(&format!("{to:x}")).cloned().or(zones.place(to)?);
                     if let Some(place) = place.filter(|p| !p.is_empty()) {
-                        proposed
-                            .entry((zone, source(WARP_SOURCE, warp.x, warp.z)?))
-                            .or_default()
-                            .insert(own("ultra-exit-to", &[("place", &place)]));
+                        exit_fallbacks.insert(
+                            (zone, source(WARP_SOURCE, warp.x, warp.z)?),
+                            own("ultra-exit-to", &[("place", &place)]),
+                        );
                     }
                 }
                 let Some(body) = scripts.get(part) else {
@@ -120,16 +139,68 @@ impl AutomaticNames {
                     continue;
                 };
                 for thing in things {
-                    if let Some(line) = interaction_line(&script, &hashes, thing.code)
-                        && let Some(raw) = lines.get(line as usize)
-                        && let Some(label) = label(&plain(raw))
+                    let key = (zone, source(FURNITURE_SOURCE, thing.x, thing.z)?);
+                    let labels: HashSet<String> = interaction_lines(&script, &hashes, thing.code)
+                        .into_iter()
+                        .filter_map(|line| lines.get(line as usize))
+                        .filter_map(|raw| label(&plain(raw)))
+                        .collect();
+                    let name = (labels.len() == 1)
+                        .then(|| labels.iter().next().expect("one label").clone());
+                    if let Some(name) = &name {
+                        proposed.entry(key).or_default().insert(name.clone());
+                        if thing.script == 0
+                            && zones::SIGNS.contains(&thing.kind)
+                            && let Some(door) = nearest_door(thing, warps)
+                        {
+                            let door_key = (zone, source(WARP_SOURCE, door.x, door.z)?);
+                            let before = proposed.get(&door_key).map_or(0, HashSet::len);
+                            proposed.entry(door_key).or_default().insert(name.clone());
+                            if proposed.get(&door_key).map_or(0, HashSet::len) > before {
+                                self.door_names += 1;
+                            }
+                        }
+                    }
+                    if let Ok(Some((native, constant))) = script.native(thing.code)
+                        && let Some(&hash) = usize::try_from(native)
+                            .ok()
+                            .and_then(|native| hashes.get(native))
+                        && hash != SHOW_MESSAGE
                     {
-                        proposed
-                            .entry((zone, source(FURNITURE_SOURCE, thing.x, thing.z)?))
+                        by_native
+                            .entry((hash, constant))
                             .or_default()
-                            .insert(label);
+                            .push((key, name));
                     }
                 }
+            }
+        }
+        // A repeated native action is evidence that otherwise unnamed objects are the same kind.
+        // Propagate only one ROM-derived label, and only from at least two occurrences.
+        for occurrences in by_native.values() {
+            if occurrences.len() < 2 {
+                continue;
+            }
+            let labels: HashSet<String> = occurrences
+                .iter()
+                .filter_map(|(_, label)| label.clone())
+                .collect();
+            if labels.len() != 1 {
+                continue;
+            }
+            let label = labels.into_iter().next().expect("one native label");
+            for &(key, _) in occurrences {
+                if !proposed.contains_key(&key) {
+                    proposed.entry(key).or_default().insert(label.clone());
+                    self.native_names += 1;
+                }
+            }
+        }
+        // A plate is a more specific name than the destination fallback. Keep the fallback only
+        // where the ROM gave no direct, unambiguous name for that door.
+        for (key, name) in exit_fallbacks {
+            if proposed.get(&key).is_none_or(|names| names.len() != 1) {
+                proposed.insert(key, HashSet::from([name]));
             }
         }
         for (key, names) in proposed {
@@ -149,10 +220,221 @@ fn source(kind: i64, x: f64, z: f64) -> Result<i64> {
 
 pub(crate) fn label(text: &str) -> Option<String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    // A short interaction is a useful description; a long conversation or control-only line
-    // is not a name. Keep the game's words rather than guessing a noun in the player's language.
-    (!text.is_empty() && text.chars().count() <= 180 && !text.chars().any(char::is_control))
-        .then_some(text)
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    // Navigation needs a noun phrase, while pressing A already lets the game read the complete
+    // description. Keep only the first clause and remove common descriptive introductions.
+    let first = text
+        .split(['.', '!', '?', '。', '！', '？'])
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '“' | '”' | '「' | '」'));
+    let prefixes = [
+        "It is ",
+        "It's ",
+        "These are ",
+        "This is ",
+        "There is ",
+        "There are ",
+        "É um ",
+        "É uma ",
+        "É o ",
+        "É a ",
+        "São os ",
+        "São as ",
+        "Isto é ",
+        "Isso é ",
+        "Há um ",
+        "Há uma ",
+        "Há alguns ",
+        "Há algumas ",
+        "Há vários ",
+        "Há várias ",
+        "Há ",
+        "Tem um ",
+        "Tem uma ",
+        "São ",
+        "Tudo isto é ",
+        "Tudo isso é ",
+        "Parece que é ",
+        "Está passando um ",
+        "Está passando uma ",
+        "Está cheio de ",
+        "Está cheia de ",
+        "Você olhou o ",
+        "Você olhou a ",
+        "Es un ",
+        "Es una ",
+        "Son los ",
+        "Son las ",
+        "C'est un ",
+        "C'est une ",
+        "È un ",
+        "È una ",
+        "Das ist ",
+        "Dies ist ",
+    ];
+    let mut phrase = first;
+    for prefix in prefixes {
+        if phrase
+            .get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        {
+            phrase = phrase[prefix.len()..].trim();
+            break;
+        }
+    }
+    let articles = [
+        "a ", "an ", "the ", "um ", "uma ", "o ", "os ", "as ", "un ", "una ", "une ", "le ",
+        "la ", "les ", "il ", "lo ", "die ", "der ", "das ",
+    ];
+    for article in articles {
+        if phrase
+            .get(..article.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(article))
+        {
+            phrase = phrase[article.len()..].trim();
+            break;
+        }
+    }
+    let endings = [
+        " “",
+        " \"",
+        " Preço ",
+        " Pechincha ",
+        " Só $",
+        " Tire uma foto",
+        " Ruas seguras",
+    ];
+    if let Some(at) = endings
+        .iter()
+        .filter_map(|ending| phrase.find(ending))
+        .min()
+    {
+        phrase = phrase[..at].trim();
+    }
+    let clauses = [" estão ", " está ", " tem ", " traz ", " é um ", " é uma "];
+    if let Some(at) = clauses
+        .iter()
+        .filter_map(|clause| phrase.find(clause))
+        .min()
+    {
+        phrase = phrase[..at].trim();
+    }
+    for prefix in ["todo tipo de ", "algo escrito na ", "algo escrito no "] {
+        if phrase
+            .get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        {
+            phrase = phrase[prefix.len()..].trim();
+            break;
+        }
+    }
+    for ending in [" aqui", " ali", ", provavelmente"] {
+        if phrase
+            .get(phrase.len().saturating_sub(ending.len())..)
+            .is_some_and(|end| end.eq_ignore_ascii_case(ending))
+        {
+            phrase = phrase[..phrase.len() - ending.len()].trim();
+            break;
+        }
+    }
+    let characters = phrase.chars().count();
+    let words = phrase.split_whitespace().count();
+    let limit = if words <= 1 { 40 } else { 72 };
+    let starts_as_sentence = [
+        "Achados raros ",
+        "Vamos ",
+        "Você é ",
+        "Surfe ",
+        "Os melhores ",
+        "As melhores ",
+    ]
+    .iter()
+    .any(|start| {
+        phrase
+            .get(..start.len())
+            .is_some_and(|found| found.eq_ignore_ascii_case(start))
+    });
+    (!phrase.is_empty()
+        && characters <= limit
+        && words <= 10
+        && !phrase.contains("...")
+        && !phrase.ends_with(" de")
+        && !starts_as_sentence)
+        .then_some(phrase.to_string())
+}
+
+fn trainer_names(
+    rom: &Rom,
+    zones: &SunZones,
+    names: &[String],
+    classes: &[String],
+) -> Result<IndexMap<i64, String>> {
+    let trainers = crate::games::common::garc::garc_files(&rom.read(TRAINER_DATA)?)?;
+    let mut standing: HashMap<i64, Vec<i64>> = HashMap::new();
+    for area in zones.areas.values() {
+        for part in &area.trainers {
+            for record in part {
+                let id = record.script - TRAINER_SCRIPT_BASE;
+                let Some((data, name)) = usize::try_from(id)
+                    .ok()
+                    .and_then(|id| trainers.get(id).zip(names.get(id)))
+                else {
+                    continue;
+                };
+                // The event's script number is a trainer id only where the same id also names an
+                // actual trainer. This excludes unrelated callbacks in the same numeric range.
+                if label(name).is_none() {
+                    continue;
+                }
+                standing.entry(record.code).or_default().push(u16(data, 0)?);
+            }
+        }
+    }
+    let mut out = IndexMap::new();
+    for (model, found) in standing {
+        let unique: HashSet<i64> = found.iter().copied().collect();
+        if found.len() < 2 || unique.len() != 1 {
+            continue;
+        }
+        let class = *unique.iter().next().expect("one trainer class");
+        if let Some(name) = usize::try_from(class)
+            .ok()
+            .and_then(|class| classes.get(class))
+            && let Some(name) = label(name)
+        {
+            out.insert(model, name);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn nearest_door<'a>(
+    sign: &zones::Record,
+    warps: &'a [zones::Record],
+) -> Option<&'a zones::Record> {
+    let mut doors: Vec<(f64, &zones::Record)> = warps
+        .iter()
+        .filter(|warp| warp.kind == zones::WARP_DOOR && warp.zone == sign.zone)
+        .map(|warp| {
+            let dx = warp.x - sign.x;
+            let dz = warp.z - sign.z;
+            (dx * dx + dz * dz, warp)
+        })
+        .filter(|(distance, _)| *distance <= (6.0 * CELL) * (6.0 * CELL))
+        .collect();
+    doors.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let &(nearest, door) = doors.first()?;
+    if doors
+        .get(1)
+        .is_some_and(|(next, _)| *next < nearest + CELL * CELL)
+    {
+        None
+    } else {
+        Some(door)
+    }
 }
 
 fn model_tags(rom: &Rom, archive: &str, start: i64, span: (i64, i64)) -> Result<HashSet<i64>> {
@@ -279,27 +561,91 @@ fn message_wrapper(script: &Script, hashes: &[i64], target: i64) -> bool {
     }) && reaches_message(script, hashes, target, 4)
 }
 
-pub(crate) fn interaction_line(script: &Script, hashes: &[i64], code: i64) -> Option<i64> {
-    let case = script.cases().ok()?.get(&code).copied()?;
-    let callback = script.called(case).ok()??;
-    let cells = body(script, callback);
-    if cells.iter().any(|cell| {
-        let op = script.instructions[cell].0;
-        (script::JUMP..=65).contains(&op) || op == script::SWITCH
-    }) {
-        return None;
+fn reachable(script: &Script, start: i64) -> Vec<i64> {
+    let positions: HashMap<i64, usize> = script
+        .order
+        .iter()
+        .enumerate()
+        .map(|(index, &cell)| (cell, index))
+        .collect();
+    let mut queue = VecDeque::from([start]);
+    let mut seen = HashSet::new();
+    while let Some(cell) = queue.pop_front() {
+        if seen.len() >= 256 || !seen.insert(cell) {
+            continue;
+        }
+        let Some(&(op, ref args)) = script.instructions.get(&cell) else {
+            continue;
+        };
+        if [script::RET, script::RETN].contains(&op) {
+            continue;
+        }
+        let next = positions
+            .get(&cell)
+            .and_then(|index| script.order.get(index + 1))
+            .copied();
+        if (script::JUMP..=65).contains(&op) {
+            if let Some(offset) = args.first() {
+                queue.push_back(cell + offset / 4);
+            }
+            if op != script::JUMP
+                && let Some(next) = next
+            {
+                queue.push_back(next);
+            }
+        } else if op == script::SWITCH {
+            if let Some(next) = next
+                && let Some((case_op, operands)) = script.instructions.get(&next)
+                && *case_op == script::CASETBL
+                && let Some(&count) = operands.first()
+            {
+                for index in 0..count {
+                    if let Some(offset) = operands.get((3 + 2 * index) as usize) {
+                        queue.push_back(next + 3 + 2 * index + offset / 4);
+                    }
+                }
+            }
+        } else if let Some(next) = next {
+            queue.push_back(next);
+        }
     }
+    let mut out: Vec<i64> = seen.into_iter().collect();
+    out.sort_by_key(|cell| positions.get(cell).copied().unwrap_or(usize::MAX));
+    out
+}
+
+pub(crate) fn interaction_lines(script: &Script, hashes: &[i64], code: i64) -> Vec<i64> {
+    let Some(case) = script
+        .cases()
+        .ok()
+        .and_then(|cases| cases.get(&code).copied())
+    else {
+        return Vec::new();
+    };
+    let Some(callback) = script.called(case).ok().flatten() else {
+        return Vec::new();
+    };
+    let cells = reachable(script, callback);
     let mut messages = Vec::new();
-    for (index, &cell) in cells.iter().enumerate() {
+    let positions: HashMap<i64, usize> = script
+        .order
+        .iter()
+        .enumerate()
+        .map(|(index, &cell)| (cell, index))
+        .collect();
+    for &cell in &cells {
         let (op, args) = &script.instructions[&cell];
+        let Some(&index) = positions.get(&cell) else {
+            continue;
+        };
         if *op != script::CALL || args.len() != 1 || index < 4 {
             continue;
         }
-        if script.instructions[&cells[index - 1]] != (script::PUSH_CONSTANT, vec![12]) {
+        if script.instructions[&script.order[index - 1]] != (script::PUSH_CONSTANT, vec![12]) {
             continue;
         }
         let pushed: Vec<_> = (2..=4)
-            .map(|n| &script.instructions[&cells[index - n]])
+            .map(|n| &script.instructions[&script.order[index - n]])
             .collect();
         if pushed
             .iter()
@@ -316,7 +662,18 @@ pub(crate) fn interaction_line(script: &Script, hashes: &[i64], code: i64) -> Op
             messages.push(constants[0]);
         }
     }
-    // Several unrelated messages usually belong to a story sequence, not one object's label.
+    messages.sort_unstable();
+    messages.dedup();
+    if messages.len() <= 12 {
+        messages
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn interaction_line(script: &Script, hashes: &[i64], code: i64) -> Option<i64> {
+    let messages = interaction_lines(script, hashes, code);
     (messages.len() <= 2)
         .then(|| messages.first().copied())
         .flatten()

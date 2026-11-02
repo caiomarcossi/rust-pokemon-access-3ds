@@ -17,7 +17,7 @@ use crate::core::memory::{self, Cache, ExactCache, Memory, RpcMemory};
 use crate::core::rpc::{MAX_READ, Process, Rpc, UdpRpc};
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
-use crate::games::common::field::things::Field;
+use crate::games::common::field::things::{Field, Interactable};
 use crate::games::common::scenes::{Beat, Scene};
 use crate::games::common::session::Profile;
 use crate::games::sm::camera;
@@ -1583,4 +1583,29 @@ fn test_walking_between_two_zones_of_one_name_says_it_once() {
         profile.poll_field().unwrap();
     }
     assert_eq!(bedroom.recorder.spoken(), ["Route 1"]);
+}
+
+#[test]
+fn test_adjacent_records_to_one_destination_are_one_exit() {
+    let exit = |cell, source| Interactable {
+        zone: Some(40),
+        home: Some(20),
+        source,
+        code: zones::WARP_DOOR,
+        ..Interactable::new("exits", "door", cell)
+    };
+    let grouped = field::group_exits(vec![
+        exit((10, 10), 2),
+        exit((11, 10), 1),
+        exit((14, 10), 3),
+        Interactable {
+            zone: Some(41),
+            ..exit((12, 10), 4)
+        },
+    ]);
+    assert_eq!(grouped.len(), 3);
+    assert_eq!(
+        (grouped[0].cell, grouped[0].size, grouped[0].source),
+        ((10, 10), (2, 1), 1)
+    );
 }

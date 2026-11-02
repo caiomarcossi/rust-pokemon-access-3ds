@@ -95,9 +95,11 @@ pub fn start(rpc: Rc<dyn Rpc>, speech: Rc<Speech>, setup: Setup) -> Result<Sessi
         )?;
         if let Some(automatic) = automatic {
             (setup.log)(&format!(
-                "map names: {} model names, {} place descriptions",
+                "map names: {} model names, {} places, {} doors from plates, {} by native action",
                 automatic.sprites.len(),
-                automatic.places.len()
+                automatic.places.len(),
+                automatic.door_names,
+                automatic.native_names,
             ));
             let automatic = Rc::new(automatic);
             named.use_game(

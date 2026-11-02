@@ -180,6 +180,17 @@ fn route_1() -> SunZones {
             (zones::PERSON_MODEL, "<I", 0x43),
         ],
     );
+    let trainer = record(
+        zones::TRAINER_RECORD,
+        7,
+        25608.0,
+        13975.0,
+        0x19,
+        &[
+            (zones::TRAINER_MODEL, "<I", 0x4A),
+            (zones::TRAINER_SCRIPT, "<I", 0x2AB),
+        ],
+    );
     let sign = record(
         zones::THING_RECORD,
         2,
@@ -225,6 +236,10 @@ fn route_1() -> SunZones {
         (
             zones::PEOPLE,
             vec![part(vec![]), part(vec![(person, None, None)])],
+        ),
+        (
+            zones::TRAINERS,
+            vec![part(vec![]), part(vec![(trainer, None, None)])],
         ),
         (
             zones::THINGS,
@@ -345,6 +360,18 @@ fn test_people_are_read_with_their_models_in_their_part_s_zone() {
     assert_eq!(
         rom.record(AREA, zones::PEOPLE, 25608.0, 13975.0).unwrap(),
         None
+    );
+}
+
+#[test]
+fn test_trainers_are_read_with_their_models_and_scripts() {
+    let trainer = route_1()
+        .record(AREA, zones::TRAINERS, 25608.0, 13975.0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (trainer.code, trainer.script, trainer.number, trainer.zone),
+        (0x4A, 0x2AB, 0x19, Some(NORTH))
     );
 }
 

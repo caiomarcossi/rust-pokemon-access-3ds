@@ -183,6 +183,7 @@ pub struct Area {
     pub warps: Vec<Vec<Record>>,
     pub things: Vec<Vec<Record>>,
     pub people: Vec<Vec<Record>>,
+    pub trainers: Vec<Vec<Record>>,
     pub items: Vec<Vec<Record>>,
 }
 
@@ -309,6 +310,7 @@ impl SunZones {
                 WARPS => &found.warps,
                 THINGS => &found.things,
                 PEOPLE => &found.people,
+                TRAINERS => &found.trainers,
                 ITEMS => &found.items,
                 _ => return Err(Error::key(section.to_string())),
             },
@@ -362,6 +364,7 @@ pub(crate) fn area(data: &[u8]) -> Result<Area> {
         warps,
         things: section(THINGS, THING_RECORD, thing)?,
         people: section(PEOPLE, PERSON_RECORD, person)?,
+        trainers: section(TRAINERS, TRAINER_RECORD, trainer)?,
         items: section(ITEMS, ITEM_RECORD, item)?,
     })
 }
@@ -533,6 +536,20 @@ fn person(part: &[u8], at: i64, zone: Option<i64>) -> Result<Record> {
         zone,
         script: u32(part, at + PERSON_SCRIPT)?,
         code: u32(part, at + PERSON_MODEL)?,
+        number: u32(part, at + NUMBER)?,
+        ..Default::default()
+    })
+}
+
+fn trainer(part: &[u8], at: i64, zone: Option<i64>) -> Result<Record> {
+    let (x, z) = place(part, at)?;
+    Ok(Record {
+        x,
+        z,
+        shape: None,
+        zone,
+        script: u32(part, at + TRAINER_SCRIPT)?,
+        code: u32(part, at + TRAINER_MODEL)?,
         number: u32(part, at + NUMBER)?,
         ..Default::default()
     })
