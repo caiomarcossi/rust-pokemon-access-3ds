@@ -205,6 +205,57 @@ fn test_words_on_screen_are_heard_once_they_hold_for_a_poll() {
     assert_eq!(game.heard(), words(&[]));
 }
 
+/// Tile Puzzle's difficulty buttons slide in from the screen's edge over two polls, and heard
+/// as their words held, the button sliding out was heard with them, "Normal 5 stars Hard 2
+/// stars" (or_amie_tile_puzzle_play_again). Words new beside them wait with them, a poll at
+/// most. Sliding as their layout opens, as a level up's stats cascade in, they are heard as a
+/// screen arriving is (or_victory_road_boulders).
+#[test]
+fn test_words_sliding_in_hold_their_layout_back_a_poll() {
+    let mut game = Game::new();
+    let (_, group) = game.screen(BOTTOM);
+    let button = game.text_box(BOTTOM + 0x1000, group, "");
+    let note = game.text_box(BOTTOM + 0x1100, group, "");
+    let title = game.text_box(BOTTOM + 0x1200, group, "Select a difficulty level.");
+    game.place(title, (0.0, 100.0), 200.0, 12.5);
+    game.place(note, (0.0, -60.0), 60.0, 12.5);
+    game.sweep();
+    for _ in 0..4 {
+        game.heard();
+    }
+    game.write(button, "Normal");
+    game.write(note, "Best");
+    game.place(button, (-120.0, 0.0), 60.0, 12.5);
+    assert_eq!(game.heard(), words(&[]));
+    game.place(button, (-40.0, 0.0), 60.0, 12.5);
+    assert_eq!(game.heard(), words(&[]));
+    game.place(button, (0.0, 0.0), 60.0, 12.5);
+    let mut heard = game.heard();
+    heard.sort();
+    assert_eq!(heard, words(&[("Best", false), ("Normal", false)]));
+    let mut opening = Game::new();
+    let (_, group) = opening.screen(BOTTOM);
+    let stat = opening.text_box(BOTTOM + 0x1000, group, "ATTACK");
+    opening.place(stat, (100.0, 0.0), 60.0, 12.5);
+    opening.sweep();
+    assert_eq!(opening.heard(), words(&[]));
+    opening.place(stat, (50.0, 0.0), 60.0, 12.5);
+    assert_eq!(opening.heard(), words(&[("ATTACK", false)]));
+}
+
+/// Head It's "MISS!" bounces 5 units over the two polls it is up (as_amie_head_it).
+#[test]
+fn test_words_only_bobbing_are_heard_at_once() {
+    let mut game = Game::new();
+    let (_, group) = game.screen(BOTTOM);
+    let miss = game.text_box(BOTTOM + 0x1000, group, "MISS!");
+    game.place(miss, (30.0, -84.0), 30.0, 12.5);
+    game.sweep();
+    assert_eq!(game.heard(), words(&[]));
+    game.place(miss, (30.0, -89.0), 30.0, 12.5);
+    assert_eq!(game.heard(), words(&[("MISS!", false)]));
+}
+
 #[test]
 fn test_without_holding_words_on_screen_are_heard_at_once() {
     let (mut game, ..) = options();
@@ -873,6 +924,51 @@ fn test_a_contest_moves_hearts_are_counted() {
     );
 }
 
+/// or_amie_stars: Puzzle Wizard's five stars landed in the five slots, Easy's half star under
+/// the fifth; a rating of four and a half would show the half star alone there.
+#[test]
+fn test_a_ratings_half_star_counts_only_where_no_whole_one_covers_it() {
+    let slots = [-66.0, -38.0, -10.0, 18.0, 46.0];
+    let rating = |whole: usize, half_at: Option<usize>| -> String {
+        let picture = |r#box: i64, text: &str, left: f64| ScreenText {
+            parent: 0x200,
+            picture: true,
+            ..ScreenText::placed(r#box, text, false, left, left + 20.0, -98.0, 20.0)
+        };
+        let mut drawn: Vec<ScreenText> = slots[..whole]
+            .iter()
+            .enumerate()
+            .map(|(i, &left)| picture(0x200 + 4 * i as i64, pictures::STAR, left))
+            .collect();
+        if let Some(at) = half_at {
+            drawn.push(picture(0x300, pictures::HALF_STAR, slots[at]));
+        }
+        let counted: Vec<ScreenText> = screen::counted_stars(
+            &drawn
+                .into_iter()
+                .map(|piece| (piece.r#box, piece))
+                .collect(),
+        )
+        .unwrap()
+        .into_values()
+        .collect();
+        let [counted] = counted.try_into().unwrap();
+        counted.text
+    };
+
+    assert_eq!(rating(5, Some(4)), "5 stars");
+    assert_eq!(rating(4, Some(4)), "4 and a half stars");
+    assert_eq!(rating(0, Some(0)), "half a star");
+}
+
+/// or_amie_stars: an empty slot's corners were 00 00 00 3c, an earned star's ff ff ff ff; the
+/// empty ones are left unsaid.
+#[test]
+fn test_a_star_drawn_as_a_faint_black_shadow_is_not_earned() {
+    assert!(screen::shadow(&[0, 0, 0, 0x3C].repeat(4)));
+    assert!(!screen::shadow(&[0xFF; 16]));
+}
+
 /// The Pokéblock Case's star draws "TOUGH" touching Electro Ball's icon on its row, and it
 /// read "Coolness/Toughness" (movie33).
 #[test]
@@ -891,6 +987,25 @@ fn test_pictures_of_two_groups_side_by_side_are_two() {
     let mut texts: Vec<String> = found.into_values().map(|piece| piece.text).collect();
     texts.sort();
     assert_eq!(texts, ["Coolness", "Toughness"]);
+}
+
+/// Pokémon-Amie's results draw a count a digit a picture (or_amie_stars, spike 260): "11", not
+/// "1" said once nor "1/1".
+#[test]
+fn test_digits_drawn_side_by_side_are_one_number() {
+    let tens = ScreenText {
+        parent: 7,
+        picture: true,
+        ..ScreenText::placed(1, "1", false, -22.0, 0.0, 0.0, 44.0)
+    };
+    let ones = ScreenText {
+        parent: 7,
+        picture: true,
+        ..ScreenText::placed(2, "1", false, 0.0, 22.0, 0.0, 44.0)
+    };
+    let found = screen::side_by_side(&IndexMap::from([(1, tens), (2, ones)]));
+    let texts: Vec<String> = found.into_values().map(|piece| piece.text).collect();
+    assert_eq!(texts, ["11"]);
 }
 
 /// A summary hangs Appeal's hearts and Jamming's in one window (movie33).
@@ -1617,6 +1732,61 @@ fn test_two_icons_side_by_side_are_said_with_a_slash_between() {
         game.heard(),
         words(&[("TYPE", false), ("Bug/Water", false)])
     );
+}
+
+/// Tile Puzzle's difficulty buttons box each star of the best result in a Bounding pane of its
+/// own, and Easy read "Easy 1 star1 star1 star1 star1 star 1 star", the last Normal's first star
+/// peeking in at the screen's edge, 152 to 170 (as_amie_tile_puzzle_hard).
+#[test]
+fn test_stars_boxed_one_by_one_are_counted_by_their_button_and_only_wholly_on_screen() {
+    let mut game = Game::new();
+    let classes = FakeClasses::starting(game.memory.clone(), CODE.0 + 0x8000);
+    let (picture, bounding) = (
+        classes.add(lyt::PICTURE_CLASS),
+        classes.add(lyt::BOUNDING_CLASS),
+    );
+    let (_work, group) = game.screen(BOTTOM);
+    let (easy, normal) = (BOTTOM + 0x1000, BOTTOM + 0x6000);
+    game.fake.pane(easy, group);
+    game.fake.pane(normal, group);
+    let label = game.text_box(easy + 0x200, easy, "Easy");
+    game.place(label, (0.0, -30.0), 40.0, 12.5);
+    let mut stars: Vec<(i64, f64)> = (0..5).map(|i| (easy, -39.0 + 19.5 * i as f64)).collect();
+    stars.push((normal, 161.0));
+    let mut named: HashMap<i64, &str> = HashMap::new();
+    for (i, (button, x)) in stars.into_iter().enumerate() {
+        let r#box = BOTTOM + 0x2000 + 0x400 * i as i64;
+        game.fake.pane_with_vtable(r#box, button, Some(bounding));
+        game.fake
+            .pane_with_vtable(r#box + 0x200, r#box, Some(picture));
+        write_floats(
+            &game.memory,
+            r#box + 0x200,
+            &[
+                (lyt::X, x),
+                (lyt::Y, -52.0),
+                (lyt::WIDTH, 18.0),
+                (lyt::HEIGHT, 18.0),
+                (lyt::SCALE_X, 1.0),
+                (lyt::SCALE_Y, 1.0),
+            ],
+        );
+        game.memory
+            .write(r#box + 0x200 + lyt::PICTURE_COLOURS, &[0xFF; 16]);
+        game.memory.u32(r#box + lyt::CHILD_COUNT, &[1]);
+        named.insert(r#box + 0x200, pictures::STAR);
+    }
+    game.memory.u32(BOTTOM + 0x400 + lyt::CHILD_COUNT, &[1]);
+    game.memory.u32(group + lyt::CHILD_COUNT, &[2]);
+    game.memory.u32(easy + lyt::CHILD_COUNT, &[6]);
+    game.memory.u32(normal + lyt::CHILD_COUNT, &[1]);
+    game.reader = reader_with(
+        &game,
+        Rc::new(move |pane| Ok(named.get(&pane).map(|words| words.to_string()))),
+    );
+    game.sweep();
+    game.heard();
+    assert_eq!(game.heard(), words(&[("Easy", false), ("5 stars", false)]));
 }
 
 /// The Pokédex entry's group of Name holds its value and the type icon, and moved after the

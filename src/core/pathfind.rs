@@ -16,7 +16,8 @@
 //! does, and a leg a word to say it by: "Surf 12 south".
 //!
 //! Bound by:
-//! - ADR-0024: a turn costs as much as a step.
+//! - ADR-0024: a turn costs as much as a step, and of ways as cheap the one whose legs run longest
+//!   first is said.
 
 use std::cell::{Cell as Slot, RefCell};
 use std::cmp::{Ordering, Reverse};
@@ -27,7 +28,8 @@ use std::hash::Hash;
 use indexmap::IndexMap;
 
 use crate::core::words::{own, said};
-use crate::games::common::field::guide::Held;
+use crate::games::common::field::climb::Held;
+use crate::games::common::field::things::{TELEPORTER, kind_said};
 use crate::py::{self, Error, Result};
 
 pub type Cell = (i64, i64);
@@ -141,13 +143,19 @@ pub struct Leg {
     pub end: i64,
     /// What the leg is walked with, said before it: "Surf". "" on foot.
     pub how: String,
-    /// The handholds climbed in place before and after it, where it is the guide's subclass
-    /// `Held`: None for a plain `Leg`. A field here, as Python's `isinstance(leg, Held)` is
-    /// `held.is_some()`, so a list of legs can hold both.
+    /// The handholds climbed in place before and after it, where it is the climbing walls'
+    /// subclass `Held`: None for a plain `Leg`. A field here, as Python's `isinstance(leg, Held)`
+    /// is `held.is_some()`, so a list of legs can hold both.
     pub held: Option<Held>,
-    /// Whether it is the guide's subclass `Vined`, the step that grabs a vine and its ride:
+    /// Whether it is the vines' subclass `Vined`, the step that grabs a vine and its ride:
     /// Python's `isinstance(leg, Vined)`.
     pub vined: bool,
+    /// Whether it is the teleporters' subclass `Teleported`: Python's `isinstance(leg,
+    /// Teleported)`. A teleport, the step from a teleporter to where it puts the player, as a leg
+    /// of its own: "6 north, teleporter, 2 east". Nothing is said as the player stands on the
+    /// teleporter: the game is moving them, and the leg after it is said where it puts them
+    /// (spike 258).
+    pub teleported: bool,
 }
 
 impl Leg {
@@ -160,6 +168,21 @@ impl Leg {
             how: String::new(),
             held: None,
             vined: false,
+            teleported: false,
+        }
+    }
+
+    /// Where it is a `traversal.Leap`, a leg a traversal carries the player across in one move,
+    /// a vine's or a teleporter's, its class's `more`: the message saying how many more there
+    /// are, "then 3 more teleporters". None for any other leg: Python's `isinstance(leg, Leap)`
+    /// is `more().is_some()`.
+    pub fn more(&self) -> Option<&'static str> {
+        if self.vined {
+            Some("p-more-vines")
+        } else if self.teleported {
+            Some("p-more-teleporters")
+        } else {
+            None
         }
     }
 }
@@ -182,6 +205,10 @@ impl fmt::Display for Leg {
                     ]
                 )
             );
+        }
+        if self.teleported {
+            // `Teleported.__str__`.
+            return write!(f, "{}", kind_said(TELEPORTER));
         }
         if !self.how.is_empty() {
             return write!(
@@ -217,33 +244,66 @@ fn slant(step: Cell) -> Option<&'static str> {
         .map(|&(name, _)| name)
 }
 
-/// What a step can change on the way besides where the player is: how far each of Fortree Gym's
-/// rotating doors has turned (`find`'s `through`).
-pub type Turns = Vec<i64>;
+/// What a step can change on the way besides where the player is, the game's to say (`find`'s
+/// `through`): whether they ride a Pokémon, hold a vine, how far each of Fortree Gym's rotating doors
+/// has turned, the floor they walk on.
+pub type State = Vec<i64>;
 
-/// A cell, the way the player came into it ("" at the start), and the turns behind them.
-type State<'a> = (Cell, &'a str, Turns);
+/// One cell of a way, with the state the player is in there (`State`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub cell: Cell,
+    pub state: State,
+}
+
+/// Where a search stands: a cell, the way the player came into it ("" at the start), and their
+/// state there.
+type Node<'a> = (Cell, &'a str, State);
 /// Where every goal leads once facing its way is paid for.
-const ARRIVED: State<'static> = ((0, 0), "arrived", Vec::new());
+const ARRIVED: Node<'static> = ((0, 0), "arrived", Vec::new());
 
 /// `find`'s arguments after `box`, each as the Python defaults it: pass what differs with
 /// `..Options::default()`. A callable that is None is the Python's default lambda.
-#[derive(Default)]
 pub struct Options<'a> {
     pub heading: &'a str,
     pub ledge: Option<&'a dyn Fn(Cell) -> Result<Option<&'static str>>>,
     pub toll: Option<&'a dyn Fn(Cell, Cell) -> Result<i64>>,
     pub closest: bool,
     pub joined: Option<&'a dyn Fn(Cell, Cell) -> Result<bool>>,
-    pub turns: Turns,
-    pub through: Option<&'a dyn Fn(&[i64], Cell, Cell) -> Result<Option<Turns>>>,
+    pub state: State,
+    pub through: Option<&'a dyn Fn(&[i64], Cell, Cell) -> Result<Option<State>>>,
     pub over: Option<&'a dyn Fn(Cell) -> Result<bool>>,
     pub arrives: Option<&'a dyn Fn(Cell, &[i64]) -> Result<bool>>,
-    pub carry: Option<&'a dyn Fn(Cell) -> Result<Option<&'static str>>>,
+    pub carry: Option<&'a dyn Fn(Cell, &[i64]) -> Result<Option<&'static str>>>,
     pub slants: Option<&'a dyn Fn(Cell, Cell) -> Result<bool>>,
     pub slide: Option<&'a dyn Fn(Cell) -> Result<bool>>,
-    pub stops: Option<&'a dyn Fn(Cell, &[i64]) -> bool>,
+    pub stops: Option<&'a dyn Fn(Cell, &[i64]) -> Result<bool>>,
     pub leap: Option<&'a dyn Fn(&[i64], Cell) -> Option<Cell>>,
+    pub straight: bool,
+    pub diagonal: bool,
+}
+
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Options {
+            heading: "",
+            ledge: None,
+            toll: None,
+            closest: false,
+            joined: None,
+            state: Vec::new(),
+            through: None,
+            over: None,
+            arrives: None,
+            carry: None,
+            slants: None,
+            slide: None,
+            stops: None,
+            leap: None,
+            straight: true,
+            diagonal: false,
+        }
+    }
 }
 
 /// The way of the compass `going` is, as `STEPS` holds it, or "" where it is none: a diagonal,
@@ -280,7 +340,7 @@ impl<K: Hash + Eq, V: Copy> Cached<K, V> {
 /// share, so the order is total and any min-heap pops the entries in the order `heapq` does.
 struct Entry<'a> {
     key: (i64, i64, i64),
-    state: State<'a>,
+    node: Node<'a>,
 }
 
 impl PartialEq for Entry<'_> {
@@ -303,13 +363,17 @@ impl Ord for Entry<'_> {
     }
 }
 
-/// The cheapest path from `start` to any of `goals`, both ends included, or None when none
-/// can be walked inside `box`; with `closest`, the cheapest path to the cell nearest the goals
-/// of all those it can reach instead, which is `start` alone where none is nearer, and whether
-/// it got there is whether it ends in `goals`. `goals` maps each cell to the way the player
-/// should face on it, or None for any way. `start` is never asked about: the player is already
-/// standing on it. Nor is a goal: a door is walked round on the way to anything else, and into
-/// when it is the goal. `heading` is the way the player is walking, "" when that is not known.
+/// The cheapest path from `start` to any of `goals`, both ends included, each cell with the
+/// player's state there, or None when none can be walked inside `box`; with `closest`, the
+/// cheapest path to the cell nearest the goals of all those it can reach instead, which is
+/// `start` alone where none is nearer, and whether it got there is whether it ends in `goals`.
+/// `state` is the player's at `start`, and a jump's cells have the state it starts with, which
+/// a jump keeps. Its callers read the state the search found rather than walk the way again,
+/// and a caller wanting the cells takes them from it (`cells`). `goals` maps each cell to the
+/// way the player should face on it, or None for any way. `start` is never asked about: the
+/// player is already standing on it. Nor is a goal: a door is walked round on the way to
+/// anything else, and into when it is the goal. `heading` is the way the player is walking, ""
+/// when that is not known.
 ///
 /// `ledge` says which way a cell goes down, or None. A cell that cannot be walked is a ledge,
 /// crossed that way only, from the cell before it to the cell after, which must be walkable,
@@ -317,8 +381,9 @@ impl Ord for Entry<'_> {
 /// cell that can is a slope, stepped onto, along and off only the way it goes down. `over` says
 /// which cells that cannot be walked are crossed as a ledge is, but either way: the strip of
 /// shore Surf jumps the player over, getting on the water and off it. `carry` says which way a
-/// cell carries the player, a current: entered any way, and left only that way, a cell at a time,
-/// unless the cell that way cannot be walked. The player does not turn there, so the turns it
+/// cell stood in with `state` carries the player, a current, or a belt on its floor: entered any
+/// way, and left only that way, a cell at a time, unless the cell that way cannot be walked. The
+/// player does not turn there, so the turns it
 /// makes cost nothing. `slide` says which cells are ice: entered any way, and left only the way
 /// the player came in, unless the cell that way cannot be walked, where they stop and step off
 /// any way; a goal is reached only where a slide stops. `slants` says whether a step between
@@ -331,41 +396,49 @@ impl Ord for Entry<'_> {
 /// `joined` whether a step between two cells side by side can be taken at all: one off a
 /// platform onto the ground far below cannot, where both cells can be stood in.
 ///
-/// `through` is what a step does to `turns`, the state of what the player's steps turn: the
-/// turns after it, or None where it cannot be taken. Fortree Gym's doors turn as an arm is
-/// walked into, and whether the next can be depends on how each has turned, so the search is
-/// over every way they can be turned on the way as well. Which floor the player is on is such
-/// a state too, where one floor lies over another, and `arrives` says whether a cell stood on
-/// with `turns` is on the goals' floor: a goal is reached only there, not on the floor above
-/// it, and with `closest` the nearest cell on it comes before any nearer on another. `stops`
-/// says whether the player can stop on a cell with `turns` at all, every one where it is None:
+/// `through` is what a step does to `state`: the state after it, or None where it cannot be
+/// taken. Fortree Gym's doors turn as an arm is walked into, and whether the next can be depends
+/// on how each has turned, so the search is over every way they can be turned on the way as
+/// well. Which floor the player is on is such a state too, where one floor lies over another,
+/// and `arrives` says whether a cell stood on with `state` is on the goals' floor: a goal is
+/// reached only there, not on the floor above it, and with `closest` the nearest cell on it
+/// comes before any nearer on another. `stops`
+/// says whether the player can stop on a cell with `state` at all, every one where it is None:
 /// one a grind rail is carrying them along cannot, nor a vine's they hold, and no way ends
 /// there, at a goal or short of one. With Shalour Gym's centre shut, P to the gym leader's spot
 /// said "grind the rail 5 west, then can't continue", the cell 5 along a rail of 14 being the
 /// nearest the centre (spike 247).
 ///
-/// `leap` says where the player in a cell with `turns` is carried in one move, or None: there,
+/// `leap` says where the player in a cell with `state` is carried in one move, or None: there,
 /// and nowhere else, the one move from it, a step's worth and a turn, with no way of its own and
-/// through `through` for its turns. A vine in Coumarine Gym, grabbed from beside it, carries the
+/// through `through` for its state. A vine in Coumarine Gym, grabbed from beside it, carries the
 /// player up or down a level or across a gap, landing beside its other end (spike 250).
 ///
 /// A* over (cell, heading), since a turn has a price and the same cell entered two ways is two
 /// different places to go on from. The estimate is the distance to the goals' box, which never
-/// overstates, so the first goal reached is the cheapest.
+/// overstates, so the first goal reached is the cheapest; the search goes on from every place
+/// no dearer, so it knows every cheapest way into each, and says the one `_chosen`'s rule
+/// picks, whatever order it went in. `straight` says the way is no
+/// shorter than that distance; where `leap` can carry the player further than its price, as a
+/// teleporter across Laverre Gym does for four, it is False, and the search goes by cost alone.
+/// `diagonal` says a step can be diagonal (`slants`), closing one cell each way for a step's
+/// price, so the estimate counts the further of the two alone: counting both, it overstated, and
+/// a way across Santalune Gym's web or along Lumiose's slanted streets might not have been the
+/// cheapest (Orion, 2026-10-30).
 pub fn find(
     start: Cell,
     goals: &IndexMap<Cell, Option<&'static str>>,
     walkable: &dyn Fn(Cell) -> Result<bool>,
     r#box: Box,
     options: &Options,
-) -> Result<Option<Vec<Cell>>> {
+) -> Result<Option<Vec<Step>>> {
     let Options {
         heading,
         ledge,
         toll,
         closest,
         joined,
-        turns,
+        state,
         through,
         over,
         arrives,
@@ -374,6 +447,8 @@ pub fn find(
         slide,
         stops,
         leap,
+        straight,
+        diagonal,
     } = options;
     if goals.is_empty() {
         return Ok(None);
@@ -387,7 +462,7 @@ pub fn find(
     let over_cache: Cached<Cell, bool> = Cached::new();
     let toll_cache: Cached<(Cell, Cell), i64> = Cached::new();
     let joined_cache: Cached<(Cell, Cell), bool> = Cached::new();
-    let carry_cache: Cached<Cell, Option<&'static str>> = Cached::new();
+    let carry_cache: Cached<(Cell, State), Option<&'static str>> = Cached::new();
     let slants_cache: Cached<(Cell, Cell), bool> = Cached::new();
     let slide_cache: Cached<Cell, bool> = Cached::new();
     let down = |cell: Cell| {
@@ -414,9 +489,9 @@ pub fn find(
             None => Ok(true),
         })
     };
-    let carry = |cell: Cell| {
-        carry_cache.get(cell, || match carry {
-            Some(carry) => carry(cell),
+    let carry = |cell: Cell, state: &[i64]| {
+        carry_cache.get((cell, state.to_vec()), || match carry {
+            Some(carry) => carry(cell, state),
             None => Ok(None),
         })
     };
@@ -433,9 +508,9 @@ pub fn find(
         })
     };
 
-    let arrives = |cell: Cell, turns: &[i64]| -> Result<bool> {
+    let arrives = |cell: Cell, state: &[i64]| -> Result<bool> {
         match arrives {
-            Some(arrives) => arrives(cell, turns),
+            Some(arrives) => arrives(cell, state),
             None => Ok(true),
         }
     };
@@ -443,6 +518,21 @@ pub fn find(
     let estimate = |cell: Cell| -> i64 {
         STEP * ((reach.west - cell.0).max(0).max(cell.0 - reach.east)
             + (reach.north - cell.1).max(0).max(cell.1 - reach.south))
+    };
+
+    let left = |cell: Cell| -> i64 {
+        // The least the way on can cost: a step a cell, a diagonal closing one each way.
+        if !*straight {
+            return 0;
+        }
+        if !*diagonal {
+            return estimate(cell);
+        }
+        STEP * (reach.west - cell.0)
+            .max(0)
+            .max(cell.0 - reach.east)
+            .max(reach.north - cell.1)
+            .max(cell.1 - reach.south)
     };
 
     let can_walk = |cell: Cell| {
@@ -454,31 +544,41 @@ pub fn find(
         })
     };
 
-    let first: State = (start, heading, turns.clone());
-    let mut spent: HashMap<State, i64> = HashMap::from([(first.clone(), 0)]);
-    let mut came: HashMap<State, State> = HashMap::new();
-    let mut done: HashSet<State> = HashSet::new();
+    let first: Node = (start, heading, state.clone());
+    let mut spent: HashMap<Node, i64> = HashMap::from([(first.clone(), 0)]);
+    let mut came: HashMap<Node, Vec<Node>> = HashMap::new();
+    let mut done: HashSet<Node> = HashSet::new();
     let mut order: i64 = 0;
     let mut frontier: BinaryHeap<Entry> = BinaryHeap::new();
     frontier.push(Entry {
-        key: (estimate(start), 0, order),
-        state: first.clone(),
+        key: (left(start), 0, order),
+        node: first.clone(),
     });
     order += 1;
     // On the goals' floor first, then nearest the goals' box, then cheapest: the box is the
     // goals for an edge's gap or a cell beside a thing, which is what a way that falls short is
     // walked to, and the floor under a thing is not beside it.
-    let mut nearest = (!arrives(start, turns)?, estimate(start), 0, first);
-    while let Some(Entry { state, .. }) = frontier.pop() {
-        if state == ARRIVED {
-            return Ok(Some(back(&came, &came[&ARRIVED])));
+    let mut nearest = (!arrives(start, state)?, estimate(start), 0, first.clone());
+    // Python's `math.inf`: none found yet.
+    let mut best: Option<i64> = None;
+    while let Some(Entry { key, node }) = frontier.pop() {
+        let priced = key.0;
+        if best.is_some_and(|best| priced > best) {
+            break;
         }
-        if done.contains(&state) {
+        if node == ARRIVED {
+            // Every place as cheap as the way found is gone on from, so each of them knows every
+            // way into it that costs no more: the way said is then the same whatever order the
+            // search went in (`_chosen`).
+            best = Some(spent[&ARRIVED]);
             continue;
         }
-        done.insert(state.clone());
-        let (cell, going, turned) = (state.0, state.1, &state.2);
-        let cost = spent[&state];
+        if done.contains(&node) {
+            continue;
+        }
+        done.insert(node.clone());
+        let (cell, going, now) = (node.0, node.1, &node.2);
+        let cost = spent[&node];
         let way = compass_way(going);
         let sliding = if !way.is_empty() && slide(cell)? {
             way
@@ -491,15 +591,20 @@ pub fn find(
             let (dx, dz) = step_of(sliding)?;
             can_walk((cell.0 + dx, cell.1 + dz))?
         };
-        if !past && stops.is_none_or(|stops| stops(cell, turned)) {
-            // `min` keeps the first of equals, so a later state replaces it only by being less,
+        if !past
+            && match stops {
+                None => true,
+                Some(stops) => stops(cell, now)?,
+            }
+        {
+            // `min` keeps the first of equals, so a later node replaces it only by being less,
             // and between equal estimates and costs the states themselves are compared, as tuples.
-            let candidate = (!arrives(cell, turned)?, estimate(cell), cost, state.clone());
+            let candidate = (!arrives(cell, now)?, estimate(cell), cost, node.clone());
             if candidate < nearest {
                 nearest = candidate;
             }
             if let Some(&face) = goals.get(&cell)
-                && arrives(cell, turned)?
+                && arrives(cell, now)?
             {
                 let arrived = cost
                     + if face.is_some_and(|way| way != going) {
@@ -507,21 +612,22 @@ pub fn find(
                     } else {
                         0
                     };
-                if arrived < spent.get(&ARRIVED).copied().unwrap_or(arrived + 1) {
-                    spent.insert(ARRIVED, arrived);
-                    came.insert(ARRIVED, state.clone());
-                    frontier.push(Entry {
-                        key: (arrived, 0, order),
-                        state: ARRIVED,
-                    });
-                    order += 1;
-                }
+                relax(
+                    &mut spent,
+                    &mut came,
+                    ARRIVED,
+                    arrived,
+                    &node,
+                    &mut frontier,
+                    0,
+                    &mut order,
+                )?;
             }
         }
-        let carried = carry(cell)?;
+        let carried = carry(cell, now)?;
         onward(
             cell,
-            turned,
+            now,
             &can_walk,
             &r#box,
             &down,
@@ -533,7 +639,7 @@ pub fn find(
             sliding,
             *leap,
             &mut |direction, step, steps, after| {
-                let onward: State = (step, direction, after);
+                let onward: Node = (step, direction, after);
                 // Python's `going != direction != carried`: both inequalities, chained.
                 let turn = if !going.is_empty() && going != direction && carried != Some(direction)
                 {
@@ -542,25 +648,142 @@ pub fn find(
                     0
                 };
                 let price = cost + STEP * steps + turn + toll(cell, step)?;
-                if price < spent.get(&onward).copied().unwrap_or(price + 1) {
-                    spent.insert(onward.clone(), price);
-                    came.insert(onward.clone(), state.clone());
-                    let left = estimate(step);
-                    frontier.push(Entry {
-                        key: (price + left, left, order),
-                        state: onward,
-                    });
-                    order += 1;
-                }
-                Ok(())
+                relax(
+                    &mut spent,
+                    &mut came,
+                    onward,
+                    price,
+                    &node,
+                    &mut frontier,
+                    left(step),
+                    &mut order,
+                )
             },
         )?;
     }
+    if spent.contains_key(&ARRIVED) {
+        let chosen = chosen(&came, &first, &ARRIVED)?;
+        return Ok(Some(back(&chosen, &chosen[&ARRIVED])));
+    }
     Ok(if *closest {
-        Some(back(&came, &nearest.3))
+        Some(back(&chosen(&came, &first, &nearest.3)?, &nearest.3))
     } else {
         None
     })
+}
+
+/// Note a way into `onward` from `node` at `price`: the cheapest yet, or as cheap as the
+/// cheapest, which is kept beside it.
+#[allow(clippy::too_many_arguments)]
+fn relax<'a>(
+    spent: &mut HashMap<Node<'a>, i64>,
+    came: &mut HashMap<Node<'a>, Vec<Node<'a>>>,
+    onward: Node<'a>,
+    price: i64,
+    node: &Node<'a>,
+    frontier: &mut BinaryHeap<Entry<'a>>,
+    left: i64,
+    order: &mut i64,
+) -> Result<()> {
+    match spent.get(&onward).copied() {
+        Some(was) if price >= was => {
+            if price == was {
+                let into = came
+                    .get_mut(&onward)
+                    .ok_or_else(|| Error::key(format!("{onward:?}")))?;
+                if !into.contains(node) {
+                    into.push(node.clone());
+                }
+            }
+        }
+        _ => {
+            spent.insert(onward.clone(), price);
+            came.insert(onward.clone(), vec![node.clone()]);
+            frontier.push(Entry {
+                key: (price + left, left, *order),
+                node: onward,
+            });
+            *order += 1;
+        }
+    }
+    Ok(())
+}
+
+/// The way from `first` to `end` among the cheapest, as `_back` reads it: at each place, on the
+/// way the player is going where a cheapest way goes on so, and else the way a cheapest way goes
+/// on straight furthest, the first of `STEPS` and `DIAGONALS` where two go as far. So of ways
+/// that cost the same P says the one whose legs run longest first, "5 east, 2 north", by a rule
+/// of its own rather than the order the search went in: any search that finds every cheapest way
+/// into each place says the same way (Orion, 2026-10-30).
+fn chosen<'a>(
+    came: &HashMap<Node<'a>, Vec<Node<'a>>>,
+    first: &Node<'a>,
+    end: &Node<'a>,
+) -> Result<HashMap<Node<'a>, Node<'a>>> {
+    // A set only tested and iterated to fill lists each of which `min` reads whole.
+    let mut on: HashSet<Node> = HashSet::from([end.clone()]);
+    let mut todo: Vec<Node> = vec![end.clone()];
+    while let Some(one) = todo.pop() {
+        for was in came.get(&one).into_iter().flatten() {
+            if !on.contains(was) {
+                on.insert(was.clone());
+                todo.push(was.clone());
+            }
+        }
+    }
+    let mut onward: HashMap<Node, Vec<Node>> = HashMap::new();
+    for node in &on {
+        for was in came.get(node).into_iter().flatten() {
+            onward.entry(was.clone()).or_default().push(node.clone());
+        }
+    }
+
+    // How far a cheapest way goes on straight from `one`, the way it was entered.
+    let run = |one: &Node<'a>| -> i64 {
+        let mut one = one.clone();
+        let mut out = 1;
+        loop {
+            let straight = onward
+                .get(&one)
+                .into_iter()
+                .flatten()
+                .filter(|next| next.1 == one.1 && !one.1.is_empty())
+                .min();
+            match straight {
+                None => return out,
+                Some(next) => {
+                    one = next.clone();
+                    out += 1;
+                }
+            }
+        }
+    };
+    let order = |way: &str| -> i64 {
+        STEPS
+            .iter()
+            .chain(DIAGONALS.iter())
+            .position(|(known, _)| *known == way)
+            .map_or(0, |i| i as i64)
+    };
+
+    let mut out: HashMap<Node, Node> = HashMap::new();
+    let mut node = first.clone();
+    while node != *end {
+        let going = node.1;
+        let ahead = onward
+            .get(&node)
+            .ok_or_else(|| Error::key(format!("{node:?}")))?
+            .iter()
+            .min_by(|a, b| {
+                let key = |one: &Node<'a>| ((one.1 != going), -run(one), order(one.1), one.clone());
+                key(a).cmp(&key(b))
+            })
+            .expect("a cheapest way goes on from each place on it")
+            .clone();
+        out.insert(ahead.clone(), node);
+        node = ahead;
+    }
+    Ok(out)
 }
 
 /// Each move from `cell` as `find` takes them: its way, where it lands, and how many cells
@@ -622,32 +845,32 @@ fn moves(
     Ok(())
 }
 
-/// Each move a search takes from `cell` with `turned`, `find`'s and `reached`'s alike: its
-/// way, where it lands, how many cells on, and the turns after it (`through`), as they were
+/// Each move a search takes from `cell` in state `now`, `find`'s and `reached`'s alike: its
+/// way, where it lands, how many cells on, and the state after it (`through`), as it was
 /// over a jump; a move `through` refuses is not taken. Where `leap` carries the player, that is
 /// the one move, with no way.
 #[allow(clippy::too_many_arguments)]
 fn onward(
     cell: Cell,
-    turned: &[i64],
+    now: &[i64],
     can_walk: &dyn Fn(Cell) -> Result<bool>,
     r#box: &Box,
     down: &dyn Fn(Cell) -> Result<Option<&'static str>>,
     over: &dyn Fn(Cell) -> Result<bool>,
     joined: &dyn Fn(Cell, Cell) -> Result<bool>,
-    carry: &dyn Fn(Cell) -> Result<Option<&'static str>>,
-    through: Option<&dyn Fn(&[i64], Cell, Cell) -> Result<Option<Turns>>>,
+    carry: &dyn Fn(Cell, &[i64]) -> Result<Option<&'static str>>,
+    through: Option<&dyn Fn(&[i64], Cell, Cell) -> Result<Option<State>>>,
     slants: &dyn Fn(Cell, Cell) -> Result<bool>,
     sliding: &'static str,
     leap: Option<&dyn Fn(&[i64], Cell) -> Option<Cell>>,
-    each: &mut dyn FnMut(&'static str, Cell, i64, Turns) -> Result<()>,
+    each: &mut dyn FnMut(&'static str, Cell, i64, State) -> Result<()>,
 ) -> Result<()> {
     if let Some(leap) = leap
-        && let Some(to) = leap(turned, cell)
+        && let Some(to) = leap(now, cell)
     {
         let after = match through {
-            None => Some(turned.to_vec()),
-            Some(through) => through(turned, cell, to)?,
+            None => Some(now.to_vec()),
+            Some(through) => through(now, cell, to)?,
         };
         if let Some(after) = after
             && can_walk(to)?
@@ -663,13 +886,13 @@ fn onward(
         down,
         over,
         joined,
-        carry,
+        &|one| carry(one, now),
         slants,
         sliding,
         &mut |direction, step, steps| {
             let after = match through {
-                Some(through) if steps != 2 => through(turned, cell, step)?,
-                _ => Some(turned.to_vec()),
+                Some(through) if steps != 2 => through(now, cell, step)?,
+                _ => Some(now.to_vec()),
             };
             if let Some(after) = after {
                 each(direction, step, steps, after)?;
@@ -686,17 +909,17 @@ pub struct Reach<'a> {
     pub joined: Option<&'a dyn Fn(Cell, Cell) -> Result<bool>>,
     pub over: Option<&'a dyn Fn(Cell) -> Result<bool>>,
     pub ends: Option<&'a dyn Fn(Cell) -> Result<bool>>,
-    pub carry: Option<&'a dyn Fn(Cell) -> Result<Option<&'static str>>>,
-    pub turns: Turns,
-    pub through: Option<&'a dyn Fn(&[i64], Cell, Cell) -> Result<Option<Turns>>>,
+    pub carry: Option<&'a dyn Fn(Cell, &[i64]) -> Result<Option<&'static str>>>,
+    pub state: State,
+    pub through: Option<&'a dyn Fn(&[i64], Cell, Cell) -> Result<Option<State>>>,
     pub slants: Option<&'a dyn Fn(Cell, Cell) -> Result<bool>>,
     pub slide: Option<&'a dyn Fn(Cell) -> Result<bool>>,
-    pub stops: Option<&'a dyn Fn(Cell, &[i64]) -> bool>,
+    pub stops: Option<&'a dyn Fn(Cell, &[i64]) -> Result<bool>>,
     pub leap: Option<&'a dyn Fn(&[i64], Cell) -> Option<Cell>>,
 }
 
-/// Every cell inside `box` a way from `start` can end on, by `find`'s moves, with each state
-/// of `turns` it can be reached in (`through`, as `find` has them): a cell that can be walked, or
+/// Every cell inside `box` a way from `start` can end on, by `find`'s moves, with each
+/// `node` it can be reached in (`through`, as `find` has them): a cell that can be walked, or
 /// one of `ends`, which a way may step into and not on from, as `find` steps into a goal it would
 /// walk round on the way to anything else. What `find` would reach from `start`, found once for
 /// every goal at a time. On ice (`slide`), the way the player slides is part of where they are,
@@ -708,11 +931,11 @@ pub fn reached(
     walkable: &dyn Fn(Cell) -> Result<bool>,
     r#box: Box,
     options: &Reach,
-) -> Result<IndexMap<Cell, HashSet<Turns>>> {
+) -> Result<IndexMap<Cell, HashSet<State>>> {
     let down_cache: Cached<Cell, Option<&'static str>> = Cached::new();
     let walk_cache: Cached<Cell, bool> = Cached::new();
     let walked_cache: Cached<Cell, bool> = Cached::new();
-    let carry_cache: Cached<Cell, Option<&'static str>> = Cached::new();
+    let carry_cache: Cached<(Cell, State), Option<&'static str>> = Cached::new();
     let slants_cache: Cached<(Cell, Cell), bool> = Cached::new();
     let slide_cache: Cached<Cell, bool> = Cached::new();
     let down = |cell: Cell| {
@@ -721,9 +944,9 @@ pub fn reached(
             None => Ok(None),
         })
     };
-    let carry = |cell: Cell| {
-        carry_cache.get(cell, || match options.carry {
-            Some(carry) => carry(cell),
+    let carry = |cell: Cell, state: &[i64]| {
+        carry_cache.get((cell, state.to_vec()), || match options.carry {
+            Some(carry) => carry(cell, state),
             None => Ok(None),
         })
     };
@@ -758,21 +981,21 @@ pub fn reached(
         Some(joined) => joined(cell, step),
         None => Ok(true),
     };
-    let mut out: IndexMap<Cell, HashSet<Turns>> =
-        IndexMap::from([(start, HashSet::from([options.turns.clone()]))]);
-    let mut seen: HashSet<(Cell, Turns, &'static str)> =
-        HashSet::from([(start, options.turns.clone(), "")]);
-    let mut todo: Vec<(Cell, Turns, &'static str)> = vec![(start, options.turns.clone(), "")];
+    let mut out: IndexMap<Cell, HashSet<State>> =
+        IndexMap::from([(start, HashSet::from([options.state.clone()]))]);
+    let mut seen: HashSet<(Cell, State, &'static str)> =
+        HashSet::from([(start, options.state.clone(), "")]);
+    let mut todo: Vec<(Cell, State, &'static str)> = vec![(start, options.state.clone(), "")];
     let mut at = 0;
     while at < todo.len() {
-        let (cell, turned, sliding) = todo[at].clone();
+        let (cell, now, sliding) = todo[at].clone();
         at += 1;
         if cell != start && !walk(cell)? {
             continue;
         }
         onward(
             cell,
-            &turned,
+            &now,
             &can_walk,
             &r#box,
             &down,
@@ -790,19 +1013,24 @@ pub fn reached(
                 } else {
                     ""
                 };
-                let state = (step, after.clone(), on);
-                if seen.contains(&state) {
+                let node = (step, after.clone(), on);
+                if seen.contains(&node) {
                     return Ok(());
                 }
-                seen.insert(state.clone());
-                todo.push(state);
+                seen.insert(node.clone());
+                todo.push(node);
                 // A cell slid over is no end: the player is past it before they can stop. Nor is a
                 // rail's, ridden.
                 let past = !on.is_empty() && {
                     let (dx, dz) = step_of(on)?;
                     can_walk((step.0 + dx, step.1 + dz))?
                 };
-                if !past && options.stops.is_none_or(|stops| stops(step, &after)) {
+                if !past
+                    && match options.stops {
+                        None => true,
+                        Some(stops) => stops(step, &after)?,
+                    }
+                {
                     out.entry(step).or_default().insert(after);
                 }
                 Ok(())
@@ -1007,22 +1235,36 @@ impl Cover {
     }
 }
 
-fn back(came: &HashMap<State, State>, state: &State) -> Vec<Cell> {
-    let mut state = state;
-    let mut cells = vec![state.0];
-    while let Some(was) = came.get(state) {
-        // A jump comes two cells from the last, in a line: the ledge between goes in too. A
-        // diagonal step is two cells off by the same count and jumps nothing, nor a leap, which
-        // has no way.
-        let ((x, z), (x0, z0)) = (state.0, was.0);
-        if !state.1.is_empty() && (x - x0).abs() + (z - z0).abs() == 2 && (x == x0 || z == z0) {
-            cells.push((py::floordiv(x + x0, 2), py::floordiv(z + z0, 2)));
+fn back(came: &HashMap<Node, Node>, node: &Node) -> Vec<Step> {
+    let mut node = node;
+    let mut steps = vec![Step {
+        cell: node.0,
+        state: node.2.clone(),
+    }];
+    while let Some(was) = came.get(node) {
+        // A jump comes two cells from the last, in a line: the ledge between goes in too, in the
+        // state the jump keeps. A diagonal step is two cells off by the same count and jumps
+        // nothing, nor a leap, which has no way.
+        let ((x, z), (x0, z0)) = (node.0, was.0);
+        if !node.1.is_empty() && (x - x0).abs() + (z - z0).abs() == 2 && (x == x0 || z == z0) {
+            steps.push(Step {
+                cell: (py::floordiv(x + x0, 2), py::floordiv(z + z0, 2)),
+                state: node.2.clone(),
+            });
         }
-        state = was;
-        cells.push(state.0);
+        node = was;
+        steps.push(Step {
+            cell: node.0,
+            state: node.2.clone(),
+        });
     }
-    cells.reverse();
-    cells
+    steps.reverse();
+    steps
+}
+
+/// A way's cells, its states left out.
+pub fn cells(way: &[Step]) -> Vec<Cell> {
+    way.iter().map(|step| step.cell).collect()
 }
 
 /// `legs(path, how)`, with no step walked by a key other than its way's.
@@ -1033,28 +1275,25 @@ pub fn legs(path: &[Cell], how: Option<&dyn Fn(Cell, Cell) -> Result<String>>) -
 /// A path's straight runs, in order. `how` says what each step is walked with, and a run
 /// ends where that changes as well as where the path turns: "3 south, Surf 12 south". `key` is
 /// the key that walks a step where that is not its way, as up walks a street north-west.
-/// `placed` says both for a step by its place in the path, the index of its last cell, where
-/// its two cells do not: in Coumarine Gym the way climbs the vine from (59, 73) to (59, 72) at
-/// 0 and later walks over the same two cells at 720 (spike 250).
+/// `placed` says what a step is walked with by its place in the path, the index of its last
+/// cell, over `how`, where its two cells do not say: in Coumarine Gym the way climbs the vine
+/// from (59, 73) to (59, 72) at 0 and later walks over the same two cells at 720 (spike 250).
 pub fn legs_with(
     path: &[Cell],
     how: Option<&dyn Fn(Cell, Cell) -> Result<String>>,
     key: Option<&dyn Fn(Cell, Cell) -> Option<&'static str>>,
-    placed: Option<&IndexMap<i64, (String, Option<&'static str>)>>,
+    placed: Option<&IndexMap<i64, String>>,
 ) -> Result<Vec<Leg>> {
     let mut out: Vec<Leg> = Vec::new();
     for i in 1..path.len() {
-        let (walked, keyed) = match placed.and_then(|placed| placed.get(&(i as i64))) {
-            Some((walked, keyed)) => (walked.clone(), *keyed),
-            None => (
-                match how {
-                    Some(how) => how(path[i - 1], path[i])?,
-                    None => String::new(),
-                },
-                key.and_then(|key| key(path[i - 1], path[i])),
-            ),
+        let walked = match placed.and_then(|placed| placed.get(&(i as i64))) {
+            Some(walked) => walked.clone(),
+            None => match how {
+                Some(how) => how(path[i - 1], path[i])?,
+                None => String::new(),
+            },
         };
-        let mut direction = keyed.unwrap_or("");
+        let mut direction = key.and_then(|key| key(path[i - 1], path[i])).unwrap_or("");
         if direction.is_empty() {
             direction = towards(path[i - 1], path[i]);
         }
@@ -1070,6 +1309,7 @@ pub fn legs_with(
                     how: walked,
                     held: None,
                     vined: false,
+                    teleported: false,
                 };
             }
             _ => out.push(Leg {
@@ -1079,6 +1319,7 @@ pub fn legs_with(
                 how: walked,
                 held: None,
                 vined: false,
+                teleported: false,
             }),
         }
     }

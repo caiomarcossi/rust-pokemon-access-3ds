@@ -22,10 +22,12 @@ they take effect the next time pa3ds starts.
 | `interrupt` | `false` | Cut off speech when a menu's cursor moves, instead of queueing. pa3ds's own keys always cut off speech. |
 | `unfocused` | `false` | Keep saying what the game shows while another window is in front. |
 | `language` | `""` | The language of pa3ds's own words: `en`, `fr`, `de`, `es`, `it`, `ja`, `ko`, `pt-BR`, `zh-CN` or `zh-TW`. Empty follows your save. See [Languages](languages.md). |
-| `descriptions` | `false` | Describe the scenes the game shows without words, said as "Narration:". |
+| `descriptions` | `false` | Describe the scenes the game shows without words, and Tile Puzzle's picture, said as "Narration:". |
 | **`[pa3ds.audio]`** | | How loud pa3ds's own sounds are, beside the game's. Each follows Azahar's volume: 1 as loud as the game, 0.5 half as loud, 1.5 louder, 0 none. |
 | `tones` | `1.0` | The short tone as the map's cursor or touch mode moves: higher the further up, panned the further right. Also the tone as the way up walks you turns. |
 | `footsteps` | `1.0` | pa3ds's footsteps, where the game plays none. |
+| `ticks` | `0.0` | A short tone at each second of a game's clock, as in Pokémon-Amie's games. The clock is said each half minute and in its last seconds either way. Off as it ships. |
+| `feedback_sounds` | `1.0` | The game's own short sounds for what a key has done: the PC Box's sounds for picking up and putting down a Pokémon, as touch mode picks up a drag and lets go, and the game's error sound for a key with nothing to do, as a berry Berry Picker's round does not have. At 0, pa3ds says them instead: "holding", "let go on" and what was wrong. It was called `drag_sounds` before. |
 | **`[pa3ds.navigation]`** | | |
 | `positions` | `true` | Say where a thing is in the list: "door, 1 of 3". |
 | `position_first` | `true` | Say the place in the list before the way to it. `false` says "door, 1 north, 1 of 3". |
@@ -35,6 +37,13 @@ they take effect the next time pa3ds starts.
 | `hide_door_signs` | `true` | Leave a sign out of the list when all it says is the name of the door beside it. |
 | `sort_by_distance` | `true` | List mode's list nearest first. `false` keeps each thing in one place in the list as you walk, so you can tell by its place which house you have been in. Direction mode is nearest first either way. |
 | `show_y` | `false` | `C` and `Shift+C` say how high as well, after x and z, in the game's units: 18 to a square. |
+| **`[pa3ds.touch]`** | | Touch mode. These were `touch_wrap`, `touch_next_row` and `drag` under `[pa3ds.navigation]`, and pa3ds carries your values over. |
+| `wrap` | `true` | Go from the last button back to the first, and from the bottom row back to the top. `false` stops at the ends, so pressing `O` a few times always ends on the bottom row. |
+| `next_row` | `true` | `J` and `L` go on into the next row at a row's end. `false` keeps them in their row, so pressing `L` a few times always ends at its right. |
+| `drag` | `"hold"` | How to drag: `"hold"` holds Shift, or a key you bind to drag, while you choose where to and lets go as it comes up; `"toggle"` picks up with one press and lets go with the next. Only Pokémon-Amie drags. |
+| **`[pa3ds.amie]`** | | Pokémon-Amie's games. |
+| `berry_first` | `true` | Berry Picker says the berry first, in the order you give it: "Pinap Berry for Pikachu". `false` says "Pikachu wants Pinap Berry". |
+| `one_at_a_time` | `true` | Berry Picker says one Pokémon wanting a berry at a time, and the next once you have given a berry or the one said has gone. `false` says each as it comes. |
 | **`[pa3ds.extras]`** | | See [Extras](#extras). |
 | `conditions` | `false` | Say a Pokémon's contest conditions as numbers, on its summary and in the Pokéblock Case. |
 | `hidden_items` | `"off"` | List the hidden items you have not found yet among the items, as "hidden item": `"underwater"` under the sea alone, `"all"` everywhere. |

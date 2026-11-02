@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 
@@ -18,8 +18,12 @@ use crate::core::pathfind;
 use crate::games::common::field::ground::{CUT, ROCK_SMASH, STRENGTH};
 use crate::games::gen6::field::camera;
 use crate::games::gen6::field::footsteps::{RUN, Steps, WALK};
-use crate::games::gen6::game::{Climbing, Data, FurnitureKind, Game, Grinding, Rides, Vining};
+use crate::games::gen6::field::landform::{
+    ArrowTiles, Climbing, Conveyors, Grinding, Landform, Rides, Strands, Vining, gen6,
+};
+use crate::games::gen6::game::{Data, FurnitureKind, Game};
 use crate::games::gen6::rom::layout::{RomLayout, TownFacilities, owned};
+use crate::games::gen6::subscreen::berry_picker;
 use crate::games::xy::intro::IntroReader;
 use crate::py::PySet;
 
@@ -147,6 +151,11 @@ pub const GOODS_NAMES: i64 = 92;
 /// Ball at 4, which the title screen's film throws (x_intro_and_title_screen). File 98 holds the same
 /// lines, and 95 and 97 the plurals.
 pub const ITEM_NAMES: i64 = 96;
+/// Pokémon-Amie's Berry Picker's berries, as ORAS's (`oras.BERRY_PICKER`); not seen in X.
+pub fn berry_picker() -> &'static (i64, IndexMap<&'static str, i64>) {
+    static BERRY_PICKER: OnceLock<(i64, IndexMap<&'static str, i64>)> = OnceLock::new();
+    BERRY_PICKER.get_or_init(|| (ITEM_NAMES, berry_picker::BERRIES.into_iter().collect()))
+}
 /// Super Training's bags in the list its page opens, as ORAS's (`oras.TRAINING_BAGS`): line N of
 /// text file 23 is the bag of `sand_bagNN.bclim`, HP Bag S at 1, Strength Bag at 19 (spike 228).
 pub fn training_bags() -> &'static (i64, IndexMap<&'static str, i64>) {
@@ -251,6 +260,7 @@ pub fn rom() -> &'static RomLayout {
             first: 0x28,
         }),
         chunks: Some("a/0/4/1".to_string()),
+        gym_modules: vec!["DllUSGymEsper.cro".to_string()],
         story: owned(story_archives()),
         street_marks: Some("a/2/5/5".to_string()),
         street_names: Some(71),
@@ -269,6 +279,7 @@ pub fn rom() -> &'static RomLayout {
             training_regimens(),
             training_button(),
             fitting_tabs(),
+            berry_picker(),
         ]
         .into_iter()
         .map(|(file, lines)| {
@@ -350,7 +361,9 @@ pub const ENEMY3D: i64 = 0x95;
 /// it is X's alone (spike 223).
 pub const STRAND: i64 = 0x8;
 
-/// Route 9 (zone 0x10b, chunk files 187 to 222 of `a/0/4/1`), crossed on a Rhyhorn. Its spiky
+/// Route 9 crossed on a Rhyhorn, and Route 17 on a Mamoswine, the same way: each zone has the
+/// ground one Pokémon crosses and flat ground of its own, never the other's. Route 9 (zone 0x10b,
+/// chunk files 187 to 222 of `a/0/4/1`): its spiky
 /// ground, kind 0x32 with the blocked bit set (`0x32000025`), 490 cells, the executable counts as tall
 /// grass (it tests 0x32 with 0x20 to 0x23 at `0x003e1054`), so wild Pokémon are met on it. Its flat
 /// ground, kind 0x31 and open (`0x31000020`), 161 cells in five patches, always lies between the spikes
@@ -364,16 +377,22 @@ pub const STRAND: i64 = 0x8;
 /// (`IROCK02`), the Rhyhorn smashes with A ("press A button to smash any boulders in your path", the
 /// walkthroughs say): two at (51, 58) and (51, 60) close the only way east across the spikes, listed
 /// "18 north" and "18 north 2 west" from (33, 61) at 91.76 s, gone from the list after 103 s, and the
-/// player was at (58, 59) by 130 s. Route 17's Mamoswine, whose kinds 0x33 and 0x34 the executable
-/// tests beside these, is left out: no recording shows it (spike 238).
+/// player was at (58, 59) by 130 s (spike 238). Route 17 (zone 0x116, matrix 32, chunk files 269 to
+/// 293): its deep snow, kind 0x34 and blocked (`0x34007825`), 452 cells, touches only walls and its
+/// flat ground, kind 0x33 and open (`0x33003820`), 241 cells, the kinds the executable tests beside
+/// Route 9's. In the tape of x_route_17_mamoswine the player walked from Dendemille Gate to (65, 54),
+/// faced the Mamoswine, character `0x1007`, waiting on flat ground at (66, 54), pressed A and was
+/// moved into its cell with the bike's bits set, as on the Rhyhorn, then rode south onto the snow at
+/// (66, 58). Its ten rocks, sprite `0x2035` (`ISNOW01`), are "nothing against Mamoswine's
+/// strength!" (story 70:5) (spike 263).
 ///
 /// Python's `RIDES` constant: a function, since a `HashSet` is no const.
 pub fn rides() -> Rides {
     Rides {
-        ground: HashSet::from([0x32]),
-        stops: HashSet::from([0x31]),
-        mounts: HashSet::from([0x100F]),
-        smashes: HashSet::from([0x200D]),
+        ground: HashSet::from([0x32, 0x34]),
+        stops: HashSet::from([0x31, 0x33]),
+        mounts: HashSet::from([0x100F, 0x1007]),
+        smashes: HashSet::from([0x200D, 0x2035]),
     }
 }
 
@@ -453,6 +472,102 @@ pub const COUMARINE_GYM: i64 = 0xBF;
 /// so the landing is the game's and P walks to it as a way out of the top (spike 250).
 pub const WAY_DOWN: i64 = 0x2B;
 
+/// Laverre City Gym, one zone of three floors stacked at 0, 90 and 180, each three rooms wide,
+/// joined by 23 one-cell triggers the player is teleported by: each one's case calls a function that
+/// pushes three constants and calls native 56, x, the floor in squares of height and z. Eleven pairs
+/// land on each other's panel, and the one at (11, 1) on the top floor lands by the entrance, armed
+/// while work 0x40f3 is 1. A teleport keeps the player's model (spike 258).
+pub const LAVERRE_GYM: i64 = 0xCB;
+
+pub const BALL_FACTORY: i64 = 0x136;
+/// The Poké Ball Factory's floor, and the script of its 11 one-cell triggers, each a way onto one of
+/// its conveyor belts: its case calls one native with nothing, which carries the player along the belt
+/// (spike 259).
+pub const BELT_ENTRANCE: i64 = 0x6;
+/// The script of the factory's one furniture record, at (4, 22) on the raised floor at 36 in its
+/// west, faced from (4, 23): the switch that turns every belt round, "The direction of the conveyor
+/// has been reversed!", each time it is pressed. Its case calls one native with nothing and shows the
+/// line. A Worker upstairs says "Change the direction of the conveyor by using the switch!" (spike
+/// 259).
+pub const BELT_SWITCH: i64 = 0x7;
+/// The factory's four belts, each from its first cell as runs of cells carried one way, the player
+/// set down on the cell past the last. Nothing in the zone, its chunks, its meshes or the trigger says
+/// where one goes, so each was ridden, in x_poke_ball_factory_belts cut short with presses added:
+/// from (15, 20) up its column and west to (8, 16), from (9, 15) north to (9, 10), from (8, 11) west,
+/// north and east to (10, 3), and from (17, 3) east, south, east and south to (27, 19), with no key
+/// held, through the triggers along each (spike 259). Each walkway is one cell wide, and every cell a
+/// belt is stepped onto from off it is one of the triggers: stepped onto from where it sets the player
+/// down, a belt carries them straight back. These are the belts before the switch turns any
+/// (`BELT_TURNED`).
+pub const BELT_ROUTES: [((i64, i64), &[(&str, i64)]); 4] = [
+    ((15, 20), &[(pathfind::NORTH, 4), (pathfind::WEST, 7)]),
+    ((9, 15), &[(pathfind::NORTH, 5)]),
+    (
+        (8, 11),
+        &[
+            (pathfind::WEST, 4),
+            (pathfind::NORTH, 8),
+            (pathfind::EAST, 6),
+        ],
+    ),
+    (
+        (17, 3),
+        &[
+            (pathfind::EAST, 8),
+            (pathfind::SOUTH, 11),
+            (pathfind::EAST, 2),
+            (pathfind::SOUTH, 5),
+        ],
+    ),
+];
+
+/// The belt the switch turns round, the first of `BELT_ROUTES`, as it runs turned: its walkway
+/// from (9, 16) east to (16, 16), past the corner, and its column from (15, 17) south to (15, 21),
+/// each straight run turned on its own. Ridden on the rig from Khai's save of 10:18, made after one
+/// press: north onto (9, 16) the player was carried to (16, 16), the edge of the room the
+/// walkthroughs go on through to the stairs up, and west onto (15, 17) to (15, 21). The last belt's
+/// end, north onto (27, 18), still carried them back south, and the two belts between were not ridden
+/// turned: taken for untouched, as the Worker's "Change the direction of the conveyor by using the
+/// switch!" has one belt (spike 259).
+pub const BELT_TURNED: [((i64, i64), &[(&str, i64)]); 2] = [
+    ((9, 16), &[(pathfind::EAST, 7)]),
+    ((15, 17), &[(pathfind::SOUTH, 4)]),
+];
+/// The factory's own object and where it points at the byte its switch flips (`conveyors`).
+pub const BALL_FACTORY_SEQUENCE: (&str, i64) = ("N5field30FieldUniqueSequenceBallFactoryE", 0x14);
+
+/// Each cell of `routes` with the way it carries the player.
+fn carried(routes: &[((i64, i64), &[(&'static str, i64)])]) -> IndexMap<(i64, i64), &'static str> {
+    let mut out: IndexMap<(i64, i64), &'static str> = IndexMap::new();
+    for &((mut x, mut z), runs) in routes {
+        for &(way, cells) in runs {
+            let (dx, dz) = pathfind::STEPS
+                .iter()
+                .find(|(known, _)| *known == way)
+                .map(|&(_, step)| step)
+                .expect("a belt runs a way of the compass");
+            for _ in 0..cells {
+                out.insert((x, z), way);
+                (x, z) = (x + dx, z + dz);
+            }
+        }
+    }
+    out
+}
+
+/// The Poké Ball Factory's belts that carry the player, and the switch that turns one round.
+///
+/// Python's `BELTS` constant: a function, since an `IndexMap` is no const.
+pub fn belts() -> Conveyors {
+    Conveyors {
+        zone: BALL_FACTORY,
+        ways: carried(&BELT_ROUTES),
+        turned: carried(&BELT_TURNED),
+        switch: BELT_SWITCH,
+        state: BALL_FACTORY_SEQUENCE,
+    }
+}
+
 pub const PRISM_LOBBY: i64 = 0x4D;
 pub const CLEMONT_ROOM: i64 = 0x4E;
 /// Prism Tower's Gym: its lobby, Clemont's room at the top, and Bonnie's four quiz rooms under it,
@@ -512,14 +627,38 @@ pub const WEB_STAIRS: i64 = 0x4;
 /// Python's is a frozenset of the range; a `Range` here, collected where a set is wanted.
 pub const ELEVATORS: std::ops::Range<i64> = 0x27DA..0x280A;
 
+/// Lysandre Labs' arrow tiles (zone 0x60), cell kinds of the chunk's table, open (`0x7N000020`):
+/// 34 cells, all in chunk files 809 and 810 of `a/0/4/1`, the Labs' floor; no other chunk file of X
+/// has open cells of 0x74 to 0x7a. In the tape of x_lysandre_labs the player walked north onto (34,
+/// 25), 0x79, and was carried south a cell each 0.21 s to (34, 30), where the wall at (34, 31)
+/// stopped them, three times; on the rig they walked west onto (25, 26), 0x77, and with no key held
+/// were carried on to (22, 26), the wall at (21, 26) stopping them. Of the ways the other three
+/// kinds could push, only this one pushes no arrow straight into a wall, and it is the order of
+/// ORAS's currents, 0x94 to 0x97. A push goes on over any floor until the cell on cannot be stood
+/// in, and an arrow crossed turns it its own way: the chains are taken from the walkthroughs,
+/// "pushed around to a bunch of different arrow tiles", never seen; no push crosses a warp pad
+/// (spike 265).
+pub const ARROWS: [(i64, &str); 4] = [
+    (0x76, pathfind::EAST),
+    (0x77, pathfind::WEST),
+    (0x78, pathfind::NORTH),
+    (0x79, pathfind::SOUTH),
+];
+
 pub const ENTRANCES: [i64; 6] = [0x1001, 0x1101, 0x1601, 0x3701, 0x3800, 0x3901];
-pub const TELEPORTER_PADS: [i64; 2] = [0x0001, 0x0601];
+pub const TELEPORTER_PADS: [i64; 1] = [0x0601];
+/// `0x0001` is where a pad puts the player and no pad: Lysandre Labs' (11, 2) puts them on (33,
+/// 27), and on the rig the player stepped south onto (33, 27) and stood there 2 s with no warp,
+/// "the yellow one goes back to the entrance", the walkthroughs say. X has two, the other in zone
+/// 0x66 (spike 265).
+pub const LANDINGS: [i64; 1] = [0x0001];
 pub const WAYS_OUT: [i64; 5] = [0x0400, 0x0800, 0x0901, 0x0902, 0x0903];
 pub const DOORS: [i64; 3] = [0x0201, 0x0F01, 0x3600];
 
 /// What X's warp kinds that are not a door from outdoors, the mat out or stairs are, each told by
-/// where its warps lead and the kind of the warp each arrives at (spike 220). Teleporters: `0x0601`
-/// and `0x0001`, Lysandre Labs' 26 pads, each to a pad of its own zone. Ways out: `0x0800` out of
+/// where its warps lead and the kind of the warp each arrives at (spike 220). Teleporters: `0x0601`,
+/// Lysandre Labs' pads, each to a pad of its own zone, and walked through by P (spike 265); the
+/// `0x0001` a pad puts the player on is no teleporter (`LANDINGS`). Ways out: `0x0800` out of
 /// each Gym but Prism Tower's, `0x0901` to `0x0903` Prism Tower's, and `0x0400` out of a Santalune and
 /// a Lumiose building. Doors: `0x0201`, the Elite Four's and the Radiant Chamber's inner doors and two
 /// into Lysandre Labs, `0x0f01` the Tower of Mastery's, `0x3600` one in the Team Flare Secret HQ,
@@ -593,6 +732,7 @@ pub fn game() -> &'static Game {
         pickups: HashSet::from([KIRAKIRA2]),
         elevators: ELEVATORS.collect(),
         warps: warps().clone(),
+        landings: HashSet::from(LANDINGS),
         triggers: IndexMap::from([
             (
                 (HOUSE, 0x6),
@@ -617,6 +757,10 @@ pub fn game() -> &'static Game {
             (
                 (COUMARINE_GYM, WAY_DOWN),
                 ("exits".to_string(), "way down".to_string(), None),
+            ),
+            (
+                (BALL_FACTORY, BELT_ENTRANCE),
+                ("signs".to_string(), "conveyor belt".to_string(), None),
             ),
             (
                 (PRISM_LOBBY, LOBBY_LIFT),
@@ -654,16 +798,32 @@ pub fn game() -> &'static Game {
                 (SANTALUNE_WEB, POLE),
                 FurnitureKind::Exit("exits".to_string(), "warp".to_string(), SANTALUNE_LOBBY),
             ),
+            (
+                (BALL_FACTORY, BELT_SWITCH),
+                FurnitureKind::Word("switch".to_string()),
+            ),
         ]),
         rooms: HashSet::from([HOUSE]),
         models: Some(MODELS),
-        strands: STRAND,
-        rides: Some(rides()),
-        climbing: Some(climbing()),
-        grinding: Some(GRINDING),
-        vining: Some(VINING),
+        landforms: [
+            gen6(),
+            vec![
+                Arc::new(rides()) as Arc<dyn Landform>,
+                Arc::new(ArrowTiles {
+                    ways: IndexMap::from(ARROWS),
+                }),
+                Arc::new(climbing()),
+                Arc::new(GRINDING),
+                Arc::new(VINING),
+                Arc::new(belts()),
+                Arc::new(Strands { bit: STRAND }),
+            ],
+        ]
+        .concat(),
+        teleporting: IndexMap::from([(LAVERRE_GYM, 56)]),
         gates: true,
         steps: STEPS,
+        crossed: HashSet::from([(BALL_FACTORY, BELT_ENTRANCE)]),
         training: TRAINING,
         amie: AMIE,
         field_menu: FIELD_MENU,

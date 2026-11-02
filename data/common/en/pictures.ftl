@@ -81,6 +81,13 @@ texture-bgbutton_L = previous
 texture-bgbutton_R = next
 texture-button_back = return
 texture-button_exit = exit
+# Pokémon-Amie's own three buttons, beside the Pokémon PLAY opens it on: a Poké Puff in the top
+# left, which opens the Poké Puffs to feed it, a music note in the top right, which opens the
+# games, and a Poké Ball in the bottom right, which goes back to the PlayNav (as_play_nav, and
+# the guides).
+texture-button_food = Poké Puffs
+texture-button_play = games
+texture-button_ball = return
 
 ## The ◀ and ▶ in the top bar's corners, which turn the PlayNav's pages and the sub-screen
 ## tutorial's: both draw `button.bclim`, and only their side of the screen tells them apart
@@ -125,10 +132,16 @@ dexnav-hidden-ability = hidden ability
 # Said after a Pokémon the DexNav shows in colour, caught, where the rest are its silhouettes:
 # only the caught are said so (Orion, 2026-10-06).
 dexnav-caught = caught
-# Potential's stars as words, three in a row filled or not.
+# Potential's stars as words, three in a row filled or not; and the stars Pokémon-Amie's games rate
+# a result with, out of five.
 dexnav-stars = { $count ->
     [one] { $count } star
    *[other] { $count } stars
+}
+# Those games' stars with half a star after the whole ones: "4 and a half stars".
+stars-and-a-half = { $count ->
+    [0] half a star
+   *[other] { $count } and a half stars
 }
 # A contest move's hearts as words, those hidden counted as none: "Appeal 4 hearts".
 contest-hearts = { $count ->

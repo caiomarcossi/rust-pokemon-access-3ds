@@ -100,6 +100,13 @@ pub const VINE_SOURCE: i64 = 18 << 32;
 /// ends at, a map's own (spike 251).
 pub const OPENING_SOURCE: i64 = 19 << 32;
 
+/// A teleport a Gym's module places on streets: `TELEPORT_SOURCE | index`, its start's place in
+/// the module's table (`rail.Teleport`, spike 264).
+pub const TELEPORT_SOURCE: i64 = 20 << 32;
+
+/// An arrow tile's source: `ARROW_SOURCE | x << 12 | z`, its cell (spike 265).
+pub const ARROW_SOURCE: i64 = 21 << 32;
+
 /// A place's `source` from its kind's tag and its own number. The number must leave the tag's
 /// bits clear, and no u16 the game holds can reach them, so one that does is a new encoding
 /// written wider than the tag allows for: a programmer's error, refused here rather than keyed as
@@ -164,6 +171,11 @@ pub const OBSTACLES: &str = "obstacles";
 /// teleporter is by where it comes out (Orion, 2026-10-13).
 pub const CURRENTS_CATEGORY: &str = "currents";
 
+/// The arrow tiles that push the player, a category of their own, each by the way it pushes and
+/// where its push sets the player down, as a current is by where it lets them go: Lysandre Labs'
+/// floor is full of them (Khai, 2026-10-30, spike 265).
+pub const ARROWS: &str = "arrows";
+
 /// The flat ground a ridden Pokémon is got on and off on, a category of its own: "not sure when you
 /// can get off rhyhorn so that prob need its own category" (Khai, 2026-10-22).
 pub const RIDING: &str = "riding";
@@ -173,8 +185,12 @@ pub const RIDING: &str = "riding";
 /// (Khai, 2026-10-24).
 pub const CLIMBING: &str = "climbing";
 
+/// What a teleporter that moves the player within its zone is listed as, under signs, and the
+/// leg that is its teleport said with (`guide.Teleported`): the game names none (spike 258).
+pub const TELEPORTER: &str = "teleporter";
+
 /// In the order they are walked and logged.
-pub const CATEGORIES: [&str; 12] = [
+pub const CATEGORIES: [&str; 13] = [
     "exits",
     "signs",
     OBSTACLES,
@@ -186,6 +202,7 @@ pub const CATEGORIES: [&str; 12] = [
     RIDING,
     CLIMBING,
     CURRENTS_CATEGORY,
+    ARROWS,
     POKEMON,
 ];
 
@@ -193,15 +210,15 @@ pub const CATEGORIES: [&str; 12] = [
 #[derive(Debug, Clone, PartialEq)]
 pub struct Interactable {
     /// One of `CATEGORIES`: `exits`, `signs`, `obstacles`, `people`, `items`, `berries`, `ash`,
-    /// `bike`, `riding`, `climbing`, `currents` or `pokémon`, or in the sky `towns`, `routes`,
-    /// `landmarks` or `mirage spots`.
+    /// `bike`, `riding`, `climbing`, `currents`, `arrows` or `pokémon`, or in the sky `towns`,
+    /// `routes`, `landmarks` or `mirage spots`.
     pub category: String,
     /// What it is, in pa3ds's own words: `door`, `sign`, `PC`, `person`, `item ball`, `edge`,
     /// `berry spot`, `ash pile`, `hidden Pokémon`, `barrier`, `switch`, `passage`, `trapdoor`,
     /// `geyser`, `lift`, `teleporter`, `dive spot`, `stairs`, `stairs up`, `stairs down`, `ladder
     /// up`, `ladder down`, `entrance`, `slope`, `bumpy slope`, `rail`, `current`, `blue spot`,
-    /// `wall ledge`, `vine up`, `vine down`, `swinging vine`, `open ground`, a `flock` in the sky;
-    /// or in the sky, the game's own name for a place.
+    /// `wall ledge`, `vine up`, `vine down`, `swinging vine`, `open ground`, `arrow east` and its
+    /// other ways, a `flock` in the sky; or in the sky, the game's own name for a place.
     pub kind: String,
     pub cell: (i64, i64),
     pub size: (i64, i64),
@@ -233,8 +250,15 @@ pub struct Interactable {
     pub height: Option<f64>,
     /// For an exit that comes out in the zone it is in, the cell it comes out at: a hideout's
     /// teleporter pads, most of which lead to another pad of their own room (2026-10-06). For a
-    /// current, where it lets the player go from `cell`.
+    /// current, where it lets the player go from `cell`, and for an arrow, where its push sets them
+    /// down. For a teleporter that moves the player within the zone, where it puts them
+    /// (`landing`).
     pub arrival: Option<(i64, i64)>,
+    /// For a teleporter that moves the player within the zone, how high `arrival` is: which
+    /// floor it puts them on, Laverre Gym's panels (spike 258), and the height of the warp a
+    /// teleporter pad's warp comes out at, Lysandre Labs' (spike 265). Set only with `arrival`; None
+    /// for anything else.
+    pub landing: Option<f64>,
     /// For a move model built from a record of a zone's table, that zone and the record's index:
     /// which one it is, wherever it walks or is pushed (spike 202). None where it is not read: Sun's
     /// models.
@@ -257,6 +281,13 @@ pub struct Interactable {
     /// Whether it is taken from beside it, facing it, though its cell can be stood in: a hidden
     /// item, which A finds from the cell before it (spike 145).
     pub faced: bool,
+    /// Whether it is on streets the player's reach only through a teleporter, said "past a
+    /// teleporter" rather than how far it is: Anistar City Gym's parts lie apart in its corridor,
+    /// and the cells between them are no distance (`rail.lay_keyed`, spike 264).
+    pub apart: bool,
+    /// For a teleporter, whether `arrival` is on streets its own reach only through another,
+    /// and so said with no "out at".
+    pub lands_apart: bool,
 }
 
 impl Interactable {
@@ -275,12 +306,15 @@ impl Interactable {
             home: None,
             height: None,
             arrival: None,
+            landing: None,
             record: None,
             start: None,
             pushes: None,
             way_in: None,
             shape: Vec::new(),
             faced: false,
+            apart: false,
+            lands_apart: false,
         }
     }
 
@@ -348,8 +382,12 @@ impl Interactable {
     }
 
     /// Direction and distance from `origin`, as "3 east 2 north", or "here"; for a player
-    /// heading one way on a rail, from where they face: "9 ahead 8 left".
+    /// heading one way on a rail, from where they face: "9 ahead 8 left"; "past a teleporter"
+    /// for one `apart`.
     pub fn bearing(&self, origin: (i64, i64), heading: Option<&str>) -> Result<String> {
+        if self.apart {
+            return Ok(own("past-teleporter", &[]));
+        }
         if let Some(heading) = heading {
             return pathfind::facing(origin, self.nearest(origin), heading);
         }
@@ -569,8 +607,8 @@ fn called_name(
 
 fn out(item: &Interactable, origin: (i64, i64)) -> String {
     match item.arrival {
-        None => String::new(),
-        Some(arrival) => format!(" out at {}", bearing(origin, arrival)),
+        Some(arrival) if !item.lands_apart => format!(" out at {}", bearing(origin, arrival)),
+        _ => String::new(),
     }
 }
 

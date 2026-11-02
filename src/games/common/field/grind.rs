@@ -1,16 +1,27 @@
 //! Grind rails: X's rails the player skates onto on roller skates and is carried along, end to
-//! end, as in Shalour City Gym (spike 247).
+//! end, as in Shalour City Gym (spike 247). A traversal (`traversal`): its state is the ride the
+//! player is on, or `OFF`.
 //!
 //! Bound by:
-//! - ADR-0006: nothing here names a game's kinds; `gen6.game.Grinding` carries them.
+//! - ADR-0006: nothing here names a game's kinds; `gen6.field.landform.Grinding` carries them.
 //! - ADR-0024: a ride along a rail is said as legs, each covering cells.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use indexmap::{IndexMap, IndexSet};
 
-use crate::core::pathfind::{self, Cell};
-use crate::games::common::field::chunk::{BLOCKED, KIND_SHIFT};
+use crate::core::pathfind::{self, Cell, State, Step};
+use crate::games::common::field::chunk::{ANY_FLOOR, BLOCKED, KIND_SHIFT};
+use crate::games::common::field::ground::Ground;
+use crate::games::common::field::traversal::{Name, Traversal};
+use crate::py::Result;
+
+/// What a leg along a grind rail is said with, a run of them as one by where it lands the player,
+/// from the end cell they skate onto it at: "3 east, grind the rail 17 east". In Shalour City Gym
+/// the player skated north onto (67, 62) and was carried along the rail onto (67, 52) in about 1.7 s
+/// (x_gym_3, spike 247). The game names no such thing.
+pub const GRIND: &str = "grind the rail";
 
 /// The search's state off every rail. On one it is a ride's number, from 1: `2 * i + 1` along
 /// rail `i` from its first cell, `2 * i + 2` back from its last.
@@ -27,7 +38,9 @@ pub struct GrindRail {
 }
 
 /// The matrix's grind rails, as the search and the guide ask them: none on most maps
-/// (`GrindRails::default()`, Python's `NO_GRIND_RAILS`).
+/// (`GrindRails::default()`, Python's `NO_GRIND_RAILS`). A way never ends on a ride, which
+/// carries the player on to the rail's end: P to Shalour Gym's centre, its gate shut, said
+/// "grind the rail 5 west, then can't continue" (spike 247).
 ///
 /// Python's frozensets and mappings here are only tested and looked up: `HashSet` and `HashMap`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -40,7 +53,7 @@ pub struct GrindRails {
     /// (an end cell, the rail cell in line past it) -> the ride that step gets on.
     pub boards: HashMap<(Cell, Cell), i64>,
     /// Every step of every ride, from the end cell got on at to the cell it lands on: said as one
-    /// leg (`guide.GRIND`), and taken diagonally where a rail bends (`Ground.slants`).
+    /// leg (`GRIND`), and taken diagonally where a rail bends (`Ground.slants`).
     pub steps: HashSet<(Cell, Cell)>,
 }
 
@@ -144,6 +157,14 @@ impl GrindRails {
         GrindRails::of(out)
     }
 
+    pub fn on(ground: &Ground) -> Option<Rc<dyn Traversal>> {
+        if ground.grind_rails.cells.is_empty() {
+            None
+        } else {
+            Some(ground.grind_rails.clone() as Rc<dyn Traversal>)
+        }
+    }
+
     /// The ride after the step, `OFF` once it lands, or None where it cannot be taken: the
     /// search's `through`. On a rail the one step is the ride's next cell; onto one only from an
     /// end cell, in line; and never onto or off a rail's cells sideways: the Gym's entrance rail
@@ -169,6 +190,68 @@ impl GrindRails {
         } else {
             Some(OFF)
         }
+    }
+}
+
+impl Traversal for GrindRails {
+    fn carries(&self) -> bool {
+        true
+    }
+
+    fn start(&self, _ground: &Ground, _cell: Cell, _floor: i64) -> Result<State> {
+        Ok(vec![OFF])
+    }
+
+    fn step(
+        &self,
+        _ground: &Ground,
+        state: &[i64],
+        cell: Cell,
+        step: Cell,
+        _floor: i64,
+    ) -> Result<Option<State>> {
+        Ok(self.hold(state[0], cell, step).map(|ride| vec![ride]))
+    }
+
+    fn lands(
+        &self,
+        _ground: &Ground,
+        _before: &[i64],
+        _after: &[i64],
+        _cell: Cell,
+        step: Cell,
+        _floor: i64,
+    ) -> Result<Option<i64>> {
+        // A rail is on no floor the search walks: its cells are blocked on all of them, and
+        // the cell it lands on is stepped onto from any (`Ground.climb`).
+        Ok(self.cells.contains(&step).then_some(ANY_FLOOR))
+    }
+
+    fn stops(
+        &self,
+        _ground: &Ground,
+        _state: &[i64],
+        cell: Cell,
+        _floor: i64,
+        _ends: &HashSet<Cell>,
+    ) -> Result<bool> {
+        // A rail's own cells are only ever stood on mid-ride: its end cells are not among them.
+        Ok(!self.cells.contains(&cell))
+    }
+
+    /// Each step of a ride, from the end cell it gets on at to the cell it lands on (`steps`):
+    /// said as one leg by where it lands (`guide.CARRIED`).
+    fn said(
+        &self,
+        _ground: &Ground,
+        way: &[Step],
+        _mine: &[&[i64]],
+        _name: Name<'_>,
+    ) -> Result<IndexMap<i64, String>> {
+        Ok((1..way.len())
+            .filter(|&i| self.steps.contains(&(way[i - 1].cell, way[i].cell)))
+            .map(|i| (i as i64, GRIND.to_string()))
+            .collect())
     }
 }
 

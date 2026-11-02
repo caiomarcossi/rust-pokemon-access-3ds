@@ -667,6 +667,51 @@ fn test_a_warp_between_two_of_lumioses_zones_is_named_for_the_street_it_comes_ou
     Ok(())
 }
 
+/// Lumiose's five gates are all "Lumiose Gate" (Khai, 2026-10-28): each side's warp in is
+/// the gate's place and the place its other warp leads to. A warp into a zone of another kind
+/// is not a gate's.
+#[test]
+fn test_a_warp_into_a_gate_is_named_for_the_gate_and_the_one_place_beyond_it() -> Result<()> {
+    use crate::games::gen6::field::zonetable;
+    let (gate, gate_place) = (7, 24);
+    let mut rows = table();
+    put(
+        &mut rows,
+        gate * zonetable::INFO_SIZE + zonetable::INFO_KIND,
+        &le16(&[zonetable::GATE]),
+    );
+    put(
+        &mut rows,
+        gate * zonetable::INFO_SIZE + zonetable::INFO_NAME,
+        &le16(&[gate_place]),
+    );
+    let warp = |to: i64, back: i64| warp_on(0, to, back, 0, 0, (1, 1));
+    let zones: IndexMap<i64, plates::Zone> = IndexMap::from([
+        (
+            TOWN,
+            (Vec::new(), Vec::new(), vec![warp(gate, 0), warp(CAFE, 0)]),
+        ),
+        (ELSEWHERE, (Vec::new(), Vec::new(), vec![warp(gate, 1)])),
+        (
+            gate,
+            (
+                Vec::new(),
+                Vec::new(),
+                vec![warp(TOWN, 0), warp(ELSEWHERE, 0)],
+            ),
+        ),
+        (CAFE, (Vec::new(), Vec::new(), Vec::new())),
+    ]);
+    assert_eq!(
+        plates::gate_names(&zones, &rows)?,
+        IndexMap::from([
+            ((TOWN, 0), (gate_place, OTHER_PLACE)),
+            ((ELSEWHERE, 0), (gate_place, PLACE))
+        ])
+    );
+    Ok(())
+}
+
 /// Lumiose's other zones and Coumarine's lower town are not their own parents, but the
 /// player walks about in them: a building's way out comes out there, or their records are on
 /// streets. Coumarine's Gym has its puzzle on rails, and a kind of its own.
@@ -761,6 +806,45 @@ fn test_furniture_whose_case_runs_a_shared_script_is_that_script() -> Result<()>
     assert_eq!(
         plates::shared_furniture(&plates::native_furniture(&zones)?),
         IndexMap::from([((TOWN, 9), 0x28F4)])
+    );
+    Ok(())
+}
+
+/// Laverre Gym's panels are triggers whose case hands native 56 x, the floor in squares of
+/// height and z (spike 258); the same native in a zone not listed, as Coumarine Gym's vine swing
+/// is, is left alone.
+#[test]
+fn test_a_teleporter_of_a_listed_zone_puts_the_player_where_its_native_says() -> Result<()> {
+    let code = case_script(&IndexMap::from([(
+        3,
+        vec![
+            script::PROC,
+            push(9),
+            push(5),
+            push(19),
+            script::NATIVE,
+            56,
+            12,
+            script::RETN,
+        ],
+    )]));
+    let data = zone_file(&ZoneSpec {
+        triggers: &[(3, 1, 1, 1, None, None)],
+        sections: 4,
+        script: &code,
+        ..ZoneSpec::default()
+    });
+    let zones: IndexMap<i64, plates::Zone> = IndexMap::from([
+        (TOWN, (data.clone(), Vec::new(), Vec::new())),
+        (CAFE, (data, Vec::new(), Vec::new())),
+    ]);
+    assert_eq!(
+        plates::teleports(&zones, &IndexMap::from([(TOWN, 56)]))?,
+        IndexMap::from([((TOWN, 3), (19, 90, 9))])
+    );
+    assert_eq!(
+        plates::teleports(&zones, &IndexMap::from([(TOWN, 57)]))?,
+        IndexMap::new()
     );
     Ok(())
 }

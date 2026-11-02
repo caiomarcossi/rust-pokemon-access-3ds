@@ -64,6 +64,7 @@ category-bike = bike
 category-riding = riding
 category-climbing = climbing
 category-currents = currents
+category-arrows = arrows
 category-pokemon = pokémon
 # A category chosen, with how many things are in it.
 key-category = { $category }, { $count }
@@ -92,6 +93,9 @@ key-no-battle = no battle
 key-one-way = one way to it
 # An exit's arrival somewhere else on the map: "teleporter, 3 east, out at 10 north".
 out-at = out at { $bearing }
+# Said for a thing on streets reached only through a teleporter, in place of how far it
+# is: Anistar City Gym's walkways in space.
+past-teleporter = past a teleporter
 # What an exit is called, then where it leads, when that is another place, the game's own word
 # for it: "edge to Route 101".
 leads-to = { $thing } to { $place }
@@ -166,6 +170,18 @@ how-slide = slide
 # where it lands the player: "3 east, grind the rail 17 east" (spike 247).
 how-grind-the-rail = grind the rail
 p-grind = grind the rail { $bearing }
+# A leg a conveyor belt carries the player along, and a run of them, by where it leaves
+# them: "3 north, ride the belt 7 west 4 north" (X's Poké Ball Factory, spike 259).
+how-ride-the-belt = ride the belt
+p-belt = ride the belt { $bearing }
+# A leg an arrow tile pushes the player along, and a run of them, by where the push
+# sets them down: "5 west, arrow pushes 3 west, 2 north" (Lysandre Labs, spike 265).
+how-arrow-pushes = arrow pushes
+p-arrow = arrow pushes { $bearing }
+# A way that goes by the switch that turns the belts round, where the way there falls
+# short with the belts as they run: the way to the switch, and the way on said once it
+# is pressed: "switch first, 7 west, 17 south, 3 east" (X's Poké Ball Factory, spike 259).
+p-switch-first = { $thing } first, { $way }
 # The step that grabs a vine and its ride, as one leg, said with the way faced to grab it and
 # what the ride does: "3 north, face north, climb the vine up, 2 east" (spike 250).
 how-climb-the-vine-up = climb the vine up
@@ -177,6 +193,12 @@ p-vine = face { $way }, { $how }
 p-more-vines = { $count ->
     [one] then 1 more vine
    *[other] then { $count } more vines
+}
+# How many more teleporters a way takes past its first, said after it in place of the rest: "6
+# north, teleporter, then 3 more teleporters" (spike 258).
+p-more-teleporters = { $count ->
+    [one] then 1 more teleporter
+   *[other] then { $count } more teleporters
 }
 # A run of steps up or down a ramp, said as one leg by the way it starts, the key held all along
 # it: "up the ramp 25 south-east" (spike 248).
@@ -193,6 +215,9 @@ p-lined-up = lined up
 p-then-cant-continue = then can't continue
 p-cant-continue = can't continue
 p-in-the-way = { $thing } in the way
+# Where P's way falls short and Shift and P's goes on, the move its first step P cannot
+# take needs: "10 south, then can't continue, requires Surf" (Orion, 2026-10-30).
+p-requires = requires { $move }
 # Under the sea, where the way goes on from another dive spot (spike 165).
 p-surface = surface and go to the dive spot { $bearing }
 # A leg that crosses into another place, said with it: "10 east into Route 117" (Orion,
@@ -212,9 +237,16 @@ p-gone = { $thing } gone
 ## Touch mode
 
 touch-nothing = nothing to touch
+touch-no-drag = nothing to drag
+# A message on the bottom screen waiting for a tap to go on, as Super Training's welcome: its ▼.
+touch-continue = continue
 # A tap asked for where pa3ds cannot tap, and one Azahar is not listening for.
 touch-off = touch is off
 touch-not-listening = Azahar is not taking touches from pa3ds
+# Shift, or a key bound to drag, holding a touch on a button, and let go of, with the touch
+# where it was carried to.
+touch-holding = holding { $target }
+touch-dropped = let go on { $target }
 
 ## What the field shows without words
 
@@ -254,6 +286,37 @@ training-left = { $time } left
 # Touch mode's one gesture that is not a tap, a slide back and forth over the Pokémon, the
 # manual's word: "stroke Sceptile".
 amie-stroke = stroke { $pokemon }
+# A tile of Pokémon-Amie's Tile Puzzle, as a spreadsheet names a cell, its column a letter from A
+# and its row a number from 1 (puzzle-cell): "B3" the second column of the third row. Then where
+# the piece of the picture it shows belongs: "B1, in place", "B1, goes to D3". The game says
+# neither.
+puzzle-cell = { $column }{ $row }
+puzzle-home = { $tile }, in place
+puzzle-goes = { $tile }, goes to { $home }
+# Tile Puzzle's picture, described once a puzzle where descriptions are on: three of the player's
+# Pokémon, said left to right, "Metagross on the left, Pikachu Rock Star in front, Blaze on the
+# right". The game says nothing of it.
+puzzle-picture-left = { $pokemon } on the left
+puzzle-picture-front = { $pokemon } in front
+puzzle-picture-right = { $pokemon } on the right
+# The tile tapped first, which the next tap swaps with.
+puzzle-picked = { $tile }, picked
+# A Pokémon of Pokémon-Amie's Berry Picker and the berry its bubble shows, said as the bubble comes
+# and offered in touch mode to let a dragged berry go on: "Treecko wants Pinap Berry". The game
+# shows the berry and says nothing. With `[pa3ds.amie] berry_first`, the berry first, in the order
+# it is given, its key and then the Pokémon's: "Pinap Berry for Treecko". Without the Pokémon,
+# where its record cannot be read: "Pinap Berry wanted".
+berry-picker-wants = { $pokemon } wants { $berry }
+berry-picker-for = { $berry } for { $pokemon }
+berry-picker-wanted = { $berry } wanted
+# Berry Picker's three Pokémon in the game's own order, which its keys go by, said as a round is
+# about to start: "Blaze, Pikachu Rock Star and Windsong".
+berry-picker-lineup = { $first }, { $second } and { $third }
+# Berry Picker's own keys, where the game's error sound is off: a Pokémon's key while it is down
+# or wants nothing, and a key with no berry or Pokémon in this round, by its number, "no berry 6".
+berry-picker-not-up = { $pokemon } is not up
+berry-picker-no-berry = no berry { $number }
+berry-picker-no-pokemon = no Pokémon { $number }
 
 ## What pa3ds says of itself
 
@@ -310,6 +373,10 @@ setting-pa3ds-audio-tones = Relative volume for tones
 setting-pa3ds-audio-tones-about = How loud the short tone is as a map's cursor or touch mode moves, higher the further up and panned the further right, to say where the cursor is: 1 as loud as the game, 0.5 half as loud, 1.5 louder, 0 none; in the settings dialog, in percent, 100 as loud as the game.
 setting-pa3ds-audio-footsteps = Relative volume for footsteps
 setting-pa3ds-audio-footsteps-about = How loud pa3ds's own footsteps are on the ground where the game plays none, as streets, floors and caves: 1 as loud as the game would play them, 0.5 half as loud, 1.5 louder, 0 none; in the settings dialog, in percent, 100 as loud as the game.
+setting-pa3ds-audio-ticks = Relative volume for clock ticks
+setting-pa3ds-audio-ticks-about = How loud a short tone is at each second of a game's clock, as in Pokémon-Amie's games; the clock itself is said each half minute and in its last seconds: 1 as loud as the game, 0.5 half as loud, 1.5 louder, 0 none, as it ships; in the settings dialog, in percent, 100 as loud as the game.
+setting-pa3ds-audio-feedback_sounds = Relative volume for feedback sounds
+setting-pa3ds-audio-feedback_sounds-about = How loud the game's own short sounds are for what a key has done: the PC Box's sounds for picking up and putting down a Pokémon, as touch mode picks up a drag and lets go of it, and the game's error sound for a key with nothing to do, as a berry Berry Picker's round does not have. At 0 pa3ds says them instead, "holding", "let go on" and why: 1 as loud as the game, 0.5 half as loud, 1.5 louder; in the settings dialog, in percent, 100 as loud as the game.
 setting-pa3ds-navigation-positions = Announce list position
 setting-pa3ds-navigation-positions-about = Say where a thing is in the list, as in "door, 1 of 3".
 setting-pa3ds-navigation-position_first = List position before directions
@@ -326,6 +393,18 @@ setting-pa3ds-navigation-show_y = Announce height
 setting-pa3ds-navigation-show_y-about = Say how high as well, as y after x and z, when C says where you stand and shift and C where the thing chosen is: "x 71, z 35, y 20"; in the game's own units, 18 to a square's width, and left out where pa3ds does not know it, as in Sun and Moon.
 setting-pa3ds-navigation-sort_by_distance = Sort by distance
 setting-pa3ds-navigation-sort_by_distance-about = List mode's list nearest first, which changes as you walk; false keeps each thing in one place in it, the order the game's own tables have, so you can tell which house you have been in by where it is; direction mode is nearest first either way.
+setting-pa3ds-touch-wrap = Wrap around
+setting-pa3ds-touch-wrap-about = In touch mode, go from the last button back to the first, and from the bottom row back to the top; false stops at the ends, so pressing O a few times always ends on the bottom row.
+setting-pa3ds-touch-next_row = Go on to the next row
+setting-pa3ds-touch-next_row-about = In touch mode, J and L go on into the row above or below at a row's end; false keeps them in their row, so pressing L a few times always ends at its right.
+setting-pa3ds-touch-drag = How to drag
+setting-pa3ds-touch-drag-about = Drag with Shift held, or a key of your own bound to drag in keys.toml, letting go of the touch as it comes up ("hold"), or tap it to pick up and tap it again to let go ("toggle"). Only Pokémon-Amie drags.
+setting-pa3ds-touch-drag-hold = Hold Shift
+setting-pa3ds-touch-drag-toggle = Tap to pick up, tap to let go
+setting-pa3ds-amie-berry_first = Berry Picker says the berry first
+setting-pa3ds-amie-berry_first-about = Say each Pokémon wanting a berry in the order you give it, the berry and then the Pokémon, "Pinap Berry for Pikachu"; false says the Pokémon first, "Pikachu wants Pinap Berry".
+setting-pa3ds-amie-one_at_a_time = Berry Picker says one Pokémon at a time
+setting-pa3ds-amie-one_at_a_time-about = Say one Pokémon wanting a berry at a time, and the next once you have given a berry or the one said has gone; false says each as it comes.
 setting-pa3ds-extras-conditions = Contest conditions as numbers
 setting-pa3ds-extras-conditions-about = Say a Pokémon's contest conditions as numbers where the game draws them as a star, on the summary and in the Pokéblock Case: the star is shown to everyone but pa3ds cannot read it, so its numbers are all it can give, and they are more exact than the star.
 setting-pa3ds-extras-hidden_items = Hidden items
@@ -340,6 +419,8 @@ settings-page-general = General
 settings-page-speech = Speech
 settings-page-audio = Audio
 settings-page-navigation = Navigation
+settings-page-touch = Touch mode
+settings-page-amie = Pokémon-Amie
 settings-page-extras = Extras
 settings-browse = &Browse...
 # The first of the languages pa3ds can speak in: none chosen.
@@ -386,6 +467,9 @@ kind-way-out = way out
 # The way off Coumarine Gym's top level, walked onto east, which drops the player to the
 # ground (spike 250).
 kind-way-down = way down
+# Dewford Gym's belts (spike 132), and each way onto one of the Poké Ball Factory's (spike 259).
+kind-conveyor-belt = conveyor belt
+kind-switch = switch
 kind-warp = warp
 kind-path = path
 kind-edge = edge
@@ -408,6 +492,11 @@ kind-barrier = barrier
 kind-hole = hole
 kind-dive-spot = dive spot
 kind-current = current
+# An arrow tile in Lysandre Labs, by the way it pushes the player (spike 265).
+kind-arrow-east = arrow east
+kind-arrow-west = arrow west
+kind-arrow-north = arrow north
+kind-arrow-south = arrow south
 kind-flat-ground = flat ground
 # Where one of Lumiose's streets ends on ground walked on the grid, as its plazas are (spike 251).
 kind-open-ground = open ground

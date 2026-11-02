@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -30,11 +31,12 @@ use crate::games::gen6::field::features::{
     DoorReader, Feature, HiddenReader, IceReader, SecretBaseReader,
 };
 use crate::games::gen6::field::footsteps::{ORAS, Steps};
+use crate::games::gen6::field::landform::{Landform, gen6};
 use crate::games::gen6::rom::archives::GameText;
 use crate::games::gen6::rom::layout::RomLayout;
-use crate::games::gen6::screens::amie::NUMBER;
 use crate::games::gen6::screens::buttons::MENU;
-use crate::games::gen6::screens::training::ICONS;
+use crate::games::gen6::subscreen::amie::NUMBER;
+use crate::games::gen6::subscreen::super_training::ICONS;
 use crate::py::{Log, Result};
 
 /// An app only one game has, read by that game's own package: ORAS's soaring
@@ -135,8 +137,8 @@ pub type Data = fn() -> PathBuf;
 /// `Callable[[Memory], HiddenReader]`: a plain `fn`, since a `Game` is built once and kept in a
 /// `static`, where an `Rc<dyn Fn>` cannot be.
 pub type HiddenFactory = fn(Rc<dyn Memory>) -> Rc<dyn HiddenReader>;
-/// `Callable[[Memory, bytes], SecretBaseReader]`.
-pub type SecretBaseFactory = fn(Rc<dyn Memory>, &[u8]) -> Rc<dyn SecretBaseReader>;
+/// `Callable[[Memory, bytes, GameText], SecretBaseReader]`.
+pub type SecretBaseFactory = fn(Rc<dyn Memory>, &[u8], &GameText) -> Rc<dyn SecretBaseReader>;
 /// `Callable[[Memory, GameText], Feature]`.
 pub type FeatureFactory = fn(Rc<dyn Memory>, &GameText) -> Rc<dyn Feature>;
 /// `Callable[[Memory, GameText, Speech, Callable[[str], None]], OwnApp | None]`.
@@ -171,54 +173,6 @@ pub type ConditionsFactory = fn(
 /// `Callable[[Memory, str], OpeningReader]`.
 pub type OpeningFactory = fn(Rc<dyn Memory>, &str) -> Box<dyn OpeningReader>;
 
-/// The ground only a Pokémon the player rides crosses, as X's Rhyhorn crosses Route 9's spiky
-/// ground: a wall on foot, got onto from the flat ground beside it, where the Pokémon waits to be
-/// ridden and is got off (`Ground.mounted`, spike 238).
-///
-/// Its `frozenset`s are `HashSet`s: they are only tested.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Rides {
-    /// The cell kinds only a player riding crosses.
-    pub ground: HashSet<i64>,
-    /// The kinds of the flat ground it is got on and off on, walked on foot and riding.
-    pub stops: HashSet<i64>,
-    /// The characters of the Pokémon ridden.
-    pub mounts: HashSet<i64>,
-    /// The sprites of the things the ridden Pokémon smashes with A, in the way on foot.
-    pub smashes: HashSet<i64>,
-}
-
-/// The cell kinds of the walls a player climbs, as X's Cyllage Gym's (`climb.Walls`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Climbing {
-    /// Where a face meets the floor, blocked.
-    pub face: i64,
-    /// The kinds of the step off a face sideways onto a ledge, each with its way.
-    pub sideways: IndexMap<i64, &'static str>,
-    /// The top of a slide down a wall, open: a slide only where the cells past it fall.
-    pub slide: i64,
-}
-
-/// The cell kinds of the rails a player on roller skates grinds along, as X's Shalour City
-/// Gym's (`grind.GrindRails`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Grinding {
-    /// A cell of a rail, blocked.
-    pub rail: i64,
-    /// The cell past a rail's end that it is skated onto from, open.
-    pub end: i64,
-}
-
-/// The natives the zone script's case of a vine's end hands one constant to, as X's Coumarine
-/// City Gym's (`vines.Vines`, `Script.native`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Vining {
-    /// A vine swung on across a gap.
-    pub swing: i64,
-    /// A vine climbed, up from its lower end and down from its upper.
-    pub climb: i64,
-}
-
 /// One game as the gen 6 readers read it.
 ///
 /// Not `PartialEq`: the dataclass compares its callables by identity, which a `fn` pointer does
@@ -239,9 +193,6 @@ pub struct Game {
     /// The reader of its hidden Pokémon, for the field to list, or None in a game with none: ORAS's
     /// DexNav (`games.oras.field.hidden`).
     pub hidden: Option<HiddenFactory>,
-    /// (zone, a trigger's script) -> the way the conveyor belt that trigger is runs (`field`,
-    /// spike 132). Nothing in a trigger's record says it is a belt, so each is known one by one.
-    pub belts: IndexMap<(i64, i64), &'static str>,
     /// Sprite -> the move that clears the thing drawn as it, which Shift and P's way goes through:
     /// a bush Cut clears, a rock Rock Smash does, a boulder Strength pushes.
     pub clears: IndexMap<i64, i64>,
@@ -267,8 +218,9 @@ pub struct Game {
     /// leaves by: the pole in Santalune Gym's lobby, which the game slides the player down to the
     /// web room (spike 224).
     pub furniture: IndexMap<(i64, i64), FurnitureKind>,
-    /// The reader of its Secret Bases, given the executable's image to find every spot in, or None
-    /// in a game with none: ORAS's (`games.oras.field.secret_base`).
+    /// The reader of its Secret Bases, given the executable's image to find every spot in and the
+    /// game's words to name other players' bases with, or None in a game with none: ORAS's
+    /// (`games.oras.field.secret_base`).
     pub secret_bases: Option<SecretBaseFactory>,
     /// The event flag before the first hidden item's, each item's its number past it: `0x44c` in
     /// Omega Ruby's Dowsing Machine's getter, `0x4e49e4`, and in X's, `0x4ab888`
@@ -286,6 +238,11 @@ pub struct Game {
     /// The readers of what else it has on its field to list, each in its own words: ORAS's berry
     /// spots and Route 113's ash piles (`games.oras.field.berries`, `games.oras.field.ash`).
     pub features: Vec<FeatureFactory>,
+    /// Its kinds of special ground in P's way, each saying what it lists and how it is walked,
+    /// worked out once a map (`gen6.field.landform`): gen 6's own, which every game's chunks can
+    /// hold, and its own after them: X's ridden Pokémon, climbing walls, grind rails, vines and
+    /// Poké Ball Factory belts, and Dewford Gym's belts.
+    pub landforms: Vec<Arc<dyn Landform>>,
     /// The reader of its rotating doors, or None in a game with none: ORAS's, in Fortree Gym
     /// (`games.oras.field.doors`).
     pub doors: Option<DoorFactory>,
@@ -330,6 +287,11 @@ pub struct Game {
     /// Warp kind -> what it is, where the kind says more than a door or stairs: ladders, a
     /// teleporter pad, the way into one building alone. A kind not here is "warp".
     pub warps: IndexMap<i64, String>,
+    /// The warp kinds that are only where a teleporter pad puts the player, stepped onto doing
+    /// nothing: neither listed nor walked round. X's `0x0001` (spike 265).
+    ///
+    /// A `frozenset` only tested.
+    pub landings: HashSet<i64>,
     /// The reader of who stands where in its competitions, built from the memory, the layouts
     /// and their files, the ROM's words and the app running, or None in a game with none: ORAS's
     /// contests (`oras.screens.contest`).
@@ -344,22 +306,10 @@ pub struct Game {
     /// The reader of the Pokémon its save keeps for its credits, or None in a game whose credits
     /// have not been looked at: ORAS's (`oras.memories`, spike 222).
     pub memories: Option<MemoriesFactory>,
-    /// The bit of a cell's word that marks a strand the player walks diagonally between, or 0 in a
-    /// game with none: X's Santalune Gym is a web of them, and ORAS's chunks use the same bit for
-    /// other things (`Ground.strands`, spike 223).
-    pub strands: i64,
-    /// What the Pokémon it lets the player ride cross, or None in a game with none: X's Rhyhorn on
-    /// Route 9 (spike 238).
-    pub rides: Option<Rides>,
-    /// The walls it lets the player climb, or None in a game with none: X's Cyllage Gym
-    /// (spike 245).
-    pub climbing: Option<Climbing>,
-    /// The rails it lets the player grind along on roller skates, or None in a game with none:
-    /// X's Shalour City Gym (spike 247).
-    pub grinding: Option<Grinding>,
-    /// The vines it lets the player grab, or None in a game with none: X's Coumarine City Gym
-    /// (spike 250).
-    pub vining: Option<Vining>,
+    /// Zone -> the native its teleporters' cases hand where they put the player, x, the floor in
+    /// squares of height and z (`plates.teleports`): X's Laverre City Gym (spike 258). By zone, since a
+    /// native's number is its zone script's own: Coumarine Gym's 56 swings a vine.
+    pub teleporting: IndexMap<i64, i64>,
     /// Whether a row of models drawn as nothing, two or more with one script that no drawn record
     /// of their zone has, is an invisible gate: not listed, and in the way. X's Santalune Gym has
     /// five behind Viola, and AZ's room five (spike 223).
@@ -371,10 +321,10 @@ pub struct Game {
     /// (`footsteps.Steps`): ORAS's, or X's (spike 231).
     pub steps: Steps,
     /// Where its Super Training page keeps the PokeIcon of its party's icons, its records following
-    /// (`screens.training`): ORAS's 0xF0, X's 0xC8 (spike 228).
+    /// (`subscreen.super_training`): ORAS's 0xF0, X's 0xC8 (spike 228).
     pub training: i64,
     /// Where its Pokémon-Amie page keeps its Pokémon's number, its icon's holder following
-    /// (`screens.amie`): ORAS's 0x14C, X's 0x124 (spike 228).
+    /// (`subscreen.amie`): ORAS's 0x14C, X's 0x124 (spike 228).
     pub amie: i64,
     /// Textures a game draws as a button's words with no line of its text to name them, named
     /// instead by pa3ds's own words for the picture (`pictures.named`) and offered as a button of
@@ -406,7 +356,6 @@ impl Game {
             rom,
             drawn,
             hidden: None,
-            belts: IndexMap::new(),
             clears: IndexMap::new(),
             dowsing: None,
             barriers: HashSet::new(),
@@ -417,6 +366,7 @@ impl Game {
             hidden_triggers: HashSet::new(),
             crossed: HashSet::new(),
             features: Vec::new(),
+            landforms: gen6(),
             doors: None,
             ice: None,
             ambushes: HashSet::new(),
@@ -430,15 +380,12 @@ impl Game {
             models: None,
             apps: Vec::new(),
             warps: IndexMap::new(),
+            landings: HashSet::new(),
             standings: None,
             conditions: None,
             opening: None,
             memories: None,
-            strands: 0,
-            rides: None,
-            climbing: None,
-            grinding: None,
-            vining: None,
+            teleporting: IndexMap::new(),
             gates: false,
             form: None,
             steps: ORAS,

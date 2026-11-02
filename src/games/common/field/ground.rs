@@ -1,5 +1,10 @@
 //! Where the player can walk: the chunks' cells, the grid of zones, a rail's corridor, rooms of
-//! thin ice and rotating doors, and the moves that clear the way.
+//! thin ice, the moves that clear the way, and the traversals a search crosses it by, each a module
+//! of its own (`traversal`, `TRAVERSALS`).
+//!
+//! Bound by:
+//! - ADR-0024: a teleporter within its zone is walked onto and carries the player, a move of P's way
+//!   and of ctrl+P's walk out alike, and the partner it puts them on does nothing until stepped off.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -8,17 +13,21 @@ use std::rc::Rc;
 
 use indexmap::{IndexMap, IndexSet};
 
-use crate::core::pathfind::{self, Box, Cell, EAST, NORTH, SOUTH, WEST};
+use crate::core::pathfind::{self, Box, Cell, Leg, Step};
+use crate::games::common::field::arrow::Arrows;
 use crate::games::common::field::chunk::{
-    ANY_FLOOR, BLOCKED, BOARD, CHUNK, CLIMB, COUNTER, Chunk, LAUNCH, SHORE, STONE,
+    ANY_FLOOR, BLOCKED, BOARD, CHUNK, CLIMB, COUNTER, Chunk, LAUNCH, RISE, SHORE, STONE,
 };
-use crate::games::common::field::climb::{FOOT, Walls};
-use crate::games::common::field::grind::{GrindRails, OFF};
+use crate::games::common::field::climb::Walls;
+use crate::games::common::field::grind::GrindRails;
+use crate::games::common::field::ride::{Riding, riding};
+use crate::games::common::field::rotating::{Doors, RotatingDoor};
+use crate::games::common::field::teleport::Teleporters;
 use crate::games::common::field::things::{
-    Field, Interactable, POKEMON, TRIGGER_SOURCE, WARP_SOURCE,
+    ARROWS, Field, Interactable, POKEMON, TRIGGER_SOURCE, WARP_SOURCE,
 };
-use crate::games::common::field::vines::OFF as LET_GO;
-use crate::games::common::field::vines::{Vine, Vines};
+use crate::games::common::field::traversal::{Name, Traversal};
+use crate::games::common::field::vines::Vines;
 use crate::py::{self, Error, Result};
 
 /// What the ground asks of a rails' corridor (`gen6.field.rail.Corridor`): its own walls are the only
@@ -95,6 +104,29 @@ pub fn pushes(
     Ok(out)
 }
 
+/// The game's own words a step can be said with, which the guide has: its moves by number, the
+/// Mach Bike and the Acro Bike.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepWords {
+    pub moves: IndexMap<i64, String>,
+    pub bike: String,
+    pub acro: String,
+}
+
+/// What a landform calls a step from a cell to the next on a floor, of its own ground, or None
+/// (`Ground.words`).
+pub type Word = Rc<dyn Fn(&Ground, Cell, Cell, i64, &StepWords) -> Result<Option<String>>>;
+
+/// What `chunk_at`, `floors_at` and `cached_for` hold: each cell's chunk and floors as worked out,
+/// and the chunks, the ROM's chunks and the stacking they were worked out for, the chunks and the
+/// ROM's by identity, as Python's `is` compares them.
+#[derive(Default)]
+pub struct Cached {
+    cached_for: Option<(Vec<*const Chunk>, Option<*const ()>, bool)>,
+    chunk_at: HashMap<Cell, Option<Rc<Chunk>>>,
+    floors_at: HashMap<Cell, Vec<(i64, Option<f64>)>>,
+}
+
 /// Cells to a block of the matrix.
 pub const BLOCK: i64 = 10;
 
@@ -103,18 +135,6 @@ pub const NO_ZONE: i64 = 0xFFFF;
 /// Cells past the loaded chunks, the player and the goal that a path may go round through,
 /// none of them known.
 pub const SEARCH_MARGIN: i64 = 10;
-
-/// The ways round, a quarter turn anticlockwise from each to the next.
-pub const ANTICLOCKWISE: [&str; 4] = [NORTH, WEST, SOUTH, EAST];
-
-/// `ANTICLOCKWISE.index(way)`, which raises where `way` is none of the four.
-#[track_caller]
-fn anticlockwise_index(way: &str) -> Result<i64> {
-    match ANTICLOCKWISE.iter().position(|&known| known == way) {
-        Some(at) => Ok(at as i64),
-        None => Err(Error::value("tuple.index(x): x not in tuple")),
-    }
-}
 
 /// What a cell of a room of thin ice is: a tile not yet walked onto, a tile that gives way under
 /// the next step onto it, or floor that is no ice at all.
@@ -181,130 +201,8 @@ impl IceRoom {
     }
 }
 
-/// One of Fortree Gym's rotating doors: wooden arms standing on the lines between cells, out
-/// from a pivot where four cells meet, turned a quarter about it as one is walked into (spike
-/// 161). An arm stops a step across the line it stands on; a step into one turns the door the way
-/// the step goes and is taken, but only where every cell the arms sweep through is open, an arm
-/// two cells long sweeping the whole quarter between where it is and where it goes, one cell long
-/// the cell beside the pivot.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct RotatingDoor {
-    /// The corner the arms turn about: the cell south-east of it is this cell.
-    pub pivot: Cell,
-    /// Each arm's way out from the pivot at no turn, and how many cells long it is.
-    pub arms: IndexMap<&'static str, i64>,
-    /// How many quarter turns anticlockwise it stands at now.
-    pub turn: i64,
-}
-
-impl RotatingDoor {
-    /// A door at no turn; `turn` is set with `..RotatingDoor::new(...)`.
-    pub fn new(pivot: Cell, arms: IndexMap<&'static str, i64>) -> Self {
-        RotatingDoor {
-            pivot,
-            arms,
-            turn: 0,
-        }
-    }
-
-    /// The arms as they stand `turn` quarters anticlockwise round.
-    pub fn at(&self, turn: i64) -> Result<IndexMap<&'static str, i64>> {
-        let mut out = IndexMap::new();
-        for (&way, &length) in &self.arms {
-            let round = py::modulo(anticlockwise_index(way)? + turn, 4);
-            out.insert(ANTICLOCKWISE[round as usize], length);
-        }
-        Ok(out)
-    }
-
-    /// Which arm a step from `cell` to `step` walks into with the door at `turn`, as its way
-    /// and the quarter turns the door takes, 1 anticlockwise or -1, or None for no arm.
-    pub fn pushed(&self, turn: i64, cell: Cell, step: Cell) -> Result<Option<(&'static str, i64)>> {
-        let ((px, pz), arms) = (self.pivot, self.at(turn)?);
-        let (dx, dz) = (step.0 - cell.0, step.1 - cell.1);
-        let (way, out, push);
-        if dx != 0 && cell.0.max(step.0) == px {
-            (way, out) = if cell.1 < pz {
-                (NORTH, pz - cell.1)
-            } else {
-                (SOUTH, cell.1 - pz + 1)
-            };
-            push = if dx > 0 { EAST } else { WEST };
-        } else if dz != 0 && cell.1.max(step.1) == pz {
-            (way, out) = if cell.0 < px {
-                (WEST, px - cell.0)
-            } else {
-                (EAST, cell.0 - px + 1)
-            };
-            push = if dz > 0 { SOUTH } else { NORTH };
-        } else {
-            return Ok(None);
-        }
-        if arms.get(way).copied().unwrap_or(0) < out {
-            return Ok(None);
-        }
-        let ahead = ANTICLOCKWISE[py::modulo(anticlockwise_index(way)? + 1, 4) as usize];
-        Ok(Some((way, if push == ahead { 1 } else { -1 })))
-    }
-
-    /// The cells the arms sweep through turning a quarter `by` (1 anticlockwise, -1 not).
-    pub fn swept(&self, turn: i64, by: i64) -> Result<Vec<Cell>> {
-        let (px, pz) = self.pivot;
-        let mut out: Vec<Cell> = Vec::new();
-        for (way, length) in self.at(turn)? {
-            let goes = ANTICLOCKWISE[py::modulo(anticlockwise_index(way)? + by, 4) as usize];
-            let east = way == EAST || goes == EAST;
-            let south = way == SOUTH || goes == SOUTH;
-            let xs = if east { [px, px + 1] } else { [px - 1, px - 2] };
-            let zs = if south {
-                [pz, pz + 1]
-            } else {
-                [pz - 1, pz - 2]
-            };
-            for &x in py::slice(&xs, 0, length) {
-                for &z in py::slice(&zs, 0, length) {
-                    out.push((x, z));
-                }
-            }
-        }
-        Ok(out)
-    }
-}
-
-type Crossings = HashMap<(Cell, Cell), i64>;
-
-thread_local! {
-    static CROSSINGS: RefCell<HashMap<Vec<Cell>, Rc<Crossings>>> = RefCell::new(HashMap::new());
-}
-
-/// Every step, each way, across the lines out from each rotating door's pivot that an arm
-/// two cells long can stand on, the only steps a door can stop or be turned by, with the door's
-/// place in `pivots`. Asked of every step a search takes, so worked out once a set of doors.
-fn crossings_of(pivots: &[Cell]) -> Rc<Crossings> {
-    if let Some(known) = CROSSINGS.with(|cache| cache.borrow().get(pivots).cloned()) {
-        return known;
-    }
-    let mut out: Crossings = HashMap::new();
-    for (i, &(px, pz)) in pivots.iter().enumerate() {
-        for k in [1, 2] {
-            for (a, b) in [
-                ((px - 1, pz - k), (px, pz - k)),
-                ((px - 1, pz + k - 1), (px, pz + k - 1)),
-                ((px - k, pz - 1), (px - k, pz)),
-                ((px + k - 1, pz - 1), (px + k - 1, pz)),
-            ] {
-                out.insert((a, b), i as i64);
-                out.insert((b, a), i as i64);
-            }
-        }
-    }
-    let out = Rc::new(out);
-    CROSSINGS.with(|cache| cache.borrow_mut().insert(pivots.to_vec(), out.clone()));
-    out
-}
-
 /// The field map's zone ids, `width` blocks to a row.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Grid {
     pub width: i64,
     pub height: i64,
@@ -342,14 +240,15 @@ pub type GroundHeight = Rc<dyn Fn(Cell) -> Result<Option<f64>>>;
 /// A cell cannot be walked where its chunk's blocked bit is set — a tree, a wall, a door, a sign,
 /// a ledge — where the matrix has no zone, or where a move model stands. A ledge is jumped the
 /// way it drops, from the cell before it to the cell after, and a slope, which is open, walked
-/// only the way it goes down, as a conveyor belt is the way it runs (`ledge`); a current in the
-/// sea carries a player on it its own way (`carry`). Only the four chunks around the player are loaded; the rest of the matrix is the ROM's (`far`). A cell
+/// only the way it goes down, as Dewford Gym's conveyor belts are the way they run (`ledge`); a
+/// current in the sea carries a player on it its own way, as the Poké Ball Factory's belts carry
+/// one on foot (`carry`). Only the four chunks around the player are loaded; the rest of the matrix is the ROM's (`far`). A cell
 /// neither holds is taken to be open, and a path that turns out to cross a wall is found again
 /// once the chunk with the wall in it loads.
 /// Water is a wall too, unless the ground is one to `surf`, and a bush or a rock a move clears
 /// unless it is one to clear them (`hm`), and a waterfall unless it is one to climb it (`falls`).
 /// So is ground only a ridden Pokémon crosses, but to a player riding one or getting on it on
-/// the way (`ride`), and a thing it smashes, but to a player riding it (`smashed`).
+/// the way (`ride.after`), and a thing it smashes, but to a player riding it (`smashed`).
 #[derive(Clone)]
 pub struct Ground {
     pub chunks: Vec<Rc<Chunk>>,
@@ -370,6 +269,16 @@ pub struct Ground {
     /// Cells of a conveyor belt, each with the way it runs: open, and walked only that way, as a
     /// slope is. The cell table has plain floor there; the belt is a trigger (spike 132).
     pub belts: IndexMap<Cell, &'static str>,
+    /// Cells of a conveyor belt that carries the player, each with the way it carries them on to
+    /// the next: open, and left only that way until the belt ends, as a current is (`carry`). X's
+    /// Poké Ball Factory's run along its walkways, turning corners, and set the player down on the
+    /// cell past the last (spike 259).
+    pub conveyors: IndexMap<Cell, &'static str>,
+    /// The belts as they run once `switch` is pressed, none where no switch turns them: the
+    /// factory's switch turns one of its belts round, and back at the next press (`turned`).
+    pub switched: IndexMap<Cell, &'static str>,
+    /// The cell of the switch that turns the belts round, pressed with A from beside it.
+    pub switch: Option<Cell>,
     /// Whether water is crossed, as Surf crosses it: Shift and P's ground, and P's for a player
     /// already on the water. P walked into the sea on Route 109 while the blocked bit was all it
     /// read (omega_ruby_surf.ctm, spike 136).
@@ -415,7 +324,7 @@ pub struct Ground {
     /// is, where the ground is one with HMs, and a wall to any other (`over`, spike 170).
     pub falls: IndexMap<Cell, &'static str>,
     /// Fortree Gym's rotating doors, as they stand now: walked through by turning them, a step
-    /// into an arm turning its door (`through`, spike 161).
+    /// into an arm turning its door (`rotating.Doors`, spike 161).
     pub doors: Vec<RotatingDoor>,
     /// Sootopolis Gym's rooms of thin ice, as they are now, their cracked tiles in `standing`
     /// on their floor (spike 167).
@@ -468,7 +377,7 @@ pub struct Ground {
     /// A `frozenset` is a `HashSet`: it is only tested.
     pub crowd: HashSet<Cell>,
     /// The cell kinds only a player riding a Pokémon crosses, blocked bit and all, as X's Rhyhorn
-    /// crosses Route 9's spiky ground (`ride`, spike 238); none in a game without one.
+    /// crosses Route 9's spiky ground (`ride.after`, spike 238); none in a game without one.
     pub rides: HashSet<i64>,
     /// The kinds of the flat ground beside them, walked on foot and riding: the only ground a way
     /// gets onto them from, and off them onto.
@@ -479,8 +388,8 @@ pub struct Ground {
     /// in and is riding; none while they ride. Nobody stands in them.
     pub mounts: HashSet<Cell>,
     /// The cells of the things the ridden Pokémon smashes with A, stepped into only riding, faced
-    /// and smashed first (`ride`, `toll`), and open from then on: Route 9's rocks, smashed on the
-    /// Rhyhorn, needing no HM (spike 238). Nobody stands in them; on foot they are in the way.
+    /// and smashed first (`ride.after`, `toll`), and open from then on: Route 9's rocks, smashed on
+    /// the Rhyhorn, needing no HM (spike 238). Nobody stands in them; on foot they are in the way.
     pub smashed: HashSet<Cell>,
     /// The climbing walls: a face's line walked on foot or climbed, onto it only at a blue spot
     /// and off it sideways onto a ledge only climbing; and their slides, open though blocked, which
@@ -501,6 +410,31 @@ pub struct Ground {
     ///
     /// An `Rc`, as `walls` is.
     pub vines: Rc<Vines>,
+    /// What each landform calls a step of its own ground, "slide", "ride the current", the Acro
+    /// Bike: a leg is said with the first that names its step, after a ramp's and before a cleared
+    /// thing's move and Surf, which are no landform's (`Guide.to`).
+    pub words: Vec<Word>,
+    /// Each cell's chunk and floors as worked out (`_chunk`, `floors`): shared by the copies
+    /// `replace` makes of this ground, as the guide makes one for each search (`Guide.ground`),
+    /// and made afresh for a copy with other chunks. A search round Fortree City asked for them
+    /// 13.5 and 8.3 million times over 193 searches, each worked out again.
+    ///
+    /// Python works them out afresh as a copy is made (`__post_init__`); here as a copy is first
+    /// asked, which no copy can tell apart (`fresh`).
+    pub cached: Rc<RefCell<Cached>>,
+    /// Each listed teleporter's cell and the floor it is on, `floor`'s and `ANY_FLOOR` off a
+    /// stacked ground, with where it puts the player and on what floor: Laverre Gym's panels. Not
+    /// in `stepped`: a step onto one is the way on, the teleport the one move from it, and one the
+    /// player is put onto does nothing until they step off it and back on (`teleport`, spike
+    /// 258).
+    pub teleports: IndexMap<(Cell, i64), (Cell, i64)>,
+    /// The cell kinds of the arrow tiles that push the player, each with the way it pushes: open,
+    /// stepped onto any way, and the player pushed on that way a cell at a time over any floor
+    /// until the cell on cannot be stood in, where they stop and walk any way; an arrow crossed
+    /// turns the push its own way (`arrow.Arrows`). None on a ground without one: Lysandre Labs'
+    /// floor has them, and the way to a Team Flare Grunt was said again at each cell an arrow
+    /// pushed the player (x_lysandre_labs, spike 265).
+    pub arrows: IndexMap<i64, &'static str>,
 }
 
 /// `Ground.lanes`: each cell of a street laid on the grid, with each step its ways allow and the
@@ -517,6 +451,9 @@ impl Default for Ground {
             corridor: None,
             reach: 1,
             belts: IndexMap::new(),
+            conveyors: IndexMap::new(),
+            switched: IndexMap::new(),
+            switch: None,
             surf: false,
             far: None,
             cleared: IndexMap::new(),
@@ -547,6 +484,10 @@ impl Default for Ground {
             walls: Rc::new(Walls::default()),
             grind_rails: Rc::new(GrindRails::default()),
             vines: Rc::new(Vines::default()),
+            words: Vec::new(),
+            cached: Rc::new(RefCell::new(Cached::default())),
+            teleports: IndexMap::new(),
+            arrows: IndexMap::new(),
         }
     }
 }
@@ -562,6 +503,9 @@ impl fmt::Debug for Ground {
             .field("corridor", &self.corridor.is_some())
             .field("reach", &self.reach)
             .field("belts", &self.belts)
+            .field("conveyors", &self.conveyors)
+            .field("switched", &self.switched)
+            .field("switch", &self.switch)
             .field("surf", &self.surf)
             .field("far", &self.far.is_some())
             .field("cleared", &self.cleared)
@@ -590,6 +534,8 @@ impl fmt::Debug for Ground {
             .field("walls", &self.walls)
             .field("grind_rails", &self.grind_rails)
             .field("vines", &self.vines)
+            .field("words", &self.words.len())
+            .field("teleports", &self.teleports)
             .finish()
     }
 }
@@ -601,7 +547,6 @@ pub struct Of {
     pub chunks: Vec<Rc<Chunk>>,
     pub grid: Option<Grid>,
     pub corridor: Option<Rc<dyn Corridor>>,
-    pub belts: IndexMap<Cell, &'static str>,
     /// A `frozenset`, only tested.
     pub crossed: HashSet<Cell>,
     pub far: Option<Far>,
@@ -609,6 +554,7 @@ pub struct Of {
     /// A `frozenset`, only tested.
     pub through: HashSet<i64>,
     pub solid: IndexMap<Cell, Option<f64>>,
+    pub stacked: bool,
 }
 
 impl Ground {
@@ -623,25 +569,35 @@ impl Ground {
     /// Secret Base's desks and chairs, which the cell table has as open floor (spike 154), and
     /// the game's invisible blockers (spike 167). A move model drawn as a sprite in `through`
     /// neither stands in its cells nor is stepped round: Glittering Cave's lurking Pokémon,
-    /// walked through once its battle is over (spike 239). A listed trigger in `crossed`, or on
-    /// a belt, is walked over: Dewford Gym's switches and belts (`Game.crossed`).
-    pub fn of(r#where: &Field, of: Of) -> Ground {
+    /// walked through once its battle is over (spike 239). A listed trigger in `crossed`
+    /// is walked over: Dewford Gym's switches, and so is a belt (`landform.Belts`). So is a
+    /// teleporter that moves the player within the zone, and it carries them (`teleports`);
+    /// `stacked` is whether the ground is, which says the floor each is on.
+    pub fn of(r#where: &Field, of: Of) -> Result<Ground> {
         let Of {
             chunks,
             grid,
             corridor,
-            belts,
             crossed,
             far,
             clears,
             through,
             solid,
+            stacked,
         } = of;
         let listed: Vec<&Interactable> = r#where
             .interactables
             .iter()
             .filter(|item| !(item.move_model && through.contains(&item.code)))
             .collect();
+        let mut panels: Vec<(Cell, Option<f64>, Cell, f64)> = Vec::new();
+        for item in &listed {
+            if let (Some(arrival), Some(landing)) = (item.arrival, item.landing) {
+                for cell in item.cells() {
+                    panels.push((cell, item.height, arrival, landing));
+                }
+            }
+        }
         let models: Vec<&Interactable> = listed
             .iter()
             .copied()
@@ -669,7 +625,9 @@ impl Ground {
                 stepped.extend(item.cells());
             }
         }
-        stepped.retain(|cell| !crossed.contains(cell) && !belts.contains_key(cell));
+        stepped.retain(|cell| {
+            !crossed.contains(cell) && !panels.iter().any(|(panel, ..)| panel == cell)
+        });
         let mut cleared: IndexMap<Cell, i64> = IndexMap::new();
         for item in &r#where.interactables {
             if item.move_model
@@ -688,19 +646,31 @@ impl Ground {
                 }
             }
         }
-        Ground {
+        let mut ground = Ground {
             chunks,
             grid,
             standing,
             stepped,
             corridor,
-            belts,
             far,
             cleared,
             shoves,
             heights,
+            stacked,
             ..Ground::default()
+        };
+        if panels.is_empty() {
+            return Ok(ground);
         }
+        let mut teleports = IndexMap::new();
+        for (cell, height, lands, landing) in panels {
+            teleports.insert(
+                (cell, ground.floor(cell, height)?),
+                (lands, ground.floor(lands, Some(landing))?),
+            );
+        }
+        ground.teleports = teleports;
+        Ok(ground)
     }
 
     /// This ground under `where`, with the kinds only a player riding crosses, `rides`, and
@@ -821,6 +791,17 @@ impl Ground {
     /// was one, which P took from the bridge at 103 down onto the ground at 0
     /// (omega_ruby_tree-city-regression.ctm, 2026-10-06).
     pub fn floors(&self, cell: Cell) -> Result<Vec<(i64, Option<f64>)>> {
+        self.fresh();
+        if let Some(known) = self.cached.borrow().floors_at.get(&cell) {
+            return Ok(known.clone());
+        }
+        let out = self.floors_of(cell)?;
+        self.cached.borrow_mut().floors_at.insert(cell, out.clone());
+        Ok(out)
+    }
+
+    /// `floors` worked out.
+    fn floors_of(&self, cell: Cell) -> Result<Vec<(i64, Option<f64>)>> {
         let chunk = if self.stacked {
             self.chunk(cell)?
         } else {
@@ -938,8 +919,10 @@ impl Ground {
     /// nobody stands on, the nearest the height left, the same floor first; None where there is
     /// none and the step is not taken, and `ANY_FLOOR` where `step` has no floors to choose
     /// between. Another floor is stepped onto only within `CLIMB`; along one floor a step is
-    /// taken as on any ground, a drop being a cliff: each of Sootopolis Gym's two stairs climbs
-    /// its lower floor 18 or 19 a cell to 189, and steps across onto the entrance's room at 198
+    /// taken as on any ground, rising no more than `RISE`, a drop being a cliff: the Poké Ball
+    /// Factory's floor at (1, 20) is 36 under the switch's at (1, 21), whose stair steps from it
+    /// onto another floor at 45 (spike 259). Each of Sootopolis Gym's two stairs climbs its lower
+    /// floor 18 or 19 a cell to 189, and steps across onto the entrance's room at 198
     /// (spike 167), and on Route 119 the way north goes on along the bridge at 99 where the path
     /// under it has dropped to 50 (spike 159). Where either cell has no height, no step goes onto
     /// another floor: the lower floor's table has the Gym's pool's edges open with no floor under
@@ -975,6 +958,15 @@ impl Ground {
                 if away > CLIMB && k != floor {
                     continue;
                 }
+                // Along one floor too a step rises no more than `RISE`: a drop past `2 * CLIMB`
+                // is a cliff (`cliffs`), and a climber steps off a face onto its ledge.
+                if k == floor
+                    && RISE < away
+                    && away <= 2.0 * CLIMB
+                    && !self.walls.sideways(cell, step)
+                {
+                    continue;
+                }
             } else if k == floor || floor == ANY_FLOOR {
                 away = 0.0;
             } else {
@@ -988,52 +980,97 @@ impl Ground {
         Ok(best)
     }
 
-    /// The floor each cell of `path` is walked on, from the player's (`climb`): `ANY_FLOOR` all
-    /// along off a stacked ground, and on a vine's cell, held; and where its ride lands, the
-    /// floor at its height there.
-    pub fn walked(&self, path: &[Cell]) -> Result<Vec<i64>> {
-        Ok(self.vined_both(path)?.0)
+    /// The floor each cell of `way` is walked on, as its search found it: `ANY_FLOOR` all
+    /// along off a stacked ground, and on a vine's cell, held; and where its ride lands, or a
+    /// teleporter puts the player, the floor it puts them on.
+    pub fn walked(&self, way: &[Step]) -> Result<Vec<i64>> {
+        way.iter()
+            .map(|step| {
+                if self.stacked {
+                    step.state
+                        .last()
+                        .copied()
+                        .ok_or_else(|| Error::index("tuple index out of range"))
+                } else {
+                    Ok(ANY_FLOOR)
+                }
+            })
+            .collect()
     }
 
-    /// Each step of `path` that grabs a vine, by the index of its last cell, with the vine's
-    /// end it grabs: the step after it is the ride. By place, not by its cells, which the way
-    /// can walk again on another level (`pathfind.legs`'s `placed`).
-    pub fn vined(&self, path: &[Cell]) -> Result<IndexMap<i64, Vine>> {
-        Ok(self.vined_both(path)?.1)
+    /// What each traversal says the steps of `way` it takes are walked with, by the index of
+    /// each step's last cell, the first traversal's where two say a step (`Traversal.said`).
+    pub fn named(&self, way: &[Step], name: Name<'_>) -> Result<IndexMap<i64, String>> {
+        let mut out: IndexMap<i64, String> = IndexMap::new();
+        let mut from = 0;
+        for traversal in self.traversals() {
+            let to = from + traversal.width();
+            let mine = mine(way, from, to)?;
+            for (at, how) in traversal.said(self, way, &mine, name)? {
+                out.entry(at).or_insert(how);
+            }
+            from = to;
+        }
+        Ok(out)
     }
 
-    /// `walked` and `vined`, the vine held followed along `path` as the search holds it
-    /// (`Vines.hold`). Python's `_vined`.
-    fn vined_both(&self, path: &[Cell]) -> Result<(Vec<i64>, IndexMap<i64, Vine>)> {
-        let first = path
+    /// `legs`, `way`'s, with each traversal's own said as it says them (`Traversal.legs`).
+    pub fn legs(&self, way: &[Step], legs: Vec<Leg>) -> Result<Vec<Leg>> {
+        let mut legs = legs;
+        let mut from = 0;
+        for traversal in self.traversals() {
+            let to = from + traversal.width();
+            let mine = mine(way, from, to)?;
+            legs = traversal.legs(self, way, &mine, legs)?;
+            from = to;
+        }
+        Ok(legs)
+    }
+
+    /// Each cell of `path`, a way no search of this ground found, with the state one would
+    /// give it, from `state`, or the player's where it is None: a way over thin ice, which
+    /// steps on every tile once, and the way up to the surface from under the sea
+    /// (`guide._over_ice`, `guide._dive_again`).
+    ///
+    /// ponytail: a step a search would refuse keeps the state, on any floor; neither way crosses
+    /// a traversal. Find such a way by the search's own moves if one ever does.
+    pub fn follow(&self, path: &[Cell], state: Option<pathfind::State>) -> Result<Vec<Step>> {
+        let first = *path
             .first()
             .ok_or_else(|| Error::index("tuple index out of range"))?;
-        let mut floors = vec![self.floor(*first, self.level)?];
-        let mut grabs: IndexMap<i64, Vine> = IndexMap::new();
-        let mut held = LET_GO;
-        for (i, pair) in path.windows(2).enumerate() {
-            let (i, cell, step) = (i as i64 + 1, pair[0], pair[1]);
-            let was = held;
-            if !self.vines.vines.is_empty() {
-                let here = self.at(cell, floors[floors.len() - 1])?;
-                held = self.vines.hold(held, cell, step, here).unwrap_or(LET_GO);
-            }
-            if held != LET_GO {
-                grabs.insert(i, self.vines.vines[(held - 1) as usize].clone());
-                floors.push(ANY_FLOOR);
-            } else if was != LET_GO {
-                floors.push(self.floor(step, Some(self.vines.vines[(was - 1) as usize].landing))?);
+        let walk = self.walk(first, HashSet::new())?;
+        let mut now: pathfind::State = match state {
+            None => walk.state.clone(),
+            Some(state) => state,
+        };
+        let mut out = vec![Step {
+            cell: first,
+            state: now.clone(),
+        }];
+        for pair in path.windows(2) {
+            let (cell, step) = (pair[0], pair[1]);
+            let after = if walk.active {
+                walk.through(&now, cell, step)?
             } else {
-                let on = self.climb(floors[floors.len() - 1], cell, step)?;
-                floors.push(on.unwrap_or(ANY_FLOOR));
+                None
+            };
+            if let Some(after) = after {
+                now = after;
+            } else if self.stacked {
+                now.pop();
+                now.push(ANY_FLOOR);
             }
+            out.push(Step {
+                cell: step,
+                state: now.clone(),
+            });
         }
-        Ok((floors, grabs))
+        Ok(out)
     }
 
     /// How high the player stands in `cell` on `floor`: its height there on a stacked ground,
     /// the ground's off one, None where it is not known.
-    fn at(&self, cell: Cell, floor: i64) -> Result<Option<f64>> {
+    pub fn height(&self, cell: Cell, floor: i64) -> Result<Option<f64>> {
         if self.stacked {
             // Python's `dict(self.floors(cell)).get(floor)`: the last of a floor's entries wins.
             return Ok(self
@@ -1215,12 +1252,26 @@ impl Ground {
     }
 
     /// Which way the cell carries a player surfing on it where it is a current, or a player
-    /// on foot down a climbing wall's slide (`Walls.slides`), or None: the search's `carry`
-    /// (`CURRENTS`).
-    pub fn carry(&self, cell: Cell) -> Result<Option<&'static str>> {
-        if let Some(&way) = self.walls.slides.get(&cell) {
+    /// on foot down a climbing wall's slide (`Walls.slides`) or along a conveyor belt on
+    /// `floor` (`conveyed`), or None: the search's `carry` (`CURRENTS`).
+    ///
+    /// Python's `floor` defaults to `ANY_FLOOR`.
+    pub fn carry(&self, cell: Cell, floor: i64) -> Result<Option<&'static str>> {
+        if let Some(way) = self
+            .walls
+            .slides
+            .get(&cell)
+            .copied()
+            .or_else(|| self.conveyed(cell, floor))
+        {
             return Ok(Some(way));
         }
+        self.current(cell)
+    }
+
+    /// Which way the cell carries a player surfing on it where it is a current in the sea, or
+    /// None (`CURRENTS`).
+    pub fn current(&self, cell: Cell) -> Result<Option<&'static str>> {
         let chunk = if self.corridor.is_some() {
             None
         } else {
@@ -1246,14 +1297,80 @@ impl Ground {
         }
     }
 
+    /// This ground with its switch pressed: the belts the other way (`switched`).
+    pub fn turned(&self) -> Ground {
+        Ground {
+            conveyors: self.switched.clone(),
+            switched: self.conveyors.clone(),
+            ..self.clone()
+        }
+    }
+
+    /// The way the cell's arrow tile pushes the player, or None where it is none (`arrows`).
+    pub fn arrow(&self, cell: Cell) -> Result<Option<&'static str>> {
+        let kind = if self.arrows.is_empty() {
+            None
+        } else {
+            self.kind(cell)?
+        };
+        Ok(kind.and_then(|kind| self.arrows.get(&kind).copied()))
+    }
+
+    /// Whether an arrow's push carries a player who came into `cell` going `heading` on from
+    /// it: they stand on an arrow, or came off one pointing `heading` over the open cells behind
+    /// them, and the cell on that way can be stood in.
+    pub fn pushing(&self, cell: Cell, heading: &str) -> Result<bool> {
+        let mut way = self.arrow(cell)?;
+        if way.is_none()
+            && pathfind::STEPS.iter().any(|(known, _)| *known == heading)
+            && !self.arrows.is_empty()
+        {
+            let (dx, dz) = pathfind::step_of(heading)?;
+            let mut back = (cell.0 - dx, cell.1 - dz);
+            // A cell no chunk holds is taken to be open: the walk back stops there.
+            while self.kind(back)?.is_some() && self.arrow(back)?.is_none() && self.open(back)? {
+                back = (back.0 - dx, back.1 - dz);
+            }
+            way = if self.arrow(back)? == Some(heading) {
+                pathfind::STEPS
+                    .iter()
+                    .find(|(known, _)| *known == heading)
+                    .map(|(known, _)| *known)
+            } else {
+                None
+            };
+        }
+        let Some(way) = way else {
+            return Ok(false);
+        };
+        let (dx, dz) = pathfind::step_of(way)?;
+        self.passable((cell.0 + dx, cell.1 + dz))
+    }
+
+    /// Which way a conveyor belt carries a player on `floor` of the cell, or None: a belt is
+    /// the ground's, the first of a stacked ground's floors, and the Poké Ball Factory's walkway
+    /// at 90 crosses over two of them, (15, 18) and (27, 18), which the belts under it carried
+    /// the player off until a belt was a floor's (spike 259).
+    ///
+    /// Python's `floor` defaults to `ANY_FLOOR`.
+    pub fn conveyed(&self, cell: Cell, floor: i64) -> Option<&'static str> {
+        if floor == ANY_FLOOR || floor == 0 {
+            self.conveyors.get(&cell).copied()
+        } else {
+            None
+        }
+    }
+
     /// Where a current carries a player on `cell`, a cell at a time, to the first cell it
     /// does not carry them on from, `cell` first: `cell` alone off a current, and where the
-    /// way it carries is shut. Stops if the currents go round in a ring.
+    /// way it carries is shut. Stops if the currents go round in a ring. On a stacked ground,
+    /// on the floor the player's height says (`level`).
     pub fn drift(&self, cell: Cell) -> Result<Vec<Cell>> {
         let mut out = vec![cell];
+        let floor = self.floor(cell, self.level)?;
         loop {
             let last = *out.last().expect("cell is first");
-            let Some(way) = self.carry(last)? else {
+            let Some(way) = self.carry(last, floor)? else {
                 break;
             };
             let step = pathfind::STEPS
@@ -1329,14 +1446,37 @@ impl Ground {
 
     /// The loaded chunk holding the cell, or else the ROM's.
     fn chunk(&self, cell: Cell) -> Result<Option<Rc<Chunk>>> {
-        let loaded = self.chunks.iter().find(|chunk| chunk.holds(cell)).cloned();
-        let Some(far) = &self.far else {
-            return Ok(loaded);
-        };
-        if loaded.is_some() {
-            return Ok(loaded);
+        self.fresh();
+        if let Some(chunk) = self.cached.borrow().chunk_at.get(&cell) {
+            return Ok(chunk.clone());
         }
-        far(py::floordiv(cell.0, CHUNK), py::floordiv(cell.1, CHUNK))
+        let mut chunk = self.chunks.iter().find(|chunk| chunk.holds(cell)).cloned();
+        if chunk.is_none()
+            && let Some(far) = &self.far
+        {
+            chunk = far(py::floordiv(cell.0, CHUNK), py::floordiv(cell.1, CHUNK))?;
+        }
+        self.cached
+            .borrow_mut()
+            .chunk_at
+            .insert(cell, chunk.clone());
+        Ok(chunk)
+    }
+
+    /// `chunk_at` and `floors_at` emptied where they were worked out for other chunks, other
+    /// ROM's chunks or another stacking than this ground's: Python's `__post_init__`.
+    fn fresh(&self) {
+        let now = (
+            self.chunks.iter().map(Rc::as_ptr).collect::<Vec<_>>(),
+            self.far.as_ref().map(|far| Rc::as_ptr(far) as *const ()),
+            self.stacked,
+        );
+        let mut cached = self.cached.borrow_mut();
+        if cached.cached_for.as_ref() != Some(&now) {
+            cached.chunk_at.clear();
+            cached.floors_at.clear();
+            cached.cached_for = Some(now);
+        }
     }
 
     /// Whether the cell is a counter, which the player talks across.
@@ -1353,7 +1493,7 @@ impl Ground {
     }
 
     /// Whether a step from `cell` to the cell beside it can be taken: not off a drop but
-    /// off a climbing wall's face onto its ledge, which only a climber takes (`_walk`), and
+    /// off a climbing wall's face onto its ledge, which only a climber takes (`Walls.hold`), and
     /// into a big boulder only a way it moves (`shoves`).
     pub fn joined(&self, cell: Cell, step: Cell) -> bool {
         let ways = self.shoves.get(&step);
@@ -1361,60 +1501,8 @@ impl Ground {
             && ways.is_none_or(|ways| ways.contains(pathfind::towards(cell, step)))
     }
 
-    /// Whether the player is riding after a step from `cell` to `step`, riding before it or
-    /// not, or None where the step is not taken: into a Pokémon waiting to be ridden they get on
-    /// (`mounts`); into a thing it smashes (`smashed`) and onto the ground only riding crosses
-    /// (`rides`) they step only riding, onto that ground from it or from flat ground (`stops`),
-    /// and off it only onto flat ground; from flat ground onto any other they get off. On Route
-    /// 9 the Rhyhorn was got on at (19, 61), ridden onto the flat ground at (20, 61) and on onto
-    /// the spikes at (21, 61) (spike 238).
-    pub fn ride(&self, riding: bool, cell: Cell, step: Cell) -> Result<Option<bool>> {
-        // shortcut: a way that gets off stays on foot, the Pokémon left where they got off not
-        // being one to get on again; no way on Route 9 needs it, follow it if a route does.
-        if self.mounts.contains(&step) {
-            return Ok(Some(true));
-        }
-        if self.smashed.contains(&step) && !riding {
-            return Ok(None);
-        }
-        let held = |kind: Option<i64>, set: &HashSet<i64>| kind.is_some_and(|k| set.contains(&k));
-        let onto = self.kind(step)?;
-        if held(onto, &self.rides) {
-            let from = self.kind(cell)?;
-            return Ok(
-                if riding && (held(from, &self.rides) || held(from, &self.stops)) {
-                    Some(true)
-                } else {
-                    None
-                },
-            );
-        }
-        if held(onto, &self.stops) {
-            return Ok(Some(riding));
-        }
-        Ok(if held(self.kind(cell)?, &self.rides) {
-            None
-        } else {
-            Some(false)
-        })
-    }
-
-    /// Whether the player is riding on each cell of `path`, from `riding` on its first, or
-    /// None from the first step not taken (`ride`).
-    pub fn rode(&self, path: &[Cell]) -> Result<Vec<Option<bool>>> {
-        let mut out: Vec<Option<bool>> = vec![Some(self.riding)];
-        for pair in path.windows(2) {
-            let next = match out[out.len() - 1] {
-                None => None,
-                Some(last) => self.ride(last, pair[0], pair[1])?,
-            };
-            out.push(next);
-        }
-        Ok(out)
-    }
-
     /// The cell's kind, as far as a loaded chunk or the ROM's says.
-    fn kind(&self, cell: Cell) -> Result<Option<i64>> {
+    pub fn kind(&self, cell: Cell) -> Result<Option<i64>> {
         let chunk = if self.corridor.is_some() {
             None
         } else {
@@ -1439,80 +1527,6 @@ impl Ground {
             self.lanes.contains_key(&step)
                 && !lane.contains_key(&(step.0 - cell.0, step.1 - cell.1))
         })
-    }
-
-    /// How far each door stands turned now, in `doors`' order: where a search starts.
-    pub fn turns(&self) -> Vec<i64> {
-        self.doors.iter().map(|door| door.turn).collect()
-    }
-
-    /// Every step a door's arm can stand across, with the door's place in `doors`: for
-    /// `through`, which a search asks of every step it takes.
-    pub fn crossings(&self) -> Rc<HashMap<(Cell, Cell), i64>> {
-        let pivots: Vec<Cell> = self.doors.iter().map(|door| door.pivot).collect();
-        crossings_of(&pivots)
-    }
-
-    /// The doors' turns after a step from `cell` to `step` with them at `turns`: as they were
-    /// where it walks into no arm, the door turned a quarter where it walks into one and every
-    /// cell its arms sweep is open, and None where they are not, and the step is not taken.
-    /// `crossings` is `crossings()`, worked out once a search.
-    pub fn through(
-        &self,
-        turns: &[i64],
-        cell: Cell,
-        step: Cell,
-        crossings: Option<&HashMap<(Cell, Cell), i64>>,
-    ) -> Result<Option<Vec<i64>>> {
-        let worked;
-        let crossings = match crossings {
-            Some(crossings) => crossings,
-            None => {
-                worked = self.crossings();
-                &*worked
-            }
-        };
-        let Some(&i) = crossings.get(&(cell, step)) else {
-            return Ok(Some(turns.to_vec()));
-        };
-        let door = usize::try_from(i)
-            .ok()
-            .and_then(|i| self.doors.get(i))
-            .ok_or_else(|| Error::index("tuple index out of range"))?;
-        let at = i as usize;
-        let turned = turns
-            .get(at)
-            .copied()
-            .ok_or_else(|| Error::index("tuple index out of range"))?;
-        let Some(pushed) = door.pushed(turned, cell, step)? else {
-            return Ok(Some(turns.to_vec()));
-        };
-        for swept in door.swept(turned, pushed.1)? {
-            if !(self.open(swept)? || swept == cell) {
-                return Ok(None);
-            }
-        }
-        let mut after = turns[..at].to_vec();
-        after.push(py::modulo(turned + pushed.1, 4));
-        after.extend_from_slice(py::slice_from(turns, i + 1));
-        Ok(Some(after))
-    }
-
-    /// Where along `path` a step walks into a door's arm and turns it, by the index of the
-    /// cell it steps to.
-    pub fn pushes(&self, path: &[Cell]) -> Result<IndexSet<i64>> {
-        let mut out: IndexSet<i64> = IndexSet::new();
-        let mut turns = self.turns();
-        for i in 1..path.len() {
-            let after = self.through(&turns, path[i - 1], path[i], None)?;
-            if let Some(after) = after
-                && after != turns
-            {
-                out.insert(i as i64);
-                turns = after;
-            }
-        }
-        Ok(out)
     }
 
     /// Whether a path may go through the cell on its way somewhere else.
@@ -1625,10 +1639,14 @@ impl Ground {
         })
     }
 
-    /// The way across this ground from `start` to any of `goals` by every move it has
-    /// (`pathfind.find`), to `item` where one is walked to, whose floor a stacked ground ends
-    /// on (`_walk`, `_arrives`). `walkable` is where it may step, `passable` where it is not
-    /// given.
+    /// The way across this ground from `start` to any of `goals` by every move it has, each
+    /// cell with the player's state there (`pathfind.find`), to `item` where one is walked to,
+    /// whose floor a stacked ground ends on (`_walk`, `_arrives`). `walkable` is where it may
+    /// step, `passable` where it is not given. Across a teleporter the distance to the goals is
+    /// no measure of the way left, a teleport crossing Laverre Gym in one move, so the search
+    /// goes by cost alone; on ground with diagonal steps a step can close two of the distance
+    /// (`diagonal`). A way to a teleporter or an arrow ends on it, though it carries the
+    /// player on.
     ///
     /// Python's `heading`, `item`, `closest` and `walkable` default to "", None, False and None.
     pub fn find(
@@ -1639,7 +1657,7 @@ impl Ground {
         item: Option<&Interactable>,
         closest: bool,
         walkable: Option<&dyn Fn(Cell) -> Result<bool>>,
-    ) -> Result<Option<Vec<Cell>>> {
+    ) -> Result<Option<Vec<Step>>> {
         let passable = |cell: Cell| self.passable(cell);
         let walkable: &dyn Fn(Cell) -> Result<bool> = walkable.unwrap_or(&passable);
         let r#box = self.r#box(start, goals.keys().copied())?;
@@ -1647,18 +1665,24 @@ impl Ground {
         let toll = |cell: Cell, step: Cell| self.toll(cell, step);
         let joined = |cell: Cell, step: Cell| Ok(self.joined(cell, step));
         let over = |cell: Cell| self.over(cell);
-        let walk = self.walk(start)?;
-        let through = |turns: &[i64], cell: Cell, step: Cell| walk.through(turns, cell, step);
+        let ends: HashSet<Cell> =
+            if item.is_some_and(|item| item.landing.is_some() || item.category == ARROWS) {
+                goals.keys().copied().collect()
+            } else {
+                HashSet::new()
+            };
+        let walk = self.walk(start, ends)?;
+        let through = |state: &[i64], cell: Cell, step: Cell| walk.through(state, cell, step);
         let at = self.arrives(item)?;
         let arrives = |cell: Cell, turns: &[i64]| match &at {
             Some(at) => at.arrives(cell, turns),
             None => Ok(true),
         };
-        let carry = |cell: Cell| self.carry(cell);
+        let carry = |cell: Cell, state: &[i64]| walk.carry(cell, state);
         let slants = |cell: Cell, step: Cell| self.slants(cell, step);
         let slide = |cell: Cell| self.slide(cell);
-        let stops = |cell: Cell, turns: &[i64]| walk.stops(cell, turns);
-        let leap = |turns: &[i64], cell: Cell| walk.leap(turns, cell);
+        let stops = |cell: Cell, state: &[i64]| walk.stops(cell, state);
+        let leap = |state: &[i64], cell: Cell| walk.leap(state, cell);
         pathfind::find(
             start,
             goals,
@@ -1670,27 +1694,35 @@ impl Ground {
                 toll: Some(&toll),
                 closest,
                 joined: Some(&joined),
-                turns: walk.turns.clone(),
+                state: walk.state.clone(),
                 through: if walk.active { Some(&through) } else { None },
                 over: Some(&over),
                 arrives: if at.is_some() { Some(&arrives) } else { None },
                 carry: Some(&carry),
                 slants: Some(&slants),
                 slide: Some(&slide),
-                stops: if walk.grinding || walk.vining {
-                    Some(&stops)
-                } else {
-                    None
-                },
-                leap: if walk.vining { Some(&leap) } else { None },
+                stops: if walk.carries { Some(&stops) } else { None },
+                leap: if walk.carries { Some(&leap) } else { None },
+                straight: !self.traversals().iter().any(|way| way.far()),
+                diagonal: self.diagonal(),
             },
         )
     }
 
+    /// Whether a step on this ground can be diagonal (`slants`): along Santalune Gym's strands,
+    /// Lumiose's slanted streets, a grind rail's bends and onto a swing's vine.
+    pub fn diagonal(&self) -> bool {
+        self.strands != 0
+            || !self.lanes.is_empty()
+            || !self.grind_rails.steps.is_empty()
+            || !self.vines.boards.is_empty()
+    }
+
     /// Every cell a way from `start` across this ground can end on, in the box round it and
     /// `aims`, with each floor it is reached on, `ANY_FLOOR` off a stacked ground: by `find`'s
-    /// moves, walked as `find` walks them (`_walk`, `pathfind.reached`). Whether one ends at a
-    /// thing is `ends_at`.
+    /// moves, walked as `find` walks them (`_walk`, `pathfind.reached`), a teleporter's cell and
+    /// an arrow's among `aims` reached as a way to it ends there. Whether one ends at a thing is
+    /// `ends_at`.
     pub fn reached(&self, start: Cell, aims: &[Cell]) -> Result<IndexMap<Cell, HashSet<i64>>> {
         // ponytail: the rotating doors' turns are left out, every way they stand times every cell
         // being more than a walk can take (`find` through Fortree Gym's seven takes 0.4 to 0.6 s),
@@ -1714,13 +1746,22 @@ impl Ground {
         let joined = |cell: Cell, step: Cell| Ok(self.joined(cell, step));
         let over = |cell: Cell| self.over(cell);
         let open = |cell: Cell| self.open(cell);
-        let walk = ground.walk(start)?;
-        let through = |turns: &[i64], cell: Cell, step: Cell| walk.through(turns, cell, step);
-        let carry = |cell: Cell| ground.carry(cell);
+        // shortcut: an arrow among `aims` is an end for whatever it is an aim of, a thing beside
+        // it too, where only a way to the arrow ends there; pass the arrows' own cells if that
+        // keeps a thing listed that no way reaches.
+        let mut ends: HashSet<Cell> = self.teleports.keys().map(|(cell, _)| *cell).collect();
+        for &cell in aims {
+            if self.arrow(cell)?.is_some() {
+                ends.insert(cell);
+            }
+        }
+        let walk = ground.walk(start, ends)?;
+        let through = |state: &[i64], cell: Cell, step: Cell| walk.through(state, cell, step);
+        let carry = |cell: Cell, state: &[i64]| walk.carry(cell, state);
         let slants = |cell: Cell, step: Cell| self.slants(cell, step);
         let slide = |cell: Cell| ground.slide(cell);
-        let stops = |cell: Cell, turns: &[i64]| walk.stops(cell, turns);
-        let leap = |turns: &[i64], cell: Cell| walk.leap(turns, cell);
+        let stops = |cell: Cell, state: &[i64]| walk.stops(cell, state);
+        let leap = |state: &[i64], cell: Cell| walk.leap(state, cell);
         let states = pathfind::reached(
             start,
             &|cell: Cell| self.passable(cell),
@@ -1731,16 +1772,12 @@ impl Ground {
                 over: Some(&over),
                 ends: Some(&open),
                 carry: Some(&carry),
-                turns: walk.turns.clone(),
+                state: walk.state.clone(),
                 through: if walk.active { Some(&through) } else { None },
                 slants: Some(&slants),
                 slide: Some(&slide),
-                stops: if walk.grinding || walk.vining {
-                    Some(&stops)
-                } else {
-                    None
-                },
-                leap: if walk.vining { Some(&leap) } else { None },
+                stops: if walk.carries { Some(&stops) } else { None },
+                leap: if walk.carries { Some(&leap) } else { None },
             },
         )?;
         Ok(states
@@ -1771,71 +1808,76 @@ impl Ground {
         Ok(at.is_some_and(|at| at == ANY_FLOOR || at == floor))
     }
 
+    /// The traversals this ground has, in `TRAVERSALS`' order, the order a search keeps their
+    /// states in.
+    pub fn traversals(&self) -> Vec<Rc<dyn Traversal>> {
+        TRAVERSALS.iter().filter_map(|on| on(self)).collect()
+    }
+
     /// What a search from `start` is given to walk the sea's currents, which carry the player
-    /// their own way, and Shoal Cave's ice, which they slide over their own (`slide`); on a
-    /// ground a ridden Pokémon crosses, whether the player is riding, the first of the turns, 1
-    /// riding (`ride`); on a ground with climbing walls, what the player may be doing on a face's
-    /// line, on foot, on the wall or either, after it (`Walls.hold`); on a ground with grind
-    /// rails, the ride the player is on, or none, after that (`GrindRails.hold`), and a way never
-    /// ends on a ride, which carries the player on to the rail's end (`stops`): P to Shalour
-    /// Gym's centre, its gate shut, said "grind the rail 5 west, then can't continue" (spike 247);
-    /// on a ground with vines, the vine held, or none, after that (`Vines.hold`), carried where
-    /// it lands (`leap`), never into a vine's cell with no floor but to grab it, and a way never
-    /// ends holding one (`stops`); through the ground's rotating doors, where they stand now and
-    /// what each step does to them; and on a stacked ground the floor each step is on, the
-    /// player's first, the last of the turns.
-    fn walk(&self, start: Cell) -> Result<Walk<'_>> {
-        let (ride, walled) = (!self.rides.is_empty(), !self.walls.lines.is_empty());
-        let (grinding, vining) = (
-            !self.grind_rails.cells.is_empty(),
-            !self.vines.vines.is_empty(),
-        );
-        if self.doors.is_empty() && !self.stacked && !ride && !walled && !grinding && !vining {
+    /// their own way, and Shoal Cave's ice, which they slide over their own (`slide`); and on a
+    /// ground with traversals or a stacked one, the player's state, each traversal's and the
+    /// floor after them, the player's first: what each step does to it, where the floor is the
+    /// one a traversal puts the player on, the first that does, or else the ground's climb
+    /// (`Traversal.lands`, `climb`); and where a traversal carries the player on, the cells no
+    /// way ends on, but at `ends`, and where it carries them in one move (`Traversal.stops`,
+    /// `Traversal.leap`): no way ends on a grind rail's ride, P to Shalour Gym's centre, its
+    /// gate shut, saying "grind the rail 5 west, then can't continue" (spike 247).
+    ///
+    /// `ends` is a `frozenset`, only tested.
+    fn walk(&self, start: Cell, ends: HashSet<Cell>) -> Result<Walk<'_>> {
+        let ways = self.traversals();
+        let stacked = self.stacked;
+        if ways.is_empty() && !stacked {
             return Ok(Walk {
                 ground: self,
                 active: false,
-                ride,
-                walled,
-                grinding,
-                vining,
-                turns: Vec::new(),
-                crossings: None,
+                ways,
+                spans: Vec::new(),
+                stacked,
+                ends,
+                state: Vec::new(),
+                pushers: Vec::new(),
+                carries: false,
             });
         }
-        // ponytail: every way the doors can stand is searched with the cells, 0.4 to 0.6 s across
-        // Fortree Gym's seven; a search over the doors' turns alone, then the cells, if it grows.
-        let crossings = if self.doors.is_empty() {
-            None
-        } else {
-            Some(self.crossings())
-        };
-        let mut turns: Vec<i64> = Vec::new();
-        if ride {
-            turns.push(self.riding as i64);
+        // The traversals that carry the player a cell at a time, as a current does: an arrow's
+        // push.
+        let pushers: Vec<usize> = (0..ways.len()).filter(|&i| ways[i].carries_on()).collect();
+        let first = self.floor(start, self.level)?;
+        let mut state: pathfind::State = Vec::new();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        for way in &ways {
+            let own = way.start(self, start, first)?;
+            spans.push((state.len(), state.len() + own.len()));
+            state.extend(own);
         }
-        if walled {
-            turns.push(self.walls.start(start, self.level));
+        if stacked {
+            state.push(first);
         }
-        if grinding {
-            turns.push(OFF);
-        }
-        if vining {
-            turns.push(LET_GO);
-        }
-        turns.extend(self.turns());
-        if self.stacked {
-            turns.push(self.floor(start, self.level)?);
-        }
+        let carries = ways.iter().any(|way| way.carries());
         Ok(Walk {
             ground: self,
             active: true,
-            ride,
-            walled,
-            grinding,
-            vining,
-            turns,
-            crossings,
+            ways,
+            spans,
+            stacked,
+            ends,
+            state,
+            pushers,
+            carries,
         })
+    }
+
+    /// The search's `carry`: on a stacked ground on the floor the turns end with. Python's
+    /// `_carry`.
+    fn carried(&self, cell: Cell, turns: &[i64]) -> Result<Option<&'static str>> {
+        let floor = if self.stacked {
+            turns[turns.len() - 1]
+        } else {
+            ANY_FLOOR
+        };
+        self.carry(cell, floor)
     }
 
     /// On a stacked ground, what a search to `item` is given to say a cell with the turns it
@@ -1863,22 +1905,25 @@ impl Ground {
 
 /// What `Ground.walk` gives a search.
 ///
-/// Python returns the keyword arguments for `find` as a dict, `{"carry": ground.carry}` alone
-/// where there are no doors and no floors (`active` is False and `turns` empty): `find` and
-/// `reached` read them from this, and hand `pathfind` the ground's `carry` every time.
+/// Python returns the keyword arguments for `find` as a dict, `{"carry": ground._carry, "slide":
+/// ground.slide}` alone where there are no traversals and no floors (`active` is False and
+/// `state` empty): `find` and `reached` read them from this, and hand `pathfind` the ground's
+/// `carry` and `slide` every time. The search's state is flat: each traversal's part of it is its
+/// `spans` entry, and the floor is last on a stacked ground.
 struct Walk<'a> {
     ground: &'a Ground,
     active: bool,
-    /// Whether the first of the turns is whether the player is riding.
-    ride: bool,
-    /// Whether the next is what the player may be doing on a climbing wall's line.
-    walled: bool,
-    /// Whether the next is the grind rail's ride the player is on, or none.
-    grinding: bool,
-    /// Whether the next is the vine the player holds, or none.
-    vining: bool,
-    turns: pathfind::Turns,
-    crossings: Option<Rc<HashMap<(Cell, Cell), i64>>>,
+    ways: Vec<Rc<dyn Traversal>>,
+    /// Where each traversal's state is in the search's, in `ways`' order.
+    spans: Vec<(usize, usize)>,
+    stacked: bool,
+    /// The cells a way may end on though a traversal carries the player on.
+    ends: HashSet<Cell>,
+    state: pathfind::State,
+    /// The traversals that carry the player a cell at a time, by their place in `ways`.
+    pushers: Vec<usize>,
+    /// Whether any traversal carries the player on: then `stops` and `leap` are given.
+    carries: bool,
 }
 
 /// What `Ground.arrives` gives a search to a thing on a stacked ground: Python's `arrives`
@@ -1890,121 +1935,87 @@ struct Arrives<'a> {
 }
 
 impl Walk<'_> {
-    /// Where the vine held is in the turns.
-    fn vine(&self) -> usize {
-        self.ride as usize + self.walled as usize + self.grinding as usize
-    }
-
-    /// Python's `stops` closure: whether the player can stop on the cell with `turns`.
-    fn stops(&self, cell: Cell, turns: &[i64]) -> bool {
-        // A rail's own cells are only ever stood on mid-ride: its end cells are not among them.
-        !self.ground.grind_rails.cells.contains(&cell)
-            && (!self.vining || turns[self.vine()] == LET_GO)
-    }
-
-    /// Python's `leap` closure: where the vine held carries the player.
-    fn leap(&self, turns: &[i64], _cell: Cell) -> Option<Cell> {
-        self.ground.vines.leap(turns[self.vine()])
-    }
-
-    fn through(&self, turns: &[i64], cell: Cell, step: Cell) -> Result<Option<pathfind::Turns>> {
-        let ground = self.ground;
-        let rode = if self.ride {
-            ground.ride(turns[0] != 0, cell, step)?
+    /// The floor the player is on in `state`: its last on a stacked ground, `ANY_FLOOR` off one.
+    fn floor(&self, state: &[i64]) -> i64 {
+        if self.stacked {
+            state[state.len() - 1]
         } else {
-            Some(false)
-        };
-        let Some(rode) = rode else {
-            return Ok(None);
-        };
-        let rest = if self.ride { &turns[1..] } else { turns };
-        let held = if self.walled {
-            ground.walls.hold(rest[0], cell, step)
-        } else {
-            Some(FOOT)
-        };
-        let Some(held) = held else {
-            return Ok(None);
-        };
-        let rest = if self.walled { &rest[1..] } else { rest };
-        let grind = if self.grinding {
-            ground.grind_rails.hold(rest[0], cell, step)
-        } else {
-            Some(OFF)
-        };
-        let Some(grind) = grind else {
-            return Ok(None);
-        };
-        let rest = if self.grinding { &rest[1..] } else { rest };
-        let holding = if self.vining { rest[0] } else { LET_GO };
-        let hold = if self.vining {
-            let floor = if ground.stacked {
-                rest[rest.len() - 1]
-            } else {
-                ANY_FLOOR
-            };
-            ground
-                .vines
-                .hold(holding, cell, step, ground.at(cell, floor)?)
-        } else {
-            Some(LET_GO)
-        };
-        let Some(hold) = hold else {
-            return Ok(None);
-        };
-        if LET_GO == holding
-            && holding == hold
-            && ground.vines.cells.contains(&step)
-            && ground.floors(step)?.is_empty()
-        {
-            return Ok(None);
+            ANY_FLOOR
         }
-        let rest = if self.vining { &rest[1..] } else { rest };
-        let doors = if ground.stacked {
-            &rest[..rest.len() - 1]
-        } else {
-            rest
-        };
-        let after = if ground.doors.is_empty() {
-            Some(Vec::new())
-        } else {
-            ground.through(doors, cell, step, self.crossings.as_deref())?
-        };
-        let Some(mut after) = after else {
-            return Ok(None);
-        };
-        if ground.stacked {
-            // A rail is on no floor the search walks: its cells are blocked on all of them,
-            // and the cell it lands on is stepped onto from any (`climb`). Nor is a vine held,
-            // and its ride lands on the floor at its height.
-            let floor = if ground.grind_rails.cells.contains(&step) || hold != LET_GO {
-                Some(ANY_FLOOR)
-            } else if holding != LET_GO {
-                Some(ground.floor(
-                    step,
-                    Some(ground.vines.vines[(holding - 1) as usize].landing),
-                )?)
-            } else {
-                ground.climb(rest[rest.len() - 1], cell, step)?
-            };
-            let Some(floor) = floor else {
+    }
+
+    /// Python's `through` closure.
+    fn through(&self, state: &[i64], cell: Cell, step: Cell) -> Result<Option<pathfind::State>> {
+        let ground = self.ground;
+        let floor = self.floor(state);
+        let mut after: pathfind::State = Vec::new();
+        for (way, &(from, to)) in self.ways.iter().zip(&self.spans) {
+            let Some(then) = way.step(ground, &state[from..to], cell, step, floor)? else {
                 return Ok(None);
             };
-            after.push(floor);
+            after.extend(then);
         }
-        if self.vining {
-            after.insert(0, hold);
+        if !self.stacked {
+            return Ok(Some(after));
         }
-        if self.grinding {
-            after.insert(0, grind);
+        // Loops, not generators: a search round Fortree City takes this step a million times.
+        let mut on = None;
+        for (way, &(from, to)) in self.ways.iter().zip(&self.spans) {
+            on = way.lands(
+                ground,
+                &state[from..to],
+                &after[from..to],
+                cell,
+                step,
+                floor,
+            )?;
+            if on.is_some() {
+                break;
+            }
         }
-        if self.walled {
-            after.insert(0, held);
+        if on.is_none() {
+            on = ground.climb(floor, cell, step)?;
         }
-        if self.ride {
-            after.insert(0, rode as i64);
+        Ok(on.map(|on| {
+            after.push(on);
+            after
+        }))
+    }
+
+    /// Python's `stops` closure.
+    fn stops(&self, cell: Cell, state: &[i64]) -> Result<bool> {
+        let floor = self.floor(state);
+        for (way, &(from, to)) in self.ways.iter().zip(&self.spans) {
+            if !way.stops(self.ground, &state[from..to], cell, floor, &self.ends)? {
+                return Ok(false);
+            }
         }
-        Ok(Some(after))
+        Ok(true)
+    }
+
+    /// Python's `leap` closure.
+    fn leap(&self, state: &[i64], cell: Cell) -> Option<Cell> {
+        let floor = self.floor(state);
+        self.ways
+            .iter()
+            .zip(&self.spans)
+            .find_map(|(way, &(from, to))| way.leap(self.ground, &state[from..to], cell, floor))
+    }
+
+    /// Python's `carry` closure, or the ground's own `_carry` where no traversal carries the
+    /// player a cell at a time.
+    fn carry(&self, cell: Cell, state: &[i64]) -> Result<Option<&'static str>> {
+        if let Some(way) = self.ground.carried(cell, state)? {
+            return Ok(Some(way));
+        }
+        let floor = self.floor(state);
+        for &i in &self.pushers {
+            let (from, to) = self.spans[i];
+            if let Some(to) = self.ways[i].carry(self.ground, &state[from..to], cell, floor)? {
+                return Ok(Some(to));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -2016,16 +2027,29 @@ impl Arrives<'_> {
     }
 }
 
-/// Whether the player rides a Pokémon over `ground`, the kinds it crosses and the flat ground
-/// beside them: the bike's bits set, which the ride sets too (`Field.on_bike`), on a cell `kind`
-/// says is of one of them. On Route 9 the Rhyhorn set +0x06 to 0x21 and +0x07 to 0x03, as the
-/// bike does (spike 238).
-pub fn riding(
-    r#where: &Field,
-    kind: &dyn Fn(Cell) -> Result<Option<i64>>,
-    ground: &HashSet<i64>,
-) -> Result<bool> {
-    Ok(r#where.on_bike && kind(r#where.cell)?.is_some_and(|kind| ground.contains(&kind)))
+/// Each kind of traversal, as what a ground has of it, or None: a new kind is a module and a line
+/// here. The order is the search's: its states are kept in it, and where two put the player on a
+/// floor, or carry them in one move, the first does (`Ground._walk`).
+pub const TRAVERSALS: [fn(&Ground) -> Option<Rc<dyn Traversal>>; 7] = [
+    Riding::on,
+    Walls::on,
+    GrindRails::on,
+    Vines::on,
+    Teleporters::on,
+    Arrows::on,
+    Doors::on,
+];
+
+/// `[step.state[i] for step in way]`: one traversal's own state at each cell of `way`, its run
+/// `from..to` of the search's flat state (`traversal`).
+fn mine(way: &[Step], from: usize, to: usize) -> Result<Vec<&[i64]>> {
+    way.iter()
+        .map(|step| {
+            step.state
+                .get(from..to)
+                .ok_or_else(|| Error::index("tuple index out of range"))
+        })
+        .collect()
 }
 
 /// Whether the cell can be walked, or None when no loaded chunk holds it.

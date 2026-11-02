@@ -24,6 +24,7 @@
 use std::cell::{Cell as Slot, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -33,49 +34,42 @@ use crate::core::discovery::{Found, HEAP_SPAN, within};
 use crate::core::memory::Memory;
 use crate::core::pathfind::{self, Cell};
 use crate::core::words::own;
-use crate::games::common::field::chunk::HOLE as BOULDER_HOLE;
-use crate::games::common::field::chunk::{
-    BIKE_RAILS, BLOCKED, BUMPY_SLOPES, CHUNK, CURRENTS, Chunk, DIVE, FALLS, SLOPES,
-};
-use crate::games::common::field::climb::Walls;
-use crate::games::common::field::grind::GrindRails;
+use crate::games::common::field::chunk::{BLOCKED, CHUNK, Chunk};
 use crate::games::common::field::ground::{
-    self as common, BLOCK, CRACKED, Far, Grid, Ground, GroundHeight, NO_ZONE, Of, STRENGTH, pushes,
-    riding, walkable,
+    self as common, BLOCK, CRACKED, Far, Grid, Ground, GroundHeight, NO_ZONE, Of, STRENGTH,
+    StepWords, Word, pushes, walkable,
 };
+use crate::games::common::field::ride::riding;
 use crate::games::common::field::things::{
-    BIKE, BIKE_SOURCE, CLIMB_SOURCE, CLIMBING, CURRENT_SOURCE, CURRENTS_CATEGORY,
-    DECORATION_SOURCE, DIVE_SOURCE, EDGE_SOURCE, FURNITURE_SOURCE, Field, Interactable, OBSTACLES,
-    OPENING_SOURCE, POKEMON, RIDE_SOURCE, RIDING, STAIRS_SOURCE, TILE_SOURCE, TRIGGER_SOURCE,
-    VINE_SOURCE, WARP_SOURCE, kind_said, place_source,
+    DECORATION_SOURCE, EDGE_SOURCE, FURNITURE_SOURCE, Field, Interactable, OBSTACLES,
+    OPENING_SOURCE, POKEMON, STAIRS_SOURCE, TELEPORT_SOURCE, TELEPORTER, TILE_SOURCE,
+    TRIGGER_SOURCE, WARP_SOURCE, kind_said, place_source,
 };
-use crate::games::common::field::vines::{End, Vines, paired};
+use crate::games::gen6::field::conveyors::Switches;
 use crate::games::gen6::field::features::{
     DoorReader, Feature, HiddenReader, Hiding, IceReader, SecretBaseReader, Tracked,
 };
 use crate::games::gen6::field::hidden_items::{HIDDEN_ITEM, HiddenItems, Only};
+use crate::games::gen6::field::landform::{
+    Conveyors, Found as Worked, HOLE, Here, Holes, Landform, Matrix, Rides, as_form, beside,
+    cell_number, dropped, holes_found, runs, spread,
+};
 use crate::games::gen6::field::rail::{self, Rails, keep};
 use crate::games::gen6::field::terrain::{FarCells, FarFloors, FarHeights, FarMatrices, Terrain};
+use crate::games::gen6::field::works::Works;
 use crate::games::gen6::field::zonedata::{
     FURNITURE, FURNITURE_SCRIPT, LZ11, NPC, NPC_INDEX, NPC_SCRIPT, NPC_SPRITE, NPC_X, NPC_Z,
     TRIGGER_HEIGHT, TRIGGER_SCRIPT, TRIGGER_VALUE, TRIGGER_WIDTH, TRIGGER_WORK, TRIGGER_X,
     TRIGGER_Y, TRIGGER_Z, WARP, WARP_DOOR, WARP_KIND, WARP_OUT, WARP_STAIRS, WARP_STREET, WARP_TO,
-    WARP_Y, ZoneData, arrival, on_rail, read_furniture, read_records, read_triggers, read_zone,
+    WARP_Y, ZoneData, arrives, on_rail, read_furniture, read_records, read_triggers, read_zone,
     trigger_placed, warp_box, zone_files,
 };
-use crate::games::gen6::field::zonetable::{
-    INFO_KIND, INFO_MATRIX, INFO_NAME, INFO_PARENT, INFO_SIZE, NAME_MASK, UNDERWATER, ZONE_LIMIT,
-    ZoneTable,
-};
+use crate::games::gen6::field::zonetable::{INFO_SIZE, ZoneTable};
 use crate::games::gen6::field::{fieldmap, mapblock, mmodel};
-use crate::games::gen6::game::{Climbing, FurnitureKind, Game, Grinding, Rides, Vining};
+use crate::games::gen6::game::{FurnitureKind, Game};
 use crate::games::gen6::rom::archives::GameText;
 use crate::games::gen6::rom::maps::{ChunkSource, StreetSource};
-use crate::py::{self, Error, PySet, Result};
-
-/// What the vines' ends and the vines were read for (`_ends_of`, `_vines_of`): the zone's home
-/// and the map's chunk files, None before any were.
-type VinesKey = Option<(Option<i64>, Vec<i64>)>;
+use crate::py::{self, PySet, Result};
 
 /// What a sweep looks for. The slot's own shape is `mmodel`'s, as every structure's is.
 pub const MOVE_MODEL_CLASS: &str = mmodel::CLASS;
@@ -134,37 +128,6 @@ pub const BARRIER: &str = "barrier";
 /// The key the records of every elevator's door share (`FieldReader._furniture_key`): never said.
 pub const ELEVATOR: &str = "elevator";
 
-pub const SLOPE: &str = "slope";
-pub const BUMPY_SLOPE: &str = "bumpy slope";
-/// What a sandy slope only the Mach Bike rides up, a rocky step only the Acro Bike hops up, and an
-/// end of a rail only the Acro Bike crosses, are called: the game names none of them, and its words
-/// for the bikes are their items' (spike 159).
-pub const BIKE_RAIL: &str = "rail";
-
-/// What a patch of the deep water Dive goes down through is called: the game draws it darker than
-/// the sea and asks about diving there, but never names it (spike 164).
-pub const DIVE_SPOT: &str = "dive spot";
-
-/// What the sea's currents that let the player go round one place are called, listed at the cell
-/// of them nearest the player and said with where it lets them go: the game never names one.
-pub const CURRENT: &str = "current";
-
-/// What a patch of the flat ground a ridden Pokémon is got on and off on is called, listed at its
-/// cell nearest the player: the game never names it (spike 238).
-pub const FLAT_GROUND: &str = "flat ground";
-
-/// What a run of the blue spots a climbing wall is climbed from is called, and one on a ledge at
-/// its side, where it is got off: the Gym's guide says "start from one of those blue spots", and the
-/// game names neither (spike 245).
-pub const BLUE_SPOT: &str = "blue spot";
-pub const WALL_LEDGE: &str = "wall ledge";
-
-/// Cells apart the places two currents let the player go may be and the two still be listed as
-/// one current. Route 133's currents let the player go at 152 cells, 71 groups of them side by side,
-/// 28 within 5 cells of each other; Routes 132 and 134 have 20 and 16, Seafloor Cavern's two rooms 4
-/// each (spike 208).
-pub const LANDING_REACH: i64 = 5;
-
 /// What a stair between two floors of one chunk is called, a warp between floors being stairs
 /// too: the game names neither (spike 167).
 pub const STAIRS: &str = "stairs";
@@ -197,12 +160,6 @@ pub const CLIFF: &str = "crumbled cliff";
 /// upper-left room (omega_ruby_secret-base6.ctm). The ROM has it only in base shapes 42 to 50
 /// (spike 201).
 pub const HOLE_TILE: i64 = 0xFE;
-
-/// What a hole in a Secret Base's floor is called: the game names it only in the Solid Board's
-/// description, "You can place this over holes to cross over them", never where it is. A hole a big
-/// boulder drops into is one too, listed under obstacles with the boulders until one fills it
-/// (Orion, 2026-10-11; spike 202): its cells are of a kind of their own (`chunk.HOLE`).
-pub const HOLE: &str = "hole";
 
 /// The cells of a Secret Base a decoration goes over, by kind, each with its name.
 pub const BASE_TILES: [(i64, &str); 2] = [(CLIFF_TILE, CLIFF), (HOLE_TILE, HOLE)];
@@ -277,25 +234,9 @@ struct Holder {
     files: IndexMap<i64, ZoneData>,
 }
 
-/// What `_ways` was found for: the zone, the matrix's chunk files, and the chunks loaded.
-type BikeKey = (i64, Rc<Vec<i64>>, Vec<(i64, i64)>);
-/// `_ways_of`: what they were found for, the bike's things, the dive spots' patches, the
-/// currents and the patches of flat ground.
-type Ways = (
-    Option<BikeKey>,
-    Vec<Interactable>,
-    Vec<Vec<Cell>>,
-    Vec<IndexMap<Cell, Cell>>,
-    Vec<Vec<Cell>>,
-);
-/// What `_find_ways` finds: the bike's things, the dive spots' patches, the currents and the
-/// patches of flat ground.
-type FoundWays = (
-    Vec<Interactable>,
-    Vec<Vec<Cell>>,
-    Vec<IndexMap<Cell, Cell>>,
-    Vec<Vec<Cell>>,
-);
+/// What the landforms were worked out on (`_found`): the zone, the matrix's chunk files, the
+/// chunks loaded where the ROM's are not read, and the field map's grid.
+type FoundKey = (i64, Rc<Vec<i64>>, Vec<(i64, i64)>, Option<Grid>);
 /// `_stand_ins`: what each model drawn as nothing stands in for by its record's index, the
 /// cells of the zone's warps, and the records' indices of its gates.
 type StandIns = (IndexMap<i64, i64>, HashSet<Cell>, HashSet<i64>);
@@ -311,6 +252,8 @@ pub struct FieldReader {
     pub zones: ZoneTable,
     /// Warp kind -> what it is, where the kind says more than a door or stairs (`Game.warps`).
     warp_words: IndexMap<i64, String>,
+    /// The warp kinds that are only where a teleporter pad puts the player (`Game.landings`).
+    landings: HashSet<i64>,
     /// What the game has of its own to list: ORAS's berry spots and ash piles.
     features: Vec<Rc<dyn Feature>>,
     /// The game's rotating doors, or None in a game without them.
@@ -332,31 +275,28 @@ pub struct FieldReader {
     /// (zone, a furniture record's script) -> what it is, where it is no sign (`Game.furniture`):
     /// a Secret Base's PC and flag.
     furniture_kinds: IndexMap<(i64, i64), FurnitureKind>,
-    /// The bit of a cell's word that marks a strand walked diagonally (`Game.strands`).
-    strands: i64,
-    /// What the game's ridden Pokémon cross, or None in a game without one (`Game.rides`).
+    /// The game's landforms, gen 6's and its own (`Game.landforms`).
+    landforms: Vec<Arc<dyn Landform>>,
+    /// What each landform worked out, by the map it was worked out on (`_found`).
+    found_of: RefCell<HashMap<FoundKey, Rc<Vec<Worked>>>>,
+    /// What the game's ridden Pokémon cross, or None in a game without one: who is in the way
+    /// and who is listed asks it too.
     rides: Option<Rides>,
-    /// The kinds of the walls the game lets the player climb, or None in a game without them
-    /// (`Game.climbing`).
-    climbing: Option<Climbing>,
-    /// The kinds of the rails the game lets the player grind along, or None in a game without
-    /// them (`Game.grinding`).
-    grinding: Option<Grinding>,
-    /// The natives of the vines the game lets the player grab, or None in a game without
-    /// them (`Game.vining`).
-    vining: Option<Vining>,
     /// (zone, a furniture record's script) -> the native its case hands one constant to, and
     /// the constant (`plates.native_furniture`).
     natives: IndexMap<(i64, i64), (i64, i64)>,
-    /// The zone and map the vines' ends were read for, and the ends (`_vine_ends`).
-    ends_of: RefCell<(VinesKey, Rc<Vec<End>>)>,
-    /// The zone and map the vines were found for, and the vines (`_vines`).
-    vines_of: RefCell<(VinesKey, Rc<Vines>)>,
+    /// (zone, a trigger's script) -> (x, how high, z) of where the teleporter it is puts the
+    /// player (`plates.teleports`).
+    teleports: IndexMap<(i64, i64), (i64, i64, i64)>,
     /// Whether a row of models drawn as nothing with a script of its own is a gate
     /// (`Game.gates`).
     gates: bool,
     /// The game's Secret Bases, or None in a game without them.
     secret_bases: Option<Rc<dyn SecretBaseReader>>,
+    /// The save's works and flags, which arm triggers and say which hidden items are found.
+    works: Rc<Works>,
+    /// Whether each zone's belts are turned round by its switch (`landform.Conveyors`).
+    switches: Option<Switches>,
     /// The hidden items still to be found, where the Extra lists them (spike 249).
     hidden_items: Option<HiddenItems>,
     /// (zone, sprite) of the move models that are a barrier's beam (`Game.barriers`).
@@ -377,23 +317,15 @@ pub struct FieldReader {
     pickups: HashSet<i64>,
     /// The matrix out of the ROM, which never touches RAM.
     pub terrain: Terrain,
-    /// Underwater zone -> its `Ground.surfaces`, once found.
-    surfaces_of: RefCell<HashMap<i64, IndexMap<Cell, Rc<HashSet<Cell>>>>>,
     /// Zone -> its triggers' boxes, (x, z, width, height) in the table's order, once read
     /// (`trigger_at`).
     trigger_boxes: RefCell<HashMap<i64, Vec<(i64, i64, i64, i64)>>>,
     /// The player's height in the world at the last poll, which says which floor of a chunk with a
     /// deck they are on (`mapblock.flat`).
     height: Slot<Option<f64>>,
-    /// What the slopes, rail ends, dive spots, currents and flat ground were found for, and
-    /// what they are: the bike's things, each dive spot's patch, each current's cells with where
-    /// each lets the player go, and each patch of flat ground (`_ways`).
-    ways_of: RefCell<Ways>,
     clock: Rc<dyn Fn() -> f64>,
     /// Lumiose's streets, which X places things on rather than on cells.
     pub rails: Rails,
-    /// (zone, a trigger's script) -> the way the conveyor belt it is runs (`Game.belts`).
-    belts: IndexMap<(i64, i64), &'static str>,
     /// (zone, a trigger's script) of the listed triggers P walks over (`Game.crossed`).
     crossed: HashSet<(i64, i64)>,
     /// Zones walked about in as outdoors that are not their own parent, out of the ROM
@@ -517,13 +449,15 @@ impl FieldReader {
             .map(|make| make(memory.clone(), text))
             .collect();
         let secret_bases = match game.secret_bases {
-            Some(make) if !image.is_empty() => Some(make(memory.clone(), image)),
+            Some(make) if !image.is_empty() => Some(make(memory.clone(), image, text)),
             _ => None,
         };
         let listing = hidden_items == HIDDEN_UNDERWATER || hidden_items == HIDDEN_ALL;
         let underwater = hidden_items == HIDDEN_UNDERWATER;
         let hidden_memory = memory.clone();
         let flags = game.hidden_items;
+        let works = Rc::new(Works::new(memory.clone()));
+        let hidden_works = works.clone();
         let hidden_items = move |me: &Weak<FieldReader>| {
             if !listing || image.is_empty() {
                 return None;
@@ -538,13 +472,34 @@ impl FieldReader {
                         .underwater(zone)
                 }) as Only
             });
-            Some(HiddenItems::new(hidden_memory, image, flags, only))
+            Some(HiddenItems::new(
+                hidden_memory,
+                hidden_works,
+                image,
+                flags,
+                only,
+            ))
         };
         Rc::new_cyclic(|me| FieldReader {
             me: me.clone(),
             hidden_items: hidden_items(me),
+            works,
+            switches: {
+                let states: IndexSet<(&'static str, i64)> = game
+                    .landforms
+                    .iter()
+                    .filter_map(as_form::<Conveyors>)
+                    .map(|form| form.state)
+                    .collect();
+                if states.is_empty() {
+                    None
+                } else {
+                    Some(Switches::new(memory.clone(), states))
+                }
+            },
             zones: ZoneTable::new(memory.clone(), text.zone_table.clone()),
             warp_words: game.warps.clone(),
+            landings: game.landings.clone(),
             features,
             doors: game.doors.map(|make| make(memory.clone())),
             blockers: game.blockers.clone(),
@@ -555,14 +510,11 @@ impl FieldReader {
             ice: game.ice.map(|make| make(memory.clone())),
             decorations: text.decorations.clone(),
             furniture_kinds: game.furniture.clone(),
-            strands: game.strands,
-            rides: game.rides.clone(),
-            climbing: game.climbing.clone(),
-            grinding: game.grinding,
-            vining: game.vining,
+            landforms: game.landforms.clone(),
+            found_of: RefCell::new(HashMap::new()),
+            rides: game.landforms.iter().find_map(as_form::<Rides>).cloned(),
             natives: text.natives.clone(),
-            ends_of: RefCell::new((None, Rc::new(Vec::new()))),
-            vines_of: RefCell::new((None, Rc::new(Vines::default()))),
+            teleports: text.teleports.clone(),
             gates: game.gates,
             secret_bases,
             barriers: game.barriers.clone(),
@@ -573,18 +525,16 @@ impl FieldReader {
             lurkers: game.lurkers.clone(),
             pickups: game.pickups.clone(),
             terrain,
-            surfaces_of: RefCell::new(HashMap::new()),
             trigger_boxes: RefCell::new(HashMap::new()),
             height: Slot::new(None),
-            ways_of: RefCell::new((None, Vec::new(), Vec::new(), Vec::new(), Vec::new())),
             clock,
             rails: Rails::new(
                 memory.clone(),
                 streets,
                 text.street_records.clone(),
                 game.camera,
+                text.rail_teleports.clone(),
             ),
-            belts: game.belts.clone(),
             crossed: game.crossed.clone(),
             outdoors: text.outdoors.clone(),
             drawn: game.drawn,
@@ -637,14 +587,15 @@ impl FieldReader {
         if let Some(hidden) = &self.hidden {
             out.push(&**hidden);
         }
-        if let Some(hidden_items) = &self.hidden_items {
-            out.push(hidden_items);
-        }
+        out.push(&*self.works);
         if let Some(doors) = &self.doors {
             out.push(&**doors);
         }
         if let Some(ice) = &self.ice {
             out.push(&**ice);
+        }
+        if let Some(switches) = &self.switches {
+            out.push(switches);
         }
         out
     }
@@ -872,13 +823,13 @@ impl FieldReader {
                 .borrow()
                 .clone()
                 .map(|corridor| corridor as Rc<dyn common::Corridor>);
-            return Ok(Ground::of(
+            return Ground::of(
                 r#where,
                 Of {
                     corridor,
                     ..Of::default()
                 },
-            ));
+            );
         }
         let bases = &self.secret_bases;
         let ice = match &self.ice {
@@ -930,41 +881,39 @@ impl FieldReader {
         }
         let ladders = self.ladders_here()?;
         let cliffs = self.terrain.cliffs(level, &ladders)?;
-        // From the models, not the listing: guiding asks with nothing listed.
-        let holes = self.holes(r#where.zone)?;
-        let filled = if holes.is_empty() {
-            HashSet::new()
-        } else {
-            self.dropped(&holes, &self.people(r#where.zone)?)
-        };
         let doors = match &self.doors {
             None => Vec::new(),
             Some(doors) => doors.doors(r#where.zone)?,
         };
-        let (hops, falls) = (
-            self.terrain.rises(&BUMPY_SLOPES)?,
-            self.terrain.rises(&[FALLS])?,
-        );
-        let surfaces = self.surfaces(r#where.zone)?;
         let trusted = self.zone_at(r#where.cell)?.is_some();
         let me = self
             .me
             .upgrade()
             .expect("a reader is made in an Rc, which its holders keep");
         let far_covered = covered.clone();
-        let far: Far = Rc::new(move |column, row| match me.terrain.far(column, row)? {
-            None => Ok(None),
-            Some(chunk) => Ok(Some(opened(
-                laid(&me.terrain, &chunk, stacked, level)?,
-                &far_covered,
-            ))),
+        // A walk asks for the chunk at every cell it steps on, and opening one scans every cell
+        // of X's streets: most of the half a second Ctrl and P's walk took on Route 7 (spike 233).
+        // `functools.cache`: an answer kept once made, a raise not.
+        let made: RefCell<HashMap<(i64, i64), Option<Rc<Chunk>>>> = RefCell::new(HashMap::new());
+        let far: Far = Rc::new(move |column, row| {
+            if let Some(kept) = made.borrow().get(&(column, row)) {
+                return Ok(kept.clone());
+            }
+            let chunk = match me.terrain.far(column, row)? {
+                None => None,
+                Some(chunk) => Some(opened(
+                    laid(&me.terrain, &chunk, stacked, level)?,
+                    &far_covered,
+                )),
+            };
+            made.borrow_mut().insert((column, row), chunk.clone());
+            Ok(chunk)
         });
         let grid = if trusted {
             self.grid.borrow().clone()
         } else {
             None
         };
-        let belts = self.belts_here(r#where.zone)?;
         let crossed: HashSet<Cell> = self
             .trigger_cells(r#where.zone, self.crossed.is_empty(), &|key| {
                 self.crossed.contains(&key)
@@ -984,25 +933,28 @@ impl FieldReader {
             cliffs,
             ladders,
             doors,
-            hops,
-            falls,
-            surfaces,
-            stacked,
             level,
             ice,
-            filled,
             ground_height,
-            strands: self.strands,
             lanes,
             raised: self.terrain.raised()?,
-            walls: self.walls()?,
-            grind_rails: self.grind_rails()?,
+            words: self
+                .landforms
+                .iter()
+                .map(|form| {
+                    let form = form.clone();
+                    Rc::new(
+                        move |ground: &Ground, cell, step, floor, words: &StepWords| {
+                            form.word(ground, cell, step, floor, words)
+                        },
+                    ) as Word
+                })
+                .collect(),
             ..Ground::of(
                 r#where,
                 Of {
                     chunks,
                     grid,
-                    belts,
                     crossed,
                     far: if trusted && self.terrain.known() {
                         Some(far)
@@ -1012,64 +964,16 @@ impl FieldReader {
                     clears: self.clears.clone(),
                     through: self.lurkers.clone(),
                     solid,
+                    stacked,
                     ..Of::default()
                 },
-            )
+            )?
         };
-        if let Some(vines) = self.vines(r#where.zone)? {
-            ground.vines = vines;
+        let here = self.here(r#where, None);
+        for (form, found) in self.landforms.iter().zip(self.found(r#where.zone)?.iter()) {
+            ground = form.laid(found, ground, &here)?;
         }
-        // Where no flat ground lies, nothing is got on or off, and no search carries a ride.
-        let flats = !self.found_ways(r#where.zone)?.3.is_empty();
-        match &self.rides {
-            Some(rides) if flats => ground.mounted(
-                r#where,
-                &rides.ground,
-                &rides.stops,
-                &rides.mounts,
-                &rides.smashes,
-            ),
-            _ => Ok(ground),
-        }
-    }
-
-    /// Under the water, each cell of deep water in the zone with every one the sea above joins it
-    /// to (`Ground.surfaces`); none above the water, or where the sea above is not found.
-    fn surfaces(&self, zone: i64) -> Result<IndexMap<Cell, Rc<HashSet<Cell>>>> {
-        if !self.surfaces_of.borrow().contains_key(&zone) {
-            let found = self.find_surfaces(zone)?;
-            self.surfaces_of.borrow_mut().insert(zone, found);
-        }
-        Ok(self.surfaces_of.borrow()[&zone].clone())
-    }
-
-    /// The sea above is the zone of the same place that is its own parent and is not under the
-    /// water (`Terrain.surfaces`).
-    fn find_surfaces(&self, zone: i64) -> Result<IndexMap<Cell, Rc<HashSet<Cell>>>> {
-        let (row, rows) = (self.zones.row(zone)?, self.zones.rows()?);
-        let (Some(row), Some(rows)) = (row, rows) else {
-            return Ok(IndexMap::new());
-        };
-        if u16(&row, INFO_KIND)? != UNDERWATER || !self.terrain.known() {
-            return Ok(IndexMap::new());
-        }
-        let mut below: IndexSet<Cell> = IndexSet::new();
-        for patch in self.found_ways(zone)?.1 {
-            below.extend(patch);
-        }
-        let mut seas: Vec<i64> = Vec::new();
-        for other in 0..ZONE_LIMIT {
-            let info = py::slice(&rows, other * INFO_SIZE, (other + 1) * INFO_SIZE);
-            if !info.is_empty()
-                && other != zone
-                && u16(info, INFO_PARENT)? == other
-                && u16(info, INFO_KIND)? != UNDERWATER
-                && u16(info, INFO_NAME)? & NAME_MASK == u16(&row, INFO_NAME)? & NAME_MASK
-            {
-                seas.push(u16(info, INFO_MATRIX)?);
-            }
-        }
-        self.terrain.surfaces(&below, &seas)
+        Ok(ground)
     }
 
     /// The zone's ladders (`ladders`), none without its zone data.
@@ -1145,18 +1049,6 @@ impl FieldReader {
         Ok(base_tile(held.kind(cell)?).unwrap_or(WALL).to_string())
     }
 
-    /// The cells of the zone's conveyor belts, each with the way it runs: its triggers whose
-    /// scripts `Game.belts` knows as belts.
-    fn belts_here(&self, zone: i64) -> Result<IndexMap<Cell, &'static str>> {
-        Ok(self
-            .trigger_cells(zone, self.belts.is_empty(), &|key| {
-                self.belts.contains_key(&key)
-            })?
-            .into_iter()
-            .map(|(cell, key)| (cell, self.belts[&key]))
-            .collect())
-    }
-
     /// The cells of the zone's triggers whose (zone, script) `known` holds, each with it.
     /// `none` is whether `known` is empty.
     fn trigger_cells(
@@ -1192,11 +1084,16 @@ impl FieldReader {
     /// and the way between its two rooms, which share no floor (spike 146); Lavaridge Gym's
     /// trapdoors and geysers (spike 157); Mossdeep Gym's lifts and teleporter (spike 163); the way
     /// into Seafloor Cavern under Route 128 (spike 164). And where the Extra lists hidden items,
-    /// those a trigger gives, while it is armed: once taken it is not. One placed on a street is
-    /// where the street has it on the grid, as high as its line's start: Coumarine Gym's way
-    /// down, on its top level (spike 250).
+    /// those a trigger gives, while it is armed: once taken it is not. One placed on a
+    /// street is where the street has it on the grid, as high as its line's start: Coumarine
+    /// Gym's way down, on its top level (spike 250). Each teleporter the ROM says puts the player
+    /// somewhere in the zone, while it is armed, a sign with where it puts them (`arrival`,
+    /// `landing`): Laverre Gym's panels (spike 258).
     fn listed_triggers(&self, data: &ZoneData, zone: i64) -> Result<Vec<Interactable>> {
-        let home = if self.triggers.is_empty() && self.hidden_triggers.is_empty() {
+        let home = if self.triggers.is_empty()
+            && self.hidden_triggers.is_empty()
+            && self.teleports.is_empty()
+        {
             None
         } else {
             self.home(data, &[zone])?
@@ -1208,11 +1105,28 @@ impl FieldReader {
         let files = self.terrain.files.borrow().1.clone();
         for (i, record) in read_triggers(&*self.memory, data)?.iter().enumerate() {
             let script = u16(record, TRIGGER_SCRIPT)?;
+            let armed = (u16(record, TRIGGER_WORK)?, u16(record, TRIGGER_VALUE)?);
+            if let Some(&lands) = self.teleports.get(&(home, script)) {
+                if self.works.armed(armed.0, armed.1)? {
+                    out.push(Interactable {
+                        size: (u16(record, TRIGGER_WIDTH)?, u16(record, TRIGGER_HEIGHT)?),
+                        code: script,
+                        source: place_source(TRIGGER_SOURCE, i as i64)?,
+                        home: Some(home),
+                        height: Some(s16(record, TRIGGER_Y)? as f64),
+                        arrival: Some((lands.0, lands.2)),
+                        landing: Some(lands.1 as f64),
+                        ..Interactable::new(
+                            "signs",
+                            TELEPORTER,
+                            (u16(record, TRIGGER_X)?, u16(record, TRIGGER_Z)?),
+                        )
+                    });
+                }
+                continue;
+            }
             if self.hidden_triggers.contains(&(home, script)) {
-                if let Some(hidden_items) = &self.hidden_items
-                    && hidden_items
-                        .holds(u16(record, TRIGGER_WORK)?, u16(record, TRIGGER_VALUE)?)?
-                {
+                if self.hidden_items.is_some() && self.works.holds(armed.0, armed.1)? {
                     out.push(Interactable {
                         size: (u16(record, TRIGGER_WIDTH)?, u16(record, TRIGGER_HEIGHT)?),
                         code: script,
@@ -1268,8 +1182,12 @@ impl FieldReader {
     pub fn interactables(&self, r#where: &Field) -> Result<Field> {
         let corridor = self.rails.corridor.borrow().clone();
         if let Some(corridor) = corridor.filter(|_| r#where.on_rail) {
+            let mut listed = self.on_the_rails(&corridor, r#where.zone)?;
+            if self.rails.folded.get() {
+                listed = self.in_parts(&corridor, r#where.cell, listed)?;
+            }
             return Ok(Field {
-                interactables: self.on_the_rails(&corridor, r#where.zone)?,
+                interactables: listed,
                 ..r#where.clone()
             });
         }
@@ -1325,35 +1243,44 @@ impl FieldReader {
             for (i, record) in warps.iter().enumerate() {
                 let files = self.terrain.files.borrow().1.clone();
                 let shape = self.rails.on_grid(record, &files)?;
-                if shape.is_none() && on_rail(record)? {
+                if (shape.is_none() && on_rail(record)?)
+                    || self.landings.contains(&u16(record, WARP_KIND)?)
+                {
                     continue;
                 }
                 let at = match &shape {
                     None => None,
                     Some(shape) => Some(rail::spread(shape.iter().copied())?),
                 };
-                let warp = self.warp(i as i64, record, at, home)?;
+                let (warp, out) = (
+                    self.warp(i as i64, record, at, home)?,
+                    arrives(record, home, &warps)?,
+                );
+                // A pad into its own zone is a teleporter P walks through, landing as high as the
+                // warp it comes out at (`Ground.teleports`, spike 265).
+                let landing = match out {
+                    Some(out) if warp.kind == TELEPORTER => Some(s16(out, WARP_Y)? as f64),
+                    _ => None,
+                };
                 found.push(Interactable {
                     home,
-                    arrival: arrival(record, home, &warps)?,
+                    arrival: match out {
+                        None => None,
+                        Some(out) => Some(warp_box(out)?.0),
+                    },
+                    landing,
                     shape: shape.unwrap_or_default(),
                     ..warp
                 });
             }
             items.extend(exits(found, &|zone| self.zones.place_index(zone))?);
         }
-        items.extend(self.boulders(people, r#where.zone, data.as_ref(), home)?);
+        items.extend(self.boulders(people.clone(), r#where.zone, data.as_ref(), home)?);
         items.extend(self.edges(r#where.zone, !r#where.on_rail)?);
         items.extend(self.use_tiles(r#where.zone)?);
-        items.extend(self.ways(r#where.zone, r#where.cell)?);
-        items.extend(self.climbing_spots(r#where.zone)?);
-        for (end, _, ride) in paired(&self.vine_ends(r#where.zone)?.1) {
-            items.push(Interactable {
-                height: Some(end.height),
-                home: Some(r#where.zone),
-                source: place_source(VINE_SOURCE, end.number)?,
-                ..Interactable::new(CLIMBING, ride, end.cell)
-            });
+        let here = self.here(r#where, Some(people.clone()));
+        for (form, found) in self.landforms.iter().zip(self.found(r#where.zone)?.iter()) {
+            items.extend(form.listed(found, &here)?);
         }
         items.extend(self.stairs_in(r#where.zone)?);
         items.extend(self.base_tiles(r#where.zone)?);
@@ -1377,7 +1304,7 @@ impl FieldReader {
         // A boulder in a hole is floor now, and neither it nor the hole is anything to find.
         let holes = self.holes(r#where.zone)?;
         if !holes.is_empty() {
-            let gone = self.dropped(&holes, &items);
+            let gone = dropped(&holes, &items, &self.clears);
             if !gone.is_empty() {
                 items.retain(|item| !item.cells().iter().all(|cell| gone.contains(cell)));
             }
@@ -1449,7 +1376,7 @@ impl FieldReader {
             }
         }
         let holes = self.holes(zone)?;
-        let filled = self.dropped(&holes, &people);
+        let filled = dropped(&holes, &people, &self.clears);
         let standing: HashSet<Cell> = people
             .iter()
             .flat_map(|item| item.cells())
@@ -1492,29 +1419,15 @@ impl FieldReader {
         Ok(out)
     }
 
-    /// The cells of the zone's holes a big boulder drops into (`BOULDER_HOLE`).
+    /// The cells of the zone's holes a big boulder drops into (`landform.Holes`).
     fn holes(&self, zone: i64) -> Result<HashSet<Cell>> {
-        Ok(self
-            .found_ways(zone)?
-            .0
-            .iter()
-            .filter(|item| item.code == BOULDER_HOLE)
-            .flat_map(|item| item.cells())
-            .collect())
-    }
-
-    /// The cells of every big boulder among `items` lying wholly in `holes`: pushed into one,
-    /// it is floor the player walks over, its model still there (spike 202).
-    fn dropped(&self, holes: &HashSet<Cell>, items: &[Interactable]) -> HashSet<Cell> {
-        items
-            .iter()
-            .filter(|item| {
-                item.move_model
-                    && self.clears.get(&item.code) == Some(&STRENGTH)
-                    && item.cells().iter().all(|cell| holes.contains(cell))
-            })
-            .flat_map(|item| item.cells())
-            .collect()
+        let mut out: HashSet<Cell> = HashSet::new();
+        for (form, found) in self.landforms.iter().zip(self.found(zone)?.iter()) {
+            if as_form::<Holes>(form).is_some() {
+                out.extend(holes_found(found));
+            }
+        }
+        Ok(out)
     }
 
     /// The Secret Base's crumbled cliff and holes, each patch of touching cells of a kind in
@@ -1936,6 +1849,58 @@ impl FieldReader {
             }
         }
         Ok(out)
+    }
+
+    /// A folded map's listing as the player at `at` meets it (`rail.lay_keyed`, spike 264): with
+    /// the teleporters of the Gym's module between its parts, each where it sends the player from
+    /// with where it puts them (`rail.Teleport`); its furniture one thing a script where records
+    /// touch, and none in another part where its script has a record in the player's, as each of
+    /// Anistar City Gym's statues is three records, one on the lobby's street and two on the
+    /// landing's tracks, listed as three signs; and what stands in another part `apart`.
+    fn in_parts(
+        &self,
+        corridor: &rail::Corridor,
+        at: Cell,
+        listed: Vec<Interactable>,
+    ) -> Result<Vec<Interactable>> {
+        let here = corridor.part(at);
+        let mut listed = listed;
+        listed.extend(rail_teleporters(
+            &self.rails.teleports,
+            &|place| self.rails.place_height(place),
+            corridor,
+        )?);
+        let furnished =
+            |item: &Interactable| !item.move_model && item.place_kind() == Some(FURNITURE_SOURCE);
+        let furniture: Vec<Interactable> = listed
+            .iter()
+            .filter(|item| furnished(item))
+            .cloned()
+            .collect();
+        // A set only tested.
+        let near: HashSet<i64> = furniture
+            .iter()
+            .filter(|item| corridor.part(item.cell) == here)
+            .map(|item| item.code)
+            .collect();
+        let kept: Vec<Interactable> = furniture
+            .into_iter()
+            .filter(|item| corridor.part(item.cell) == here || !near.contains(&item.code))
+            .collect();
+        // `item not in furniture` by equality: what is not furniture by the same test.
+        let mut listed: Vec<Interactable> =
+            listed.into_iter().filter(|item| !furnished(item)).collect();
+        listed.extend(joined(kept, &|item| Some(self.furniture_key(item))));
+        Ok(listed
+            .into_iter()
+            .map(|item| Interactable {
+                apart: corridor.part(item.cell) != here,
+                lands_apart: item
+                    .arrival
+                    .is_some_and(|arrival| corridor.part(arrival) != corridor.part(item.cell)),
+                ..item
+            })
+            .collect())
     }
 
     /// Whether a cell the grid can be walked in lies within `OPENING_REACH` of `cell`, in the
@@ -2536,166 +2501,22 @@ impl FieldReader {
         Ok(out)
     }
 
-    /// The zone's slopes, each patch of one kind a thing, each end of its rails, where the
-    /// player gets on one (spike 159), each patch of deep water a dive spot (spike 164), and
-    /// its currents, those that let the player go round one place a thing (spike 208), and each
-    /// patch of the flat ground a ridden Pokémon is got on and off on (spike 238). Cells of the map
-    /// with no record behind them, as use tiles are, but read off the whole matrix where the
-    /// ROM's chunks are: the game loads the quarter round the player, and Route 119's rails are
-    /// 67 cells north of where it starts. Off the chunks loaded without the ROM.
-    fn ways(&self, zone: i64, player: Cell) -> Result<Vec<Interactable>> {
-        let (mut out, dives, currents, flats) = self.found_ways(zone)?;
-        let nearest = |cells: &mut dyn Iterator<Item = Cell>| -> Cell {
-            cells
-                .min_by_key(|cell| ((cell.0 - player.0).abs() + (cell.1 - player.1).abs(), *cell))
-                .expect("a patch has a cell")
-        };
-        // Route 128's biggest patch is a band running diagonally through a box of 37 by 36, mostly
-        // plain sea: a spot is placed at its cell nearest the player, so the way there ends on
-        // deep water. A current is too, said with where it lets the player go from there.
-        for patch in &dives {
-            out.push(Interactable {
-                code: DIVE,
-                source: place_source(DIVE_SOURCE, cell_number(patch[0]))?,
-                home: Some(zone),
-                ..Interactable::new("exits", DIVE_SPOT, nearest(&mut patch.iter().copied()))
-            });
-        }
-        for current in &currents {
-            let at = nearest(&mut current.keys().copied());
-            let first = *current.keys().min().expect("a current has a cell");
-            out.push(Interactable {
-                source: place_source(CURRENT_SOURCE, cell_number(first))?,
-                home: Some(zone),
-                arrival: Some(current[&at]),
-                ..Interactable::new(CURRENTS_CATEGORY, CURRENT, at)
-            });
-        }
-        for patch in &flats {
-            out.push(Interactable {
-                source: place_source(RIDE_SOURCE, cell_number(patch[0]))?,
-                home: Some(zone),
-                ..Interactable::new(RIDING, FLAT_GROUND, nearest(&mut patch.iter().copied()))
-            });
-        }
-        Ok(out)
-    }
-
-    /// The matrix's climbing walls, off the ROM (`Terrain.walls`); none in a game without
-    /// them.
-    fn walls(&self) -> Result<Rc<Walls>> {
-        match &self.climbing {
-            None => Ok(Rc::new(Walls::default())),
-            Some(climbing) => self.terrain.walls(climbing),
-        }
-    }
-
-    /// The matrix's grind rails, off the ROM (`Terrain.grind_rails`); none in a game without
-    /// them.
-    fn grind_rails(&self) -> Result<Rc<GrindRails>> {
-        match &self.grinding {
-            None => Ok(Rc::new(GrindRails::default())),
-            Some(grinding) => self.terrain.grind_rails(grinding),
-        }
-    }
-
-    /// What the zone's vines' ends were read for, and the ends: its furniture records on
-    /// streets whose zone script case runs a vine (`Game.vining`), each on its one cell of the
-    /// grid, as high as its line's start, with the spot it is grabbed from (`Rails.on_grid`,
-    /// `Rails.height`, `Rails.spot`); read once a zone, and none in a game without them (spike
-    /// 250).
-    fn vine_ends(&self, zone: i64) -> Result<(VinesKey, Rc<Vec<End>>)> {
-        let data = self.current()?;
-        let (Some(data), Some(vining)) = (data, self.vining) else {
-            return Ok((None, Rc::new(Vec::new())));
-        };
-        let (home, files) = (
-            self.home(&data, &[zone])?,
-            self.terrain.files.borrow().1.clone(),
-        );
-        let key = Some((home, files.to_vec()));
-        if self.ends_of.borrow().0 != key {
-            let (swing, climb) = (vining.swing, vining.climb);
-            let mut ends: Vec<End> = Vec::new();
-            for record in read_records(&*self.memory, &data, FURNITURE)? {
-                let number = u16(&record, FURNITURE_SCRIPT)?;
-                let native = home.and_then(|home| self.natives.get(&(home, number)).copied());
-                let cells = self.rails.on_grid(&record, &files)?;
-                let height = self.rails.height(&record, &files)?;
-                let spot = self.rails.spot(&record, &files)?;
-                if let (Some(native), Some(cells), Some(height), Some((stand, faces))) =
-                    (native, cells, height, spot)
-                    && (native.0 == swing || native.0 == climb)
-                    && cells.len() == 1
-                {
-                    let mut cell = cells[0];
-                    if cell == stand {
-                        // Within a cell of each other, as the north-west climb's top at (53.8,
-                        // 49.9) and its spot at (53.2, 49.0) are: the vine is the cell faced.
-                        let ahead = pathfind::step_of(faces)?;
-                        cell = (stand.0 + ahead.0, stand.1 + ahead.1);
-                    }
-                    ends.push(End {
-                        number,
-                        cell,
-                        height,
-                        swing: native.0 == swing,
-                        stand,
-                        faces,
-                    });
-                }
-            }
-            *self.ends_of.borrow_mut() = (key, Rc::new(ends));
-        }
-        Ok(self.ends_of.borrow().clone())
-    }
-
-    /// The zone's vines, off its vines' ends (`Vines.found`), found once a zone: None for
-    /// Python's `NO_VINES`, where the zone has no ends.
-    fn vines(&self, zone: i64) -> Result<Option<Rc<Vines>>> {
-        let (key, ends) = self.vine_ends(zone)?;
-        if ends.is_empty() {
-            return Ok(None);
-        }
-        if self.vines_of.borrow().0 != key {
-            *self.vines_of.borrow_mut() = (key, Rc::new(Vines::found(&ends)));
-        }
-        Ok(Some(self.vines_of.borrow().1.clone()))
-    }
-
-    /// The zone's climbing walls' blue spots, each run of them side by side on one face at
-    /// one height a thing, a blue spot where the wall is got onto from the floor and a wall
-    /// ledge where it is got off onto a ledge at its side (`Walls.spots`, spike 245).
-    fn climbing_spots(&self, zone: i64) -> Result<Vec<Interactable>> {
-        let mut out: Vec<Interactable> = Vec::new();
-        for (cells, ledge) in self.walls()?.spots() {
-            for (first, size) in runs(cells) {
-                let at = self.zone_at(first)?;
-                if at.is_some_and(|at| at != zone) {
-                    continue;
-                }
-                out.push(Interactable {
-                    size,
-                    source: place_source(CLIMB_SOURCE, cell_number(first))?,
-                    home: Some(zone),
-                    ..Interactable::new(CLIMBING, if ledge { WALL_LEDGE } else { BLUE_SPOT }, first)
-                });
-            }
-        }
-        Ok(out)
-    }
-
-    /// The bike's things in the zone, its holes, each patch of deep water, its currents and
-    /// each patch of flat ground, found once a map.
-    fn found_ways(&self, zone: i64) -> Result<FoundWays> {
+    /// What each landform worked out of the zone's matrix (`Landform.found`), in
+    /// `Game.landforms`' order: once a map, off every chunk of the matrix where the ROM's are
+    /// read, and off the chunks loaded without them. The game loads the quarter round the
+    /// player, and Route 119's rails are 67 cells north of where it starts.
+    fn found(&self, zone: i64) -> Result<Rc<Vec<Worked>>> {
         let mut loaded: IndexMap<(i64, i64), Rc<Chunk>> = IndexMap::new();
         for chunk in self.chunks_loaded()? {
             loaded.insert(chunk.key(), chunk);
         }
-        let files = self.terrain.files.borrow().1.clone();
-        let key: BikeKey = (
+        let (wide, files) = {
+            let held = self.terrain.files.borrow();
+            (held.0, held.1.clone())
+        };
+        let key: FoundKey = (
             zone,
-            files,
+            files.clone(),
             if self.terrain.known() {
                 Vec::new()
             } else {
@@ -2703,30 +2524,12 @@ impl FieldReader {
                 keys.sort();
                 keys
             },
+            self.grid.borrow().clone(),
         );
-        if self.ways_of.borrow().0.as_ref() != Some(&key) {
-            let (out, dives, currents, flats) = self.find_ways(zone, &loaded)?;
-            *self.ways_of.borrow_mut() = (Some(key), out, dives, currents, flats);
+        if let Some(found) = self.found_of.borrow().get(&key) {
+            return Ok(found.clone());
         }
-        let held = self.ways_of.borrow();
-        Ok((
-            held.1.clone(),
-            held.2.clone(),
-            held.3.clone(),
-            held.4.clone(),
-        ))
-    }
-
-    /// The bike's things in the zone and its holes, each patch of deep water, each of its
-    /// currents, its cells with where each lets the player go, and each patch of the flat
-    /// ground a ridden Pokémon is got on and off on, where the zone has ground one crosses
-    /// (`_ways`).
-    fn find_ways(&self, zone: i64, loaded: &IndexMap<(i64, i64), Rc<Chunk>>) -> Result<FoundWays> {
-        let (wide, files) = {
-            let held = self.terrain.files.borrow();
-            (held.0, held.1.clone())
-        };
-        let mut chunks = loaded.clone();
+        let mut chunks = loaded;
         if wide != 0 {
             for at in 0..files.len() as i64 {
                 let spot = (py::modulo(at, wide), py::floordiv(at, wide));
@@ -2737,147 +2540,48 @@ impl FieldReader {
                 }
             }
         }
-        let mut flows: IndexMap<Cell, &'static str> = IndexMap::new();
-        for chunk in chunks.values() {
-            for (cell, kind) in chunk.kinds() {
-                if let Some(&(_, way)) = CURRENTS.iter().find(|(known, _)| *known == kind) {
-                    flows.insert(cell, way);
-                }
-            }
-        }
-        let shut = |cell: Cell| -> Result<bool> {
-            match chunks.get(&(py::floordiv(cell.0, CHUNK), py::floordiv(cell.1, CHUNK))) {
-                None => Ok(true),
-                Some(chunk) => Ok(!chunk.walkable(cell)?),
-            }
+        let zone_at = |cell: Cell| self.zone_at(cell);
+        let matrix = Matrix {
+            zone,
+            chunks,
+            zone_at: &zone_at,
+            terrain: &self.terrain,
+            zones: &self.zones,
         };
-        let landings = landings(&flows, &shut)?;
-        let mut mine: Vec<Cell> = Vec::new();
-        for &cell in flows.keys() {
-            let at = self.zone_at(cell)?;
-            if at == Some(zone) || at.is_none() {
-                mine.push(cell);
-            }
+        let mut found: Vec<Worked> = Vec::new();
+        for form in &self.landforms {
+            found.push(form.found(&matrix)?);
         }
-        let gathered = gathered(
-            &mine.iter().map(|cell| landings[cell]).collect(),
-            LANDING_REACH,
-        );
-        let mut which: HashMap<Cell, usize> = HashMap::new();
-        for (i, group) in gathered.iter().enumerate() {
-            for &landing in group {
-                which.insert(landing, i);
-            }
+        let found = Rc::new(found);
+        self.found_of.borrow_mut().insert(key, found.clone());
+        Ok(found)
+    }
+
+    /// What the landforms are listed and laid on, where `where` is: its `people` where the
+    /// listing has read them, and else read only where a landform asks.
+    fn here<'a>(&'a self, r#where: &'a Field, people: Option<Vec<Interactable>>) -> Here<'a> {
+        let zone = r#where.zone;
+        Here {
+            r#where,
+            people: match people {
+                Some(people) => Box::new(move || Ok(people.clone())),
+                None => Box::new(move || self.people(zone)),
+            },
+            clears: &self.clears,
+            memory: &*self.memory,
+            data: Box::new(|| self.current()),
+            home: Box::new(move |data| self.home(data, &[zone])),
+            trigger_cells: Box::new(move |none, known| self.trigger_cells(zone, none, known)),
+            rails: &self.rails,
+            files: self.terrain.files.borrow().1.clone(),
+            natives: &self.natives,
+            turned: Box::new(|state| match &self.switches {
+                None => Ok(false),
+                Some(switches) => Ok(switches.turned(state)? == Some(true)),
+            }),
+            terrain: &self.terrain,
+            zones: &self.zones,
         }
-        let mut currents: Vec<IndexMap<Cell, Cell>> = vec![IndexMap::new(); gathered.len()];
-        for &cell in &mine {
-            currents[which[&landings[&cell]]].insert(cell, landings[&cell]);
-        }
-        let none = HashSet::new();
-        let ridden: (&HashSet<i64>, &HashSet<i64>) = match &self.rides {
-            None => (&none, &none),
-            Some(rides) => (&rides.ground, &rides.stops),
-        };
-        let mut found: IndexMap<Cell, i64> = IndexMap::new();
-        for chunk in chunks.values() {
-            for (cell, kind) in chunk.kinds() {
-                if (in_slopes(kind)
-                    || BIKE_RAILS.contains(&kind)
-                    || BUMPY_SLOPES.contains(&kind)
-                    || kind == DIVE
-                    || kind == BOULDER_HOLE
-                    || ridden.0.contains(&kind)
-                    || ridden.1.contains(&kind))
-                    && {
-                        let at = self.zone_at(cell)?;
-                        at == Some(zone) || at.is_none()
-                    }
-                {
-                    found.insert(cell, kind);
-                }
-            }
-        }
-        let kind_at = |cell: Cell| -> Result<i64> {
-            found
-                .get(&cell)
-                .copied()
-                .ok_or_else(|| Error::key(format!("({}, {})", cell.0, cell.1)))
-        };
-        let mut out: Vec<Interactable> = Vec::new();
-        let mut dives: Vec<Vec<Cell>> = Vec::new();
-        let mut flats: Vec<Vec<Cell>> = Vec::new();
-        let mut spikes = false;
-        for patch in patches(&found) {
-            if kind_at(patch[0])? == DIVE {
-                dives.push(patch);
-                continue;
-            }
-            if ridden.0.contains(&kind_at(patch[0])?) {
-                spikes = true;
-                continue;
-            }
-            if ridden.1.contains(&kind_at(patch[0])?) {
-                flats.push(patch);
-                continue;
-            }
-            if kind_at(patch[0])? == BOULDER_HOLE {
-                let (first, size) = spread(&patch);
-                out.push(Interactable {
-                    size,
-                    code: BOULDER_HOLE,
-                    source: place_source(TILE_SOURCE, cell_number(first))?,
-                    home: Some(zone),
-                    ..Interactable::new(OBSTACLES, HOLE, first)
-                });
-                continue;
-            }
-            if BUMPY_SLOPES.contains(&kind_at(patch[0])?) {
-                for &cell in &patch {
-                    out.push(Interactable {
-                        code: kind_at(cell)?,
-                        source: place_source(BIKE_SOURCE, cell_number(cell))?,
-                        home: Some(zone),
-                        ..Interactable::new(BIKE, BUMPY_SLOPE, cell)
-                    });
-                }
-                continue;
-            }
-            if in_slopes(kind_at(patch[0])?) {
-                let (first, size) = spread(&patch);
-                // The box's corner is not one of an L-shaped patch's cells: its kind is the patch's.
-                out.push(Interactable {
-                    size,
-                    code: kind_at(patch[0])?,
-                    source: place_source(BIKE_SOURCE, cell_number(first))?,
-                    home: Some(zone),
-                    ..Interactable::new(BIKE, SLOPE, first)
-                });
-                continue;
-            }
-            let held: HashSet<Cell> = patch.iter().copied().collect();
-            for &cell in &patch {
-                if beside(cell)
-                    .iter()
-                    .filter(|near| held.contains(*near))
-                    .count()
-                    <= 1
-                {
-                    out.push(Interactable {
-                        code: kind_at(cell)?,
-                        source: place_source(BIKE_SOURCE, cell_number(cell))?,
-                        home: Some(zone),
-                        ..Interactable::new(BIKE, BIKE_RAIL, cell)
-                    });
-                }
-            }
-        }
-        // Vaniville Town's pen round Mom's Rhyhorn is flat ground too, with nothing to ride over.
-        Ok((
-            out,
-            dives,
-            currents,
-            if spikes { flats } else { Vec::new() },
-        ))
     }
 
     /// The cell tables of the chunks loaded now.
@@ -3066,50 +2770,6 @@ fn ladders(triggers: &[Vec<u8>]) -> Result<IndexMap<(Cell, Cell), (f64, f64)>> {
     Ok(out)
 }
 
-/// Each patch of cells side by side of one kind, the rails' kinds counting as one, its first cell
-/// first.
-fn patches(found: &IndexMap<Cell, i64>) -> Vec<Vec<Cell>> {
-    let mut out: Vec<Vec<Cell>> = Vec::new();
-    let mut left: std::collections::BTreeSet<Cell> = found.keys().copied().collect();
-    while let Some(&first) = left.iter().next() {
-        left.remove(&first);
-        let railed = BIKE_RAILS.contains(&found[&first]);
-        let mut patch = vec![first];
-        let mut todo = vec![first];
-        while let Some(cell) = todo.pop() {
-            for near in beside(cell) {
-                if left.contains(&near)
-                    && if railed {
-                        BIKE_RAILS.contains(&found[&near])
-                    } else {
-                        found[&near] == found[&first]
-                    }
-                {
-                    left.remove(&near);
-                    patch.push(near);
-                    todo.push(near);
-                }
-            }
-        }
-        out.push(patch);
-    }
-    out
-}
-
-/// The four cells a step from this one.
-fn beside(cell: Cell) -> [Cell; 4] {
-    pathfind::STEPS.map(|(_, (dx, dz))| (cell.0 + dx, cell.1 + dz))
-}
-
-/// The north-west corner of the box round the cells, and its size.
-fn spread(cells: &[Cell]) -> (Cell, (i64, i64)) {
-    let xs = cells.iter().map(|cell| cell.0);
-    let zs = cells.iter().map(|cell| cell.1);
-    let (west, east) = (xs.clone().min().unwrap_or(0), xs.max().unwrap_or(0));
-    let (north, south) = (zs.clone().min().unwrap_or(0), zs.max().unwrap_or(0));
-    ((west, north), (east - west + 1, south - north + 1))
-}
-
 /// The chunk with `cells` it holds open: the blocked bit cleared, the kind kept.
 fn opened(chunk: Rc<Chunk>, cells: &HashSet<Cell>) -> Rc<Chunk> {
     let held: Vec<Cell> = cells
@@ -3128,66 +2788,6 @@ fn opened(chunk: Rc<Chunk>, cells: &HashSet<Cell>) -> Rc<Chunk> {
         words,
         ..(*chunk).clone()
     })
-}
-
-/// Where a current lets the player go from each of its cells, as `Ground.drift` carries them
-/// with nobody in the way: the first cell it carries them to that is no current, or the last
-/// before the way is shut. Each cell's is the next's, so each is followed once.
-fn landings(
-    flows: &IndexMap<Cell, &'static str>,
-    shut: &dyn Fn(Cell) -> Result<bool>,
-) -> Result<IndexMap<Cell, Cell>> {
-    let mut out: IndexMap<Cell, Cell> = IndexMap::new();
-    for &start in flows.keys() {
-        let mut cell = start;
-        let mut carried: Vec<Cell> = Vec::new();
-        while let Some(&way) = flows.get(&cell)
-            && !out.contains_key(&cell)
-        {
-            carried.push(cell);
-            let (dx, dz) = pathfind::STEPS
-                .iter()
-                .find(|(known, _)| *known == way)
-                .map(|&(_, step)| step)
-                .ok_or_else(|| Error::key(py::repr(way)))?;
-            let ahead = (cell.0 + dx, cell.1 + dz);
-            if shut(ahead)? || carried.contains(&ahead) {
-                break;
-            }
-            cell = ahead;
-        }
-        let landing = out.get(&cell).copied().unwrap_or(cell);
-        for one in carried {
-            out.insert(one, landing);
-        }
-    }
-    Ok(out)
-}
-
-/// `cells` in groups, each cell within `reach` cells either way of another of its group.
-fn gathered(cells: &HashSet<Cell>, reach: i64) -> Vec<Vec<Cell>> {
-    let mut left: std::collections::BTreeSet<Cell> = cells.iter().copied().collect();
-    let mut out: Vec<Vec<Cell>> = Vec::new();
-    while let Some(&first) = left.iter().next() {
-        left.remove(&first);
-        let mut group = vec![first];
-        let mut at = 0;
-        while at < group.len() {
-            let (x, z) = group[at];
-            at += 1;
-            let near: Vec<Cell> = left
-                .iter()
-                .copied()
-                .filter(|cell| (cell.0 - x).abs() <= reach && (cell.1 - z).abs() <= reach)
-                .collect();
-            for cell in near {
-                left.remove(&cell);
-                group.push(cell);
-            }
-        }
-        out.push(group);
-    }
-    out
 }
 
 /// Every cell the warps off the rails cover.
@@ -3223,10 +2823,13 @@ fn over(item: &Interactable) -> i64 {
 /// Littleroot is a doll drawn, a furniture record in front of it saying "It's an Azurill Doll!",
 /// and the cabinet under it, and was listed three times in one cell (Orion, 2026-10-14; spike
 /// 211). A sign that reaches past what covers it, a shelf longer than what stands on it, stays.
+/// A trigger is no layer of a spot: it is stepped on, not read, and on a floor of its own, as
+/// Laverre Gym's teleporter at (29, 1) on its middle floor is under the cells of a bureau's
+/// record, which has no floor (spike 258).
 fn one_a_spot(items: Vec<Interactable>) -> Vec<Interactable> {
     let covered: Vec<(i64, HashSet<Cell>)> = items
         .iter()
-        .filter(|item| item.category == "signs")
+        .filter(|item| layered(item))
         .map(|item| (over(item), item.cells().into_iter().collect()))
         .collect();
     let under = |item: &Interactable| -> bool {
@@ -3238,8 +2841,60 @@ fn one_a_spot(items: Vec<Interactable>) -> Vec<Interactable> {
     };
     items
         .into_iter()
-        .filter(|item| item.category != "signs" || !under(item))
+        .filter(|item| !layered(item) || !under(item))
         .collect()
+}
+
+/// Whether `item` is one of the signs a spot stacks, read where it stands (`_one_a_spot`).
+fn layered(item: &Interactable) -> bool {
+    item.category == "signs" && item.place_kind() != Some(TRIGGER_SOURCE)
+}
+
+/// `FieldReader._rail_teleporters`, over the rails' `teleports` and `place_height`, which
+/// Python's test hands a stand-in for: the teleports on the corridor's streets, each a teleporter
+/// where it sends the player from, carrying them to where it puts them (`Ground.teleports`), the
+/// first of several from one place. Anistar City Gym's lobby carpet puts the player on one of
+/// three tracks of one joint, the cell it is in once the lobby's street is laid onto them: it is
+/// listed, where the Gym appears, and carries the player nowhere (spike 264). Each carries them
+/// back too: the module lists one way of most, and Khai stepping back onto the first one's
+/// landing was put on its start, three times (2026-10-30).
+pub(crate) fn rail_teleporters(
+    teleports: &[rail::Teleport],
+    place_height: &dyn Fn(rail::Place) -> Option<f64>,
+    corridor: &rail::Corridor,
+) -> Result<Vec<Interactable>> {
+    // A set only tested.
+    let mut seen: HashSet<Cell> = HashSet::new();
+    let back = teleports.iter().map(|t| rail::Teleport {
+        start: t.lands,
+        lands: t.start,
+    });
+    let mut out: Vec<Interactable> = Vec::new();
+    for (i, teleport) in teleports.iter().copied().chain(back).enumerate() {
+        let start = corridor.at(teleport.start.0, teleport.start.1, teleport.start.2)?;
+        let lands = corridor.at(teleport.lands.0, teleport.lands.1, teleport.lands.2)?;
+        let (Some(start), Some(lands)) = (start, lands) else {
+            continue;
+        };
+        if seen.contains(&start) {
+            continue;
+        }
+        seen.insert(start);
+        let moves = lands != start;
+        out.push(Interactable {
+            code: i as i64,
+            source: place_source(TELEPORT_SOURCE, i as i64)?,
+            height: place_height(teleport.start),
+            arrival: moves.then_some(lands),
+            landing: if moves {
+                place_height(teleport.lands)
+            } else {
+                None
+            },
+            ..Interactable::new("signs", TELEPORTER, start)
+        });
+    }
+    Ok(out)
 }
 
 /// `items` with those of one `key` that touch side to side as one thing over the box round
@@ -3369,39 +3024,4 @@ fn touching(cells: &HashSet<Cell>) -> Vec<Vec<Cell>> {
         out.push(group);
     }
     out
-}
-
-/// A cell as a place's number: `x << 12 | z`, as a use tile's is.
-fn cell_number(cell: Cell) -> i64 {
-    cell.0 << 12 | cell.1
-}
-
-/// Each run of cells adjacent along a row or a column, as its first cell and its size.
-fn runs(cells: impl IntoIterator<Item = Cell>) -> Vec<(Cell, (i64, i64))> {
-    let mut left: Vec<Cell> = cells.into_iter().collect();
-    left.sort();
-    left.dedup();
-    let mut out: Vec<(Cell, (i64, i64))> = Vec::new();
-    while !left.is_empty() {
-        let first = left.remove(0);
-        let mut last = first;
-        for step in [(1, 0), (0, 1)] {
-            while let Some(at) = left
-                .iter()
-                .position(|&cell| cell == (last.0 + step.0, last.1 + step.1))
-            {
-                last = left.remove(at);
-            }
-            if last != first {
-                break;
-            }
-        }
-        out.push((first, (last.0 - first.0 + 1, last.1 - first.1 + 1)));
-    }
-    out
-}
-
-/// `in SLOPES`, the kinds of sandy slope.
-fn in_slopes(kind: i64) -> bool {
-    SLOPES.iter().any(|&(known, _)| known == kind)
 }

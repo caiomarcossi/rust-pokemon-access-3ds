@@ -27,10 +27,18 @@ kind-hidden-Pokemon = Pokémon oculto
 kind-secret-base-spot = base secreta
 kind-ladder-up = escada para cima
 kind-ladder-down = escada para baixo
-# Mossdeep Gym's (spike 163), Mauville Gym's (spike 146) and Dewford Gym's (spike 132).
-kind-switch = interruptor
-kind-conveyor-belt = esteira transportadora
 kind-lift = plataforma elevatória
 # Lavaridge Gym's (spike 157).
 kind-trapdoor = alçapão
 kind-geyser = gêiser
+puzzle-background-1 = em um campo gramado
+puzzle-background-4 = em uma floresta iluminada pelo sol
+puzzle-background-5 = em uma praia de areia
+puzzle-background-6 = em terra alaranjada e poeirenta diante de penhascos escuros
+puzzle-background-8 = em uma rua da cidade
+puzzle-background-9 = em um caminho de areia diante de arbustos verdes
+puzzle-background-12 = em águas rasas diante de uma margem arborizada
+puzzle-background-13 = em alto-mar
+puzzle-background-43 = entre dunas de areia
+puzzle-background-44 = em terreno rochoso
+puzzle-background-47 = em um mar turquesa diante de colinas distantes

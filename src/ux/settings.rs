@@ -1,6 +1,6 @@
 //! The mod settings: `config.toml`'s settings as controls, opened from pa3ds's window.
 //!
-//! **What it is** (docs/plans/pa3ds-window.md). A modal `#32770` over pa3ds's window: a tab for
+//! **What it is** (ADR-0039 as amended 2026-10-30). A modal `#32770` over pa3ds's window: a tab for
 //! each page, General, Speech, Audio, Navigation and Extras, one a table of the file, and the page
 //! chosen under them, a control a setting. Ctrl+Tab and Ctrl+Shift+Tab change the page from
 //! anywhere in it, as Windows' own property sheets do (Orion, 2026-10-25: a list of pages said its
@@ -25,6 +25,10 @@
 //! again now, for them to take; the new pa3ds takes this one's place (`instance.again`). Otherwise
 //! they take at the next start. Nothing the poll loop does asks after the settings (Orion: rather a
 //! restart than a check every tick).
+//!
+//! Bound by:
+//! - ADR-0039: a change takes by starting pa3ds again, never in the poll loop, and applying writes
+//!   each setting changed on its own line, nothing else in the file.
 
 use std::rc::Rc;
 
@@ -41,19 +45,23 @@ use crate::ux::dialog::{
 };
 
 /// Each page's message and the table of the file it shows, in the tabs' order.
-pub const PAGES: [(&str, &str); 5] = [
+pub const PAGES: [(&str, &str); 7] = [
     ("settings-page-general", "pa3ds"),
     ("settings-page-speech", "pa3ds.ui"),
     ("settings-page-audio", "pa3ds.audio"),
     ("settings-page-navigation", "pa3ds.navigation"),
+    ("settings-page-touch", "pa3ds.touch"),
+    ("settings-page-amie", "pa3ds.amie"),
     ("settings-page-extras", "pa3ds.extras"),
 ];
-/// Where `config.Config` keeps each table.
-pub const ON_CONFIG: [(&str, &str); 5] = [
+/// Where `config.Tables` keeps each table.
+pub const ON_CONFIG: [(&str, &str); 7] = [
     ("pa3ds", "general"),
     ("pa3ds.ui", "ui"),
     ("pa3ds.audio", "audio"),
     ("pa3ds.navigation", "navigation"),
+    ("pa3ds.touch", "touch"),
+    ("pa3ds.amie", "amie"),
     ("pa3ds.extras", "extras"),
 ];
 
@@ -62,15 +70,18 @@ pub const CHOICE: &str = "choice";
 pub const NUMBER: &str = "number";
 pub const PERCENT: &str = "percent";
 pub const FOLDER: &str = "folder";
-/// Each setting that is not on or off, by its control. The last is Python's
+/// Each setting that is not on or off, by its control. The last ones are Python's
 /// `**dict.fromkeys(config.CHOICES, CHOICE)`, a const array having no spread.
-pub const KINDS: [(&str, &str); 6] = [
+pub const KINDS: [(&str, &str); 9] = [
     ("pa3ds.ui.language", CHOICE),
     ("pa3ds.azahar_folder", FOLDER),
     ("pa3ds.poll_rate", NUMBER),
     ("pa3ds.audio.tones", PERCENT),
     ("pa3ds.audio.footsteps", PERCENT),
+    ("pa3ds.audio.ticks", PERCENT),
+    ("pa3ds.audio.feedback_sounds", PERCENT),
     (config::CHOICES[0].0, CHOICE),
+    (config::CHOICES[1].0, CHOICE),
 ];
 /// What a number's arrows step between: reads a second, and a loudness in percent, ten times as
 /// loud as the game the most anyone will want.
@@ -186,11 +197,13 @@ pub fn values(settings: &Config) -> IndexMap<String, Value> {
         .iter()
         .map(|(table, on)| {
             let held = match *on {
-                "general" => settings.general.fields(),
-                "ui" => settings.ui.fields(),
-                "audio" => settings.audio.fields(),
-                "navigation" => settings.navigation.fields(),
-                _ => settings.extras.fields(),
+                "general" => settings.tables.general.fields(),
+                "ui" => settings.tables.ui.fields(),
+                "audio" => settings.tables.audio.fields(),
+                "navigation" => settings.tables.navigation.fields(),
+                "touch" => settings.tables.touch.fields(),
+                "amie" => settings.tables.amie.fields(),
+                _ => settings.tables.extras.fields(),
             };
             (*table, held)
         })

@@ -51,8 +51,9 @@ in a comment or doc here means the Python checkout's. This repository's only doc
 Settled. Reopen one only by asking Orion first.
 
 - **Announce, never act.** pa3ds never presses buttons and never writes to game memory. The one
-  approved exception is a tap on the touch target pa3ds has just named, on the player's key
-  (ADR-0009, amended 2026-10-01: a tap through Azahar's cemuhook touch input, not the mouse).
+  approved exception is a touch on the touch target pa3ds has just named, on the player's keys:
+  a tap, or a drag the player holds from target to target (ADR-0009, amended 2026-10-01: through
+  Azahar's cemuhook touch input, not the mouse; and 2026-10-28, the drag).
 - **No hardcoded game text.** Every name, label and message *the game itself shows* comes from
   the ROM or RAM. Hardcoded struct layouts and anchor definitions are fine; hardcoded strings are
   not. What the game **never** names — a speaker, a sign, a door — may carry a name of pa3ds's own
@@ -112,7 +113,11 @@ The Python checkout is `PA3DS_PYTHON`, or `../pokemon-access-3ds` beside this on
 
 0. Claim the oldest open `upstream` issue (*Talking to upstream*, above), and check out the
    commit its title names in the Python checkout: that is HEAD below, whatever upstream's main
-   has moved on to since.
+   has moved on to since. `git fetch` this repository and branch from `origin/main`: its
+   `port.toml` must name the commit the issue's body says port.toml matches. Where it does not,
+   your main is stale or a port has not landed yet, so stop and ask. A sync begun on a main two
+   days stale ported again what Khai's PR #32 had merged (Orion, 2026-10-30); `status` now
+   warns where origin's `port.toml` is ahead of yours.
 1. `status`, then for each file listed to port by hand, read its upstream diff
    (`git -C ../pokemon-access-3ds diff <port.toml's commit>..HEAD -- <path>`) and make the same
    change to its Rust file, following `docs/porting.md`. Port the change to its tests too.

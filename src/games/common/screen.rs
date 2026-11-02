@@ -22,6 +22,8 @@
 //! Bound by:
 //! - ADR-0013: words a screen draws are heard as they come on screen and as they change; no commas
 //!   but under `pauses`.
+//! - ADR-0037: stars counted, Potential's and a result's, one drawn as a shadow not earned and
+//!   unsaid.
 
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
@@ -34,7 +36,7 @@ use crate::core::rtti::ClassNames;
 use crate::core::words::own;
 use crate::games::common::layout::Layouts;
 use crate::games::common::pictures::{
-    HEART, NO_HEART, NO_STAR, PLACES, SPECIAL, STAR, hearts, stars,
+    HALF_STAR, HEART, NO_HEART, NO_STAR, PLACES, SPECIAL, STAR, hearts, stars,
 };
 use crate::games::common::text::pages;
 use crate::games::common::{lyt, msgwin};
@@ -180,6 +182,15 @@ impl ScreenText {
                 self.parent
             },
         )
+    }
+
+    /// Do the two stand in one place in one panel, one over the other?
+    pub fn over(&self, other: &ScreenText) -> bool {
+        self.root == other.root
+            && self.panel == other.panel
+            && self.left < other.right
+            && other.left < self.right
+            && (self.row - other.row).abs() < py_max(self.glyph, other.glyph)
     }
 }
 
@@ -440,8 +451,11 @@ pub struct ScreenTextReader {
     layouts: Rc<Layouts>,
     windows: Vec<String>,
     boxes: Vec<i64>,
-    /// TextBox -> its words at the last poll, for TextBoxes that were on screen.
-    seen: IndexMap<i64, String>,
+    /// TextBox -> its words at the last poll and where they started and stood, for TextBoxes
+    /// that were on screen.
+    seen: IndexMap<i64, (String, f64, f64)>,
+    /// TextBoxes held at the last poll as words of their layout slid (`poll`).
+    moving: HashSet<i64>,
     /// TextBox -> the words last reported, for TextBoxes still on screen.
     said: IndexMap<i64, String>,
     /// TextBox -> the piece last reported for it, to say what a word that left was.
@@ -518,6 +532,7 @@ impl ScreenTextReader {
             windows,
             boxes: Vec::new(),
             seen: IndexMap::new(),
+            moving: HashSet::new(),
             said: IndexMap::new(),
             last_said: IndexMap::new(),
             gone: IndexMap::new(),
@@ -564,7 +579,16 @@ impl ScreenTextReader {
     /// this poll found (`ScreenPoll`).
     ///
     /// `exclude` is the TextBoxes message windows lay their pages out in. With `hold`, words are
-    /// reported only once they read the same on two polls in a row; without it, at once.
+    /// reported only once they read the same on two polls in a row; without it, at once. Words
+    /// that moved more than a glyph since the last poll hold their layout's words back a poll,
+    /// so that what slides in together is heard together, once it has stopped: Tile Puzzle's
+    /// difficulty buttons slide in from the screen's edge over two polls, and heard as their
+    /// words held, the button sliding out was heard with them, "Normal 5 stars Hard 2 stars", the
+    /// two of its stars still on screen (or_amie_tile_puzzle_play_again). A word only bobbing, as
+    /// "MISS!" does over the two polls it is up (as_amie_head_it), is heard at once, and so are
+    /// words sliding as their layout opens, which arrive as a screen does (`ARRIVAL_POLLS`): a
+    /// level up's stats cascade in, and held, they were gone before their values were heard
+    /// (or_victory_road_boulders).
     ///
     /// Python's `exclude` defaults to no TextBoxes and `hold` to True.
     pub fn poll(&mut self, exclude: &HashSet<i64>, hold: bool) -> Result<ScreenPoll> {
@@ -685,10 +709,41 @@ impl ScreenTextReader {
             .collect();
 
         let mut out: Vec<ScreenText> = Vec::new();
-        for (r#box, piece) in &found {
-            if self.said.get(r#box) == Some(&piece.text)
-                || (hold && self.seen.get(r#box) != Some(&piece.text))
+        let seen: IndexMap<i64, (String, f64, f64)> = now
+            .iter()
+            .map(|(&r#box, piece)| (r#box, (piece.text.clone(), piece.left, piece.row)))
+            .collect();
+        let ready: IndexMap<i64, &ScreenText> = found
+            .iter()
+            .filter(|(r#box, piece)| {
+                self.said.get(*r#box) != Some(&piece.text)
+                    && (!hold
+                        || self.seen.get(*r#box).map_or("", |seen| seen.0.as_str()) == piece.text)
+            })
+            .map(|(&r#box, piece)| (r#box, piece))
+            .collect();
+        let mut sliding: HashSet<i64> = HashSet::new();
+        for (r#box, piece) in &ready {
+            if hold
+                && moved(
+                    self.seen
+                        .get(r#box)
+                        .ok_or_else(|| Error::key(r#box.to_string()))?,
+                    piece,
+                )
+                && !self.moving.contains(r#box)
+                && self.polls - get(&self.root_since, piece.root)? > ARRIVAL_POLLS
             {
+                sliding.insert(piece.root);
+            }
+        }
+        let moving: HashSet<i64> = ready
+            .iter()
+            .filter(|(r#box, piece)| sliding.contains(&piece.root) && !self.moving.contains(*r#box))
+            .map(|(&r#box, _)| r#box)
+            .collect();
+        for (r#box, piece) in &ready {
+            if moving.contains(r#box) {
                 continue;
             }
             let with_layout =
@@ -701,7 +756,7 @@ impl ScreenTextReader {
                 with_layout,
                 returned,
                 scrolled,
-                ..piece.clone()
+                ..(*piece).clone()
             });
             self.said.insert(*r#box, piece.text.clone());
             self.last_said.insert(*r#box, out[out.len() - 1].clone());
@@ -729,10 +784,8 @@ impl ScreenTextReader {
                 .filter(|(r#box, p)| self.said.get(*r#box) != Some(&p.text))
                 .map(|(_, p)| p.root),
         );
-        self.seen = now
-            .iter()
-            .map(|(&r#box, piece)| (r#box, piece.text.clone()))
-            .collect();
+        self.seen = seen;
+        self.moving = moving;
         out.sort_by_key(reading_order);
         Ok(ScreenPoll {
             texts: out,
@@ -811,7 +864,7 @@ impl ScreenTextReader {
                     continue;
                 };
                 let mut head = self.layouts.pane(pane)?;
-                let parent = u32(&head, lyt::PARENT)?;
+                let mut parent = u32(&head, lyt::PARENT)?;
                 let words: String;
                 if !placement.shown {
                     // A contest hides the hearts of Jamming a move does not have, and said bare,
@@ -834,6 +887,28 @@ impl ScreenTextReader {
                         None => continue,
                     }
                 }
+                let star = [STAR, NO_STAR, HALF_STAR].contains(&words.as_str());
+                if (words == STAR || words == HALF_STAR)
+                    && shadow(&self.memory.read(pane + lyt::PICTURE_COLOURS, 16)?)
+                {
+                    // Pokémon-Amie's results draw each star not earned as a full one's faint
+                    // shadow, where an earned one lands over it (or_amie_stars), and are said only
+                    // with stars earned, as "caught" is never "not caught": shown seconds before
+                    // Berry Picker's rank, under "Berries", they read "Berries 0 stars".
+                    continue;
+                }
+                if star
+                    && self
+                        .names
+                        .of_vtable(u32(&self.layouts.pane(parent)?, 0)?)?
+                        .as_deref()
+                        == Some(lyt::BOUNDING_CLASS)
+                {
+                    // Tile Puzzle's difficulty buttons box each star of the best result alone, and
+                    // counted by its box each read "Easy 1 star1 star1 star1 star1 star"
+                    // (as_amie_tile_puzzle_hard): counted by the button instead.
+                    parent = u32(&self.layouts.pane(parent)?, lyt::PARENT)?;
+                }
                 let mut width = f32(&head, shape.width)? * f32(&head, shape.scale_x)?;
                 let mut height = f32(&head, shape.height)? * f32(&head, shape.scale_y)?;
                 if width <= 0.0 || height <= 0.0 {
@@ -845,9 +920,12 @@ impl ScreenTextReader {
                     (x, width, height) = (x + width / 2.0 + GLYPH_SPOT, GLYPH_SPOT, GLYPH_SPOT);
                 }
                 // Wholly off its screen is not on it: the summary keeps a fifth move's type icon
-                // 140 above the bottom screen's middle, 130 to 150, its edge at 120 (movie7).
-                let across = (x - f32(&root_head, shape.x)?).abs() - width / 2.0;
-                let up = (y - f32(&root_head, shape.y)?).abs() - height / 2.0;
+                // 140 above the bottom screen's middle, 130 to 150, its edge at 120 (movie7). A
+                // star is on it only wholly: the next difficulty button's first star peeks in at
+                // the edge, 152 to 170, and Easy's read "Easy 5 stars 1 star".
+                let outside = if star { -1.0 } else { 1.0 };
+                let across = (x - f32(&root_head, shape.x)?).abs() - outside * width / 2.0;
+                let up = (y - f32(&root_head, shape.y)?).abs() - outside * height / 2.0;
                 if up >= SCREEN_HALF_HEIGHT
                     || across >= SCREEN_HALF_WIDTH[usize::from(placement.top)]
                 {
@@ -1005,6 +1083,20 @@ impl ScreenTextReader {
     }
 }
 
+/// Have the piece's words moved more than a glyph since they were `seen`? A difficulty button
+/// slides 40 to 160 a poll (or_amie_tile_puzzle_play_again), a Pokédex entry's panel 17; Berry
+/// Picker's last seconds bob 1 to 3, "MISS!" and "START!" 5 (as_amie_berry_picker,
+/// as_amie_head_it).
+fn moved(seen: &(String, f64, f64), piece: &ScreenText) -> bool {
+    let (_text, left, row) = seen;
+    piece.glyph > 0.0 && py_max((piece.left - left).abs(), (piece.row - row).abs()) > piece.glyph
+}
+
+/// `max(a, b)` of floats: `a` unless `b` is strictly greater, as Python's.
+fn py_max(a: f64, b: f64) -> f64 {
+    if b > a { b } else { a }
+}
+
 /// Is the piece wholly outside its screen, judged from its layout's root at (root_x, root_y)?
 ///
 /// The X menu, closed, keeps its labels visible and drawn 189 units below the middle of the bottom
@@ -1127,16 +1219,26 @@ pub fn after_the_name(found: &IndexMap<i64, ScreenText>) -> IndexMap<i64, Screen
     out
 }
 
+/// Whether a picture's four corners tint it a faint black (`lyt.PICTURE_COLOURS`).
+pub(crate) fn shadow(colours: &[u8]) -> bool {
+    (0..16)
+        .step_by(4)
+        .all(|at| py::slice(colours, at, at + 3) == b"\0\0\0" && colours[at as usize + 3] < 0x80)
+}
+
 /// Each group's stars as one piece, how many are filled: the DexNav's Potential draws three,
 /// filled or not, "Potential 2 stars" (Orion, 2026-10-06; spike 195). Side by side, three stars
 /// alike were one picture drawn three times. A contest move's hearts likewise, as many as are
-/// drawn: "Appeal 4 hearts" (spike 196).
+/// drawn: "Appeal 4 hearts" (spike 196). Pokémon-Amie's results rate out of five in halves, a
+/// half star where the whole ones end, under the fifth when all five are earned (or_amie_stars):
+/// a half star counts where no whole one covers it.
 ///
 /// Returns `Result` where Python's `int` of a row read out of freed memory would raise.
 pub(crate) fn counted_stars(
     pictures: &IndexMap<i64, ScreenText>,
 ) -> Result<IndexMap<i64, ScreenText>> {
-    let counted = |piece: &ScreenText| [STAR, NO_STAR, HEART, NO_HEART].contains(&&*piece.text);
+    let counted =
+        |piece: &ScreenText| [STAR, NO_STAR, HALF_STAR, HEART, NO_HEART].contains(&&*piece.text);
     let mut groups: IndexMap<(i64, i64, bool, i64), Vec<&ScreenText>> = IndexMap::new();
     for piece in pictures.values() {
         if counted(piece) {
@@ -1171,10 +1273,18 @@ pub(crate) fn counted_stars(
                 right = piece.right;
             }
         }
+        let whole: Vec<&ScreenText> = group
+            .iter()
+            .copied()
+            .filter(|piece| piece.text == STAR)
+            .collect();
+        let half = group.iter().any(|p| {
+            p.text == HALF_STAR && !whole.iter().any(|w| p.left < w.right && w.left < p.right)
+        });
         let text = if heart {
             hearts(group.iter().filter(|piece| piece.text == HEART).count() as i64)
         } else {
-            stars(group.iter().filter(|piece| piece.text == STAR).count() as i64)
+            stars(whole.len() as i64, half)
         };
         out.insert(
             first.r#box,
@@ -1338,7 +1448,16 @@ pub(crate) fn side_by_side(pictures: &IndexMap<i64, ScreenText>) -> IndexMap<i64
             && before.parent == piece.parent
             && touching(&before, piece)
         {
-            if !before.text.split('/').any(|part| part == piece.text) {
+            // A count drawn a digit a picture is one number: Pokémon-Amie's games' results.
+            if py::isdigit(&before.text) && py::isdigit(&piece.text) {
+                let joined = ScreenText {
+                    text: format!("{}{}", before.text, piece.text),
+                    right: piece.right,
+                    ..before
+                };
+                out.insert(joined.r#box, joined.clone());
+                last = Some(joined);
+            } else if !before.text.split('/').any(|part| part == piece.text) {
                 let joined = ScreenText {
                     text: format!("{}/{}", before.text, piece.text),
                     right: piece.right,

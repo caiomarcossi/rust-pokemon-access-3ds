@@ -57,6 +57,9 @@ pub struct RomLayout {
     /// The map chunks' files, LZ11-compressed, by the number a map's field map lists each chunk
     /// under, where a game has streets placed on rails in them (`Streets`); None in one without.
     pub chunks: Option<String>,
+    /// The Gym modules holding teleports between places on streets (`maps.rail_teleports`):
+    /// X's Anistar City Gym's, `DllUSGymEsper.cro` (spike 264).
+    pub gym_modules: Vec<String>,
     /// The sound archive, whose footsteps pa3ds plays where the game plays none (`footsteps`);
     /// None in a game whose footsteps are not measured.
     pub sounds: Option<String>,
@@ -138,6 +141,9 @@ pub struct RomLayout {
     /// The text file of a Secret Base's decorations' names, a line a decoration by its number;
     /// None in a game without Secret Bases.
     pub decorations: Option<i64>,
+    /// The text file of what the game calls another player's Secret Base: line 0 by its owner's
+    /// name, line 1 by its team's, each with the name a variable; None in a game without them.
+    pub base_names: Option<i64>,
     /// The text file of the Poké Puffs' names, a line a puff by its kind, Sweet Poké Puff first
     /// and Supreme Winter Poké Puff last; None where they are not read.
     pub puffs: Option<i64>,
@@ -195,6 +201,7 @@ impl RomLayout {
             characters: IndexMap::new(),
             protagonists: false,
             chunks: None,
+            gym_modules: Vec::new(),
             sounds: None,
             story: IndexMap::new(),
             street_marks: None,
@@ -222,6 +229,7 @@ impl RomLayout {
             caught: HashSet::new(),
             map_panes: None,
             decorations: None,
+            base_names: None,
             puffs: None,
             goods: None,
             bike: None,

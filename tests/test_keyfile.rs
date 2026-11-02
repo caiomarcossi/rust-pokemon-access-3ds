@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use indexmap::IndexMap;
 
 use crate::core::keyfile::{self, Asked, Bindings, Wanted};
-use crate::core::keys::{WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, bound, modified, track};
+use crate::core::keys::{Released, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, bound, modified, track};
 
 const LIST: &str = "list";
 const DIRECTION: &str = "direction";
@@ -207,7 +207,8 @@ fn test_a_stick_scale_that_is_not_a_number_is_written_unknown() {
         "circle_pad".to_string(),
         IndexMap::from([("modifier_scale".to_string(), "half".to_string())]),
     )]);
-    let rendered = keyfile::render(&bindings(), &IndexMap::new(), Some(&sticks), None).unwrap();
+    let rendered =
+        keyfile::render(&bindings(), &IndexMap::new(), Some(&sticks), None, None).unwrap();
     assert!(rendered.contains("#   modifier_scale = ?"));
 }
 
@@ -485,6 +486,134 @@ fn test_an_action_pa3ds_does_not_do_is_said_and_dropped() {
     );
 }
 
+/// Touch mode's drag is Shift alone's, and a key of the player's too where they bind one (Orion,
+/// 2026-10-29); the file pa3ds writes binds no key to it.
+#[test]
+fn test_an_action_no_default_key_does_is_the_players_to_bind() {
+    let tmp_path = TmpPath::new();
+    let home = tmp_path.join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(
+        home.join("keys.toml"),
+        "[pa3ds.navigation.list]\nd = \"drag\"\n",
+    )
+    .unwrap();
+    let keys = keyfile::prepare_with(
+        &bindings(),
+        Some(&home),
+        Some(&written(&tmp_path)),
+        true,
+        false,
+        None,
+        &["drag"],
+        None,
+    )
+    .unwrap();
+    assert_eq!(keys.bindings[LIST]["d"], "drag");
+    let fresh = tmp_path.join("fresh");
+    fs::create_dir(&fresh).unwrap();
+    keyfile::prepare_with(
+        &bindings(),
+        Some(&fresh),
+        Some(&written(&tmp_path)),
+        true,
+        false,
+        None,
+        &["drag"],
+        None,
+    )
+    .unwrap();
+    assert!(!read_text(&fresh.join("keys.toml")).contains("drag"));
+}
+
+fn contexts() -> Bindings {
+    IndexMap::from([(
+        "amie.berry_picker".to_string(),
+        IndexMap::from([
+            ("1".to_string(), "first berry".to_string()),
+            ("a".to_string(), "first pokemon".to_string()),
+        ]),
+    )])
+}
+
+fn prepare_contexts(home: &Path, config: &Path) -> keyfile::Keys {
+    keyfile::prepare_with(
+        &bindings(),
+        Some(home),
+        Some(config),
+        true,
+        false,
+        None,
+        &[],
+        Some(&contexts()),
+    )
+    .unwrap()
+}
+
+/// ADR-0022 as amended 2026-10-29 (Orion): Berry Picker's number row is its own,
+/// `[pa3ds.amie.berry_picker]`, written with the file, filled into one written before it as any
+/// key gained is, and a key of it on one of Azahar's buttons is only logged: pa3ds takes it only
+/// while Berry Picker runs.
+#[test]
+fn test_a_screens_own_keys_have_a_table_of_their_own() {
+    let tmp_path = TmpPath::new();
+    let home = tmp_path.join("home");
+    fs::create_dir(&home).unwrap();
+    let keys = prepare_contexts(&home, &written(&tmp_path));
+    assert!(read_text(&home.join("keys.toml")).contains("[pa3ds.amie.berry_picker]"));
+    assert_eq!(keys.contexts, contexts());
+    assert!(
+        keys.notes
+            .iter()
+            .any(|note| note.contains("pa3ds takes a while amie.berry_picker runs"))
+    );
+    assert!(!keys.said.contains("A button"));
+    fs::write(
+        home.join("keys.toml"),
+        "[pa3ds.navigation]\nk = \"item read\"\n\n[pa3ds.amie.berry_picker]\n\"5\" = \"first berry\"\n\
+         \"6\" = \"item read\"\n",
+    )
+    .unwrap();
+    let keys = prepare_contexts(&home, &written(&tmp_path));
+    assert_eq!(
+        keys.contexts,
+        IndexMap::from([(
+            "amie.berry_picker".to_string(),
+            IndexMap::from([
+                ("5".to_string(), "first berry".to_string()),
+                ("a".to_string(), "first pokemon".to_string()),
+            ]),
+        )])
+    );
+    assert!(
+        keys.notes
+            .iter()
+            .any(|note| note.contains("'item read', which pa3ds does not do"))
+    );
+    let fresh = tmp_path.join("fresh");
+    fs::create_dir(&fresh).unwrap();
+    fs::write(
+        fresh.join("keys.toml"),
+        "[pa3ds.navigation]\nk = \"item read\"\n",
+    )
+    .unwrap();
+    let keys = prepare_contexts(&fresh, &written(&tmp_path));
+    assert_eq!(keys.contexts, contexts());
+    assert!(read_text(&fresh.join("keys.toml")).contains("[pa3ds.amie.berry_picker]"));
+}
+
+/// Windows repeats a key held down, which would pick a drag up and let it go over and over; a key
+/// bound to drag is taken once and said as it comes up, and other keys repeat as ever.
+#[test]
+fn test_a_key_held_is_said_once_and_its_release_after() {
+    let (d, j) = (0x44, 0x4A);
+    let mut released = Released::new(["d", "shift+d"]);
+    assert!(released.down(d, "d") && !released.down(d, "d"));
+    assert!(released.down(j, "j") && released.down(j, "j"));
+    assert!(released.up(j).is_empty() && released.up(d) == "d up" && released.up(d).is_empty());
+    assert!(released.down(d, "shift+d") && released.up(d) == "shift+d up");
+}
+
 // ---------------------------------------------------------------- keys pa3ds gains
 
 /// Orion, 2026-10-17, reopening ADR-0022: players should not have to delete their file to get a
@@ -499,6 +628,7 @@ fn test_a_key_pa3ds_gained_is_added_to_its_table_and_nothing_else_changes() {
     let before = keyfile::render(
         &older,
         &keyfile::emulator_keys(&config()).unwrap(),
+        None,
         None,
         None,
     )

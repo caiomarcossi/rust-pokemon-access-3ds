@@ -446,3 +446,63 @@ battle-share = { $percent }%
 # Who a scene's description is said as, named as a speaker is when it takes over from whoever
 # spoke last: "Narration: Groudon rises." (Orion, 2026-10-12).
 narration = Narração
+### Recursos acrescentados na versão 0.9.0
+
+category-arrows = setas
+past-teleporter = depois de um teletransportador
+how-ride-the-belt = seguir pela esteira
+p-belt = seguir pela esteira { $bearing }
+how-arrow-pushes = seta empurra
+p-arrow = seta empurra { $bearing }
+p-switch-first = { $thing } primeiro, { $way }
+p-more-teleporters = { $count ->
+    [one] depois mais 1 teletransportador
+   *[other] depois mais { $count } teletransportadores
+}
+p-requires = requer { $move }
+
+touch-no-drag = nada para arrastar
+touch-continue = continuar
+touch-holding = segurando { $target }
+touch-dropped = solto em { $target }
+
+puzzle-cell = { $column }{ $row }
+puzzle-home = { $tile }, no lugar
+puzzle-goes = { $tile }, vai para { $home }
+puzzle-picture-left = { $pokemon } à esquerda
+puzzle-picture-front = { $pokemon } à frente
+puzzle-picture-right = { $pokemon } à direita
+puzzle-picked = { $tile }, selecionada
+berry-picker-wants = { $pokemon } quer { $berry }
+berry-picker-for = { $berry } para { $pokemon }
+berry-picker-wanted = { $berry } desejada
+berry-picker-lineup = { $first }, { $second } e { $third }
+berry-picker-not-up = { $pokemon } não está disponível
+berry-picker-no-berry = sem fruta { $number }
+berry-picker-no-pokemon = sem Pokémon { $number }
+
+setting-pa3ds-audio-ticks = Volume relativo dos tiques do relógio
+setting-pa3ds-audio-ticks-about = O volume do tom curto tocado a cada segundo do relógio de um jogo, como nos jogos do Pokémon-Amie; o próprio relógio é anunciado a cada meio minuto e nos últimos segundos: 1 é tão alto quanto o jogo, 0,5 é metade do volume, 1,5 é mais alto e 0 desativa, como vem por padrão; na janela de configurações, é mostrado em porcentagem, sendo 100 tão alto quanto o jogo.
+setting-pa3ds-audio-feedback_sounds = Volume relativo dos sons de resposta
+setting-pa3ds-audio-feedback_sounds-about = O volume dos sons curtos do próprio jogo que confirmam o que uma tecla fez: os sons do PC Box ao pegar e soltar um Pokémon, quando o modo de toque pega e solta algo arrastável, e o som de erro do jogo quando uma tecla não pode fazer nada, como quando uma rodada do Berry Picker não tem determinada fruta. Em 0, o pa3ds anuncia em vez disso "segurando", "solto em" e o motivo: 1 é tão alto quanto o jogo, 0,5 é metade do volume e 1,5 é mais alto; na janela de configurações, é mostrado em porcentagem, sendo 100 tão alto quanto o jogo.
+setting-pa3ds-touch-wrap = Voltar ao início
+setting-pa3ds-touch-wrap-about = No modo de toque, passar do último botão de volta ao primeiro e da linha inferior de volta à superior; se desativado, para nas extremidades, de modo que pressionar O algumas vezes sempre termina na linha inferior.
+setting-pa3ds-touch-next_row = Avançar para a próxima linha
+setting-pa3ds-touch-next_row-about = No modo de toque, J e L avançam para a linha de cima ou de baixo ao chegar ao fim de uma linha; se desativado, permanecem na mesma linha, de modo que pressionar L algumas vezes sempre termina à direita.
+setting-pa3ds-touch-drag = Como arrastar
+setting-pa3ds-touch-drag-about = Arraste mantendo Shift pressionado, ou uma tecla própria associada a arrastar em keys.toml, soltando o toque ao liberar a tecla ("manter"), ou toque para pegar e toque novamente para soltar ("alternar"). Apenas o Pokémon-Amie usa arrastar.
+setting-pa3ds-touch-drag-hold = Manter Shift pressionado
+setting-pa3ds-touch-drag-toggle = Tocar para pegar e tocar para soltar
+setting-pa3ds-amie-berry_first = Berry Picker anuncia a fruta primeiro
+setting-pa3ds-amie-berry_first-about = Anuncia cada Pokémon que quer uma fruta na ordem em que você a entrega, primeiro a fruta e depois o Pokémon, "Fruta Pinap para Pikachu"; se desativado, anuncia primeiro o Pokémon, "Pikachu quer Fruta Pinap".
+setting-pa3ds-amie-one_at_a_time = Berry Picker anuncia um Pokémon por vez
+setting-pa3ds-amie-one_at_a_time-about = Anuncia um Pokémon que quer uma fruta por vez e o próximo depois que você entrega uma fruta ou o Pokémon anunciado vai embora; se desativado, anuncia cada um quando aparece.
+settings-page-touch = Modo de toque
+settings-page-amie = Pokémon-Amie
+
+kind-conveyor-belt = esteira transportadora
+kind-switch = interruptor
+kind-arrow-east = seta para leste
+kind-arrow-west = seta para oeste
+kind-arrow-north = seta para norte
+kind-arrow-south = seta para sul

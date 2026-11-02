@@ -81,6 +81,11 @@ texture-bgbutton_L = anterior
 texture-bgbutton_R = próximo
 texture-button_back = voltar
 texture-button_exit = sair
+# A página do Pokémon-Amie mostra três botões só por figuras: comida, jogos e uma Poké Bola que
+# volta ao PlayNav.
+texture-button_food = Poké Puffs
+texture-button_play = jogos
+texture-button_ball = voltar
 
 ## The ◀ and ▶ in the top bar's corners, which turn the PlayNav's pages and the sub-screen
 ## tutorial's: both draw `button.bclim`, and only their side of the screen tells them apart
@@ -134,4 +139,9 @@ dexnav-stars = { $count ->
 contest-hearts = { $count ->
     [one] { $count } coração
    *[other] { $count } corações
+}
+# As estrelas dos minijogos seguidas por meia estrela.
+stars-and-a-half = { $count ->
+    [0] meia estrela
+   *[other] { $count } estrelas e meia
 }

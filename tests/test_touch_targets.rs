@@ -4,7 +4,7 @@
 //! the walk: reading order row by row, the keys' moves, and that a tap only ever reaches the target
 //! pa3ds has just named.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -12,11 +12,12 @@ use indexmap::IndexMap;
 
 use super::fake_layouts::FakeLayouts;
 use super::fake_memory::{CODE, FakeClasses, FakeMemory};
+use crate::core::config::Touch;
 use crate::core::rtti::ClassNames;
 use crate::games::common::layout::Layouts;
 use crate::games::common::lyt;
 use crate::games::common::screen::ScreenText;
-use crate::games::common::touch::{self, Options, Target, TouchTargets};
+use crate::games::common::touch::{self, ModeOptions, Options, Target, TouchMode, TouchTargets};
 
 fn dexnav() -> Target {
     Target::new(1, "DexNav", 285, 53, 67.0, 30.0)
@@ -34,63 +35,109 @@ fn bar() -> Vec<Target> {
         .collect()
 }
 
-/// Touch targets with the screen's given, and every tap kept.
-///
-/// Python subclasses `TouchTargets` and overrides `targets`; here the targets are handed to it
-/// through its test-only `given`, and the layouts it never reads are an empty memory's.
+/// The touch screen, each tap, slide and held press kept (`core.touch.TouchScreen`).
+#[derive(Default)]
+struct Pressed {
+    tapped: RefCell<Vec<(i64, i64)>>,
+    slid: RefCell<Vec<Vec<(i64, i64)>>>,
+    seconds: RefCell<Vec<f64>>,
+    touches: RefCell<Vec<(&'static str, i64, i64)>>,
+}
+
+impl crate::core::touch::TouchScreen for Pressed {
+    fn tap(&self, x: i64, y: i64) -> Option<String> {
+        self.tapped.borrow_mut().push((x, y));
+        None
+    }
+
+    fn slide(&self, path: &[(i64, i64)], seconds: f64) -> Option<String> {
+        self.slid.borrow_mut().push(path.to_vec());
+        self.seconds.borrow_mut().push(seconds);
+        None
+    }
+
+    fn hold(&self, x: i64, y: i64) -> Option<String> {
+        self.touches.borrow_mut().push(("hold", x, y));
+        None
+    }
+
+    fn r#move(&self, x: i64, y: i64) {
+        self.touches.borrow_mut().push(("move", x, y));
+    }
+
+    fn release(&self) {
+        self.touches.borrow_mut().push(("release", 0, 0));
+    }
+}
+
+/// Touch mode over the targets `found` holds, in reading order, pressing a touch screen that
+/// keeps every touch: the walk, and the touch screen. Python's `walk` returns the two; here they
+/// are kept together, with the targets the test changes.
 struct Screen {
-    targets: TouchTargets,
-    tapped: Rc<RefCell<Vec<(i64, i64)>>>,
-    /// Every slide, as Python's test keeps them by setting `_slide`.
-    slid: Rc<RefCell<Vec<(Vec<(i64, i64)>, f64)>>>,
+    targets: TouchMode,
+    pressed: Rc<Pressed>,
     found: Rc<RefCell<Vec<Target>>>,
 }
 
 impl Screen {
     fn new(found: Vec<Target>) -> Self {
-        let tapped: Rc<RefCell<Vec<(i64, i64)>>> = Rc::new(RefCell::new(Vec::new()));
-        let slid: Rc<RefCell<Vec<(Vec<(i64, i64)>, f64)>>> = Rc::new(RefCell::new(Vec::new()));
-        let kept = slid.clone();
+        Screen::with_options(found, true, true, false, None)
+    }
+
+    /// `walk(found, wrap=wrap, next_row=next_row)`.
+    fn wrapping(found: Vec<Target>, wrap: bool, next_row: bool) -> Self {
+        Screen::with_options(found, wrap, next_row, false, None)
+    }
+
+    /// `walk(found, wrap, next_row, delayed, pace)`.
+    fn with_options(
+        found: Vec<Target>,
+        wrap: bool,
+        next_row: bool,
+        delayed: bool,
+        pace: Option<Rc<dyn Fn() -> f64>>,
+    ) -> Self {
+        Screen::walk(found, wrap, next_row, delayed, pace, None)
+    }
+
+    /// `walk(found, wrap, next_row, delayed, pace, sound)`.
+    fn walk(
+        found: Vec<Target>,
+        wrap: bool,
+        next_row: bool,
+        delayed: bool,
+        pace: Option<Rc<dyn Fn() -> f64>>,
+        sound: Option<Rc<dyn Fn(bool)>>,
+    ) -> Self {
+        let pressed = Rc::new(Pressed::default());
         let found = Rc::new(RefCell::new(found));
-        let memory = FakeMemory::new();
-        let layouts = Rc::new(Layouts::new(
-            memory.clone(),
-            Rc::new(ClassNames::new(memory.clone(), CODE)),
-            lyt::ORAS,
-        ));
-        let keep = tapped.clone();
-        let mut targets = TouchTargets::new(
-            layouts,
-            Rc::new(Vec::new),
-            Rc::new(|_box| Ok(String::new())),
-            Rc::new(|_pane| Ok(None)),
-            Rc::new(|_root| None),
+        let given = found.clone();
+        let targets = TouchMode::new(
+            Rc::new(move || {
+                let found = given.borrow();
+                Ok(touch::rows(&found)
+                    .into_iter()
+                    .flatten()
+                    .map(|i| found[i].clone())
+                    .collect())
+            }),
             Rc::new(|_line: &str| {}),
-            Options {
-                tap: Some(Rc::new(move |x, y| {
-                    keep.borrow_mut().push((x, y));
-                    None
-                })),
-                slide: Some(Rc::new(move |path: &[(i64, i64)], seconds| {
-                    kept.borrow_mut().push((path.to_vec(), seconds));
-                    None
-                })),
-                ..Options::default()
+            ModeOptions {
+                screen: Some(pressed.clone()),
+                settings: Touch {
+                    wrap,
+                    next_row,
+                    ..Touch::default()
+                },
+                delayed: Some(Rc::new(move || delayed)),
+                pace,
+                sound,
+                ..ModeOptions::default()
             },
         );
-        let given = found.clone();
-        targets.given = Some(Rc::new(move || {
-            let found = given.borrow();
-            touch::rows(&found)
-                .into_iter()
-                .flatten()
-                .map(|i| found[i].clone())
-                .collect()
-        }));
         Screen {
             targets,
-            tapped,
-            slid,
+            pressed,
             found,
         }
     }
@@ -104,7 +151,7 @@ impl Screen {
     }
 
     fn tapped(&self) -> Vec<(i64, i64)> {
-        self.tapped.borrow().clone()
+        self.pressed.tapped.borrow().clone()
     }
 }
 
@@ -148,8 +195,104 @@ fn test_targets_are_walked_row_by_row_from_the_top() {
     );
     assert_eq!(screen.press(touch::ITEM_PREVIOUS), "BAG");
     assert_eq!(screen.press(touch::ROW_NEXT), "DexNav");
-    assert_eq!(screen.press(touch::ROW_PREVIOUS), "POKÉMON");
-    assert_eq!(screen.press(touch::ITEM_READ), "POKÉMON");
+    assert_eq!(screen.press(touch::ROW_PREVIOUS), "BAG");
+    assert_eq!(screen.press(touch::ITEM_READ), "BAG");
+}
+
+#[test]
+fn test_a_row_key_moves_straight_up_or_down() {
+    // Orion, 2026-10-26: Tile Puzzle's grid walked by column, to the nearest across.
+    let grid: Vec<Target> = (0..6)
+        .map(|i: i64| {
+            let name = format!("{}{}", ['a', 'b'][(i / 3) as usize], i % 3);
+            Target::new(
+                20 + i,
+                &name,
+                40 + 60 * (i % 3),
+                30 + 60 * (i / 3),
+                90.0 - 60.0 * (i / 3) as f64,
+                58.0,
+            )
+        })
+        .collect();
+    let mut screen = Screen::new(grid);
+    screen.start();
+    screen.press(touch::ITEM_NEXT);
+    assert_eq!(
+        (0..2)
+            .map(|_| screen.press(touch::ROW_NEXT))
+            .collect::<Vec<_>>(),
+        ["b1", "a1"]
+    );
+    assert_eq!(screen.press(touch::ROW_PREVIOUS), "b1");
+}
+
+/// Two rows of three, "a0" to "b2", 60 apart.
+fn grid() -> Vec<Target> {
+    (0..6)
+        .map(|i: i64| {
+            let name = format!("{}{}", ['a', 'b'][(i / 3) as usize], i % 3);
+            Target::new(
+                20 + i,
+                &name,
+                40 + 60 * (i % 3),
+                30 + 60 * (i / 3),
+                90.0 - 60.0 * (i / 3) as f64,
+                58.0,
+            )
+        })
+        .collect()
+}
+
+/// Orion, 2026-10-28: O a few times always ends on the bottom row, and L at the last.
+#[test]
+fn test_with_wrapping_off_the_keys_stop_at_the_ends() {
+    let mut screen = Screen::wrapping(grid(), false, true);
+    screen.start();
+    assert_eq!(
+        (0..3)
+            .map(|_| screen.press(touch::ROW_NEXT))
+            .collect::<Vec<_>>(),
+        ["b0", "b0", "b0"]
+    );
+    assert_eq!(
+        (0..3)
+            .map(|_| screen.press(touch::ITEM_NEXT))
+            .collect::<Vec<_>>(),
+        ["b1", "b2", "b2"]
+    );
+    assert_eq!(
+        (0..2)
+            .map(|_| screen.press(touch::ROW_PREVIOUS))
+            .collect::<Vec<_>>(),
+        ["a2", "a2"]
+    );
+    assert_eq!(screen.press(touch::ITEM_NEXT), "b0");
+}
+
+/// Orion, 2026-10-28: L a few times always ends at the row's right.
+#[test]
+fn test_with_the_next_row_off_left_and_right_keep_to_their_row() {
+    let mut screen = Screen::wrapping(grid(), true, false);
+    screen.start();
+    assert_eq!(
+        (0..3)
+            .map(|_| screen.press(touch::ITEM_NEXT))
+            .collect::<Vec<_>>(),
+        ["a1", "a2", "a0"]
+    );
+    assert_eq!(
+        Screen::wrapping(grid(), false, false).press(touch::ITEM_PREVIOUS),
+        "a0"
+    );
+    let mut stopping = Screen::wrapping(grid(), false, false);
+    stopping.start();
+    assert_eq!(
+        (0..3)
+            .map(|_| stopping.press(touch::ITEM_NEXT))
+            .collect::<Vec<_>>(),
+        ["a1", "a2", "a2"]
+    );
 }
 
 /// ADR-0009: with nothing chosen, and once the chosen target has left the screen, the tap key
@@ -168,6 +311,44 @@ fn test_nothing_on_the_bottom_screen_is_said_so() {
     let mut screen = Screen::new(Vec::new());
     let started = screen.start();
     assert!(started == "nothing to touch" && "nothing to touch" == screen.press(touch::ITEM_NEXT));
+}
+
+/// Orion, 2026-10-29: the Bag, the PC and a battle are worked with the game's buttons, and touch
+/// mode offers nothing there, nor reads their layouts (`gen6.profile.TOUCHED`).
+#[test]
+fn test_a_screen_the_games_buttons_work_has_nothing_to_touch() {
+    let pressed = Rc::new(Pressed::default());
+    let memory = FakeMemory::new();
+    let layouts = Rc::new(Layouts::new(
+        memory.clone(),
+        Rc::new(ClassNames::new(memory.clone(), CODE)),
+        lyt::ORAS,
+    ));
+    let found = Rc::new(RefCell::new(TouchTargets::new(
+        layouts,
+        Rc::new(Vec::new),
+        Rc::new(|_box| Ok(String::new())),
+        Rc::new(|_pane| Ok(None)),
+        Rc::new(|_root| None),
+        Rc::new(|_line: &str| {}),
+        Options {
+            offered: Some(Rc::new(|| false)),
+            ..Options::default()
+        },
+    )));
+    let mut targets = TouchMode::new(
+        Rc::new(move || found.borrow_mut().targets()),
+        Rc::new(|_line: &str| {}),
+        ModeOptions {
+            screen: Some(pressed.clone()),
+            ..ModeOptions::default()
+        },
+    );
+    let started = targets.start().unwrap();
+    assert!(
+        started == "nothing to touch" && "nothing to touch" == targets.press(touch::TAP).unwrap()
+    );
+    assert!(pressed.tapped.borrow().is_empty());
 }
 
 /// The X menu (layer 10) over the PokéNav (layer 1): its POKÉDEX button covers the DexNav, which a
@@ -271,6 +452,59 @@ fn test_while_a_list_window_is_up_only_its_buttons_are_offered() {
         touch::answered_first(&found, &words(&["Buy", "Sell"])),
         found
     );
+}
+
+/// Tile Puzzle's finished menu stayed drawn over its picture and the next puzzle's Begin, and a
+/// tap on View Picture began the puzzle (spike 255); a button of that name in another layout stays.
+///
+/// Python hands `TouchTargets` a stand-in with a `roots` method; here the three roots are fake
+/// layouts' own, tracked.
+#[test]
+fn test_a_lists_buttons_are_left_out_while_the_list_is_not_up() {
+    let memory = FakeMemory::new();
+    let classes = FakeClasses::new(memory.clone());
+    let fake = FakeLayouts::new(&memory, &classes);
+    let (menu, screen, other) = (0x14B00000 + 0x400, 0x14C00000 + 0x400, 0x14D00000 + 0x400);
+    for root in [menu, screen, other] {
+        fake.screen(root - 0x400);
+    }
+    fake.track().unwrap();
+    let at = |pane: i64, name: &str, x: i64, y: i64, row: f64, root: i64| Target {
+        layer: 1,
+        root,
+        ..Target::new(pane, name, x, y, row, 30.0)
+    };
+    let view = at(1, "View Picture", 160, 137, -17.0, menu);
+    let again = at(2, "Play Again", 160, 171, -51.0, menu);
+    let quit = at(3, "Quit", 160, 205, -85.0, menu);
+    let begin = at(4, "Begin", 160, 142, -22.0, screen);
+    let elsewhere = at(5, "Quit", 300, 225, -105.0, other);
+    let mut targets = TouchTargets::new(
+        fake.layouts.clone(),
+        Rc::new(Vec::new),
+        Rc::new(|_box| Ok(String::new())),
+        Rc::new(|_pane| Ok(None)),
+        Rc::new(|_root| None),
+        Rc::new(|_line: &str| {}),
+        Options::default(),
+    );
+    let up = words(&["View Picture", "Play Again", "Quit"]);
+    let menu_buttons = vec![view.clone(), again.clone(), quit.clone()];
+    assert_eq!(targets.unlisted(&menu_buttons, &up), menu_buttons);
+    assert_eq!(
+        targets.unlisted(
+            &[
+                view.clone(),
+                again.clone(),
+                quit.clone(),
+                begin.clone(),
+                elsewhere.clone()
+            ],
+            &HashSet::new()
+        ),
+        [begin, elsewhere]
+    );
+    assert_eq!(targets.unlisted(&menu_buttons, &up), menu_buttons);
 }
 
 /// The PlayNav's pages and the sub-screen tutorial's arrows both draw `button.bclim`, a ◀
@@ -454,6 +688,110 @@ fn test_a_button_switched_off_whose_picture_is_said_all_the_same_is_offered() {
     );
 }
 
+/// Touch mode over a bottom-screen layout drawing two of Super Training's training bags, a
+/// Strength Bag in view and another off the screen's left edge, and a third picture, no touch
+/// area holding any and a screen offering the bags: with those panes in order, and the root.
+/// With `idle` the layout's buttons are locked, with `off` the Strength Bag's is switched off,
+/// and with `over` a layout drawn over it holds a touch area across the screen.
+fn offering(idle: bool, off: bool, over: bool) -> (TouchTargets, Vec<i64>, i64) {
+    let memory = FakeMemory::new();
+    let classes = FakeClasses::new(memory.clone());
+    let fake = FakeLayouts::new(&memory, &classes);
+    let (bounding, picture) = (
+        classes.add(lyt::BOUNDING_CLASS),
+        classes.add(lyt::PICTURE_CLASS),
+    );
+    let (work, group) = fake.screen(0x14B00000);
+    let root = group - 0x200;
+    memory.write(root + lyt::X, &(-5.0f32).to_le_bytes());
+    let panes = vec![group + 0x100, group + 0x200, group + 0x300];
+    for ((&pane, x), name) in panes
+        .iter()
+        .zip([-145.0f32, -245.0, -145.0])
+        .zip([b"1d", b"1f", b"4e"])
+    {
+        fake.pane_with_vtable(pane, group, Some(picture));
+        memory.write(pane + lyt::NAME, name);
+        memory.write(pane + lyt::X, &x.to_le_bytes());
+        memory.write(pane + lyt::Y, &76.0f32.to_le_bytes());
+        memory.write(pane + lyt::HEIGHT, &30.0f32.to_le_bytes());
+    }
+    if over {
+        let (menu, cover) = fake.screen(0x14C00000);
+        memory.write(menu + lyt::WORK_LAYER, &1u16.to_le_bytes());
+        fake.pane_with_vtable(cover + 0x100, cover, Some(bounding));
+        memory.write(
+            cover + 0x100 + lyt::WIDTH,
+            &[320.0f32.to_le_bytes(), 240.0f32.to_le_bytes()].concat(),
+        );
+    }
+    fake.track().unwrap();
+    let bags: Vec<i64> = panes[..2].to_vec();
+    let targets = TouchTargets::new(
+        fake.layouts.clone(),
+        Rc::new(Vec::new),
+        Rc::new(|_box| Ok(String::new())),
+        Rc::new(|_pane| Ok(None)),
+        Rc::new(|_root| None),
+        Rc::new(|_line: &str| {}),
+        Options {
+            pictured: Some(Rc::new(move || {
+                Ok(bags
+                    .iter()
+                    .map(|&pane| (pane, "Strength Bag".to_string()))
+                    .collect())
+            })),
+            idle: Some(Rc::new(move || {
+                Ok(if idle {
+                    HashSet::from([work])
+                } else {
+                    HashSet::new()
+                })
+            })),
+            off: Some(Rc::new(move || {
+                Ok(if off {
+                    HashSet::from([(work, "1d".to_string())])
+                } else {
+                    HashSet::new()
+                })
+            })),
+            ..Options::default()
+        },
+    );
+    (targets, panes, root)
+}
+
+/// Super Training's bags have no touch area, and a tap on the Strength Bag at its own place
+/// less its root's opened its panel (omega_ruby_bottom-screen5).
+#[test]
+fn test_a_picture_a_screen_offers_is_a_target_where_it_is_drawn_if_on_the_screen() {
+    let (mut targets, panes, root) = offering(false, false, false);
+    assert_eq!(
+        targets.targets().unwrap(),
+        [Target {
+            layer: 0,
+            root,
+            ..Target::new(panes[0], "Strength Bag", 20, 44, 76.0, 30.0)
+        }]
+    );
+}
+
+#[test]
+fn test_a_picture_offered_is_left_out_while_its_layouts_buttons_are_locked() {
+    assert!(offering(true, false, false).0.targets().unwrap().is_empty());
+}
+
+/// Under Super Training's Yes and No a tap on a bag did nothing (spike 228).
+#[test]
+fn test_a_picture_offered_is_left_out_while_its_button_is_switched_off() {
+    assert!(offering(false, true, false).0.targets().unwrap().is_empty());
+}
+
+/// A tap lands on the layout drawn on top, as a touch area's does (`uncovered`).
+#[test]
+fn test_a_picture_offered_under_a_layout_drawn_over_it_is_left_out() {
+    assert!(offering(false, false, true).0.targets().unwrap().is_empty());
+}
 /// Screen text names pictures as touch mode does: the Bag's party slots were offered as
 /// "Torchic Torchic L14" and the Battle Maison's partners as "May May"
 /// (or_multi_battle_partners).
@@ -568,60 +906,6 @@ fn floats(values: &[f32]) -> Vec<u8> {
         .iter()
         .flat_map(|value| value.to_le_bytes())
         .collect()
-}
-
-#[test]
-fn test_overlapping_battle_menus_follow_the_front_layer_and_return() {
-    for front_first in [false, true] {
-        let memory = FakeMemory::new();
-        let classes = FakeClasses::new(memory.clone());
-        let fake = FakeLayouts::new(&memory, &classes);
-        let bounding = classes.add(lyt::BOUNDING_CLASS);
-        let picture = classes.add(lyt::PICTURE_CLASS);
-        let mut images = IndexMap::new();
-        let mut works = Vec::new();
-        for (i, label) in ["Fight", "Tackle"].into_iter().enumerate() {
-            let base = 0x08200000 + if (i == 1) == front_first { 0 } else { 0x10000 };
-            let (work, group) = fake.screen(base);
-            works.push(work);
-            memory.write(work + lyt::WORK_LAYER, &(i as u16 + 1).to_le_bytes());
-            let button = group + 0x1000;
-            fake.pane(button, group);
-            fake.pane_with_vtable(button + 0x200, button, Some(bounding));
-            fake.pane_with_vtable(button + 0x400, button, Some(picture));
-            for pane in [button + 0x200, button + 0x400] {
-                memory.write(pane + lyt::WIDTH, &floats(&[80.0, 40.0]));
-                memory.write(pane + lyt::SCALE_X, &floats(&[1.0, 1.0]));
-            }
-            images.insert(button + 0x400, label.to_string());
-        }
-        fake.draw_with(works[1], false, true);
-        fake.track().unwrap();
-        let mut targets = TouchTargets::new(
-            fake.layouts.clone(),
-            Rc::new(Vec::new),
-            Rc::new(|_| Ok(String::new())),
-            Rc::new(|_| Ok(None)),
-            Rc::new(|_| None),
-            Rc::new(|_| {}),
-            Options {
-                picture_name: Some(Rc::new(move |pane| Ok(images.get(&pane).cloned()))),
-                ..Options::default()
-            },
-        );
-        assert_eq!(targets.start().unwrap(), "Fight");
-        fake.draw(works[1]);
-        fake.layouts.refresh();
-        assert_eq!(
-            targets.press(touch::TAP).unwrap(),
-            "Tackle",
-            "the newly exposed move must be named before it can be tapped"
-        );
-        assert_eq!(targets.targets().unwrap().len(), 1);
-        fake.draw_with(works[1], false, true);
-        fake.layouts.refresh();
-        assert_eq!(targets.press(touch::ITEM_NEXT).unwrap(), "Fight");
-    }
 }
 
 /// Super Training's carousel moves its party's pictures while their touch areas and parents
@@ -954,6 +1238,183 @@ fn test_a_touch_area_holding_no_such_picture_is_not_named_by_one_lying_in_it() {
     assert!(targets.targets().unwrap().is_empty());
 }
 
+/// Amie's strip across its top bar, `3t`, hangs from the layout's root over its bar of Poké
+/// Puffs, each a button of its own, and took the Sweet Poké Puff's name, and kept it with the
+/// bar hidden (or_amie_pokepuffs).
+#[test]
+fn test_a_touch_area_is_named_by_no_picture_of_a_button_inside_it_nor_one_hidden() {
+    let memory = FakeMemory::new();
+    let classes = FakeClasses::new(memory.clone());
+    let fake = FakeLayouts::new(&memory, &classes);
+    let (bounding, picture) = (
+        classes.add(lyt::BOUNDING_CLASS),
+        classes.add(lyt::PICTURE_CLASS),
+    );
+    let (_work, root) = fake.screen_with(0x08200000, false, false);
+    let (strip, bar, puff, area) = (root + 0x1000, root + 0x2000, root + 0x3000, root + 0x4000);
+    fake.pane_with_vtable(strip, root, Some(bounding));
+    fake.pane(bar, root);
+    fake.pane_with_vtable(puff, bar, Some(picture));
+    fake.pane_with_vtable(area, puff, Some(bounding));
+    for (pane, (width, height)) in [
+        (strip, (320.0f32, 50.0f32)),
+        (puff, (40.0, 40.0)),
+        (area, (40.0, 40.0)),
+    ] {
+        memory.write(pane + lyt::SCALE_X, &floats(&[1.0, 1.0]));
+        memory.write(pane + lyt::WIDTH, &floats(&[width, height]));
+    }
+    memory.write(strip + lyt::X, &floats(&[-160.0]));
+    for pane in [puff, area] {
+        memory.write(pane + lyt::X, &floats(&[-65.0]));
+    }
+    fake.track().unwrap();
+    let mut targets = TouchTargets::new(
+        fake.layouts.clone(),
+        Rc::new(Vec::new),
+        Rc::new(|_box| Ok(String::new())),
+        Rc::new(|_pane| Ok(None)),
+        Rc::new(|_root| None),
+        Rc::new(|_line: &str| {}),
+        Options {
+            picture_name: Some(Rc::new(move |pane| {
+                Ok((pane == puff).then(|| "Sweet Poké Puff".to_string()))
+            })),
+            ..Options::default()
+        },
+    );
+    assert_eq!(
+        targets
+            .targets()
+            .unwrap()
+            .iter()
+            .map(|t| (t.name.as_str(), t.x))
+            .collect::<Vec<_>>(),
+        [("Sweet Poké Puff", 95)]
+    );
+    fake.visible(bar, false);
+    fake.layouts.refresh();
+    assert!(targets.targets().unwrap().is_empty());
+}
+
+/// Pokémon-Amie's Poké Puffs are dragged to the Pokémon: Shift holds a touch on the puff said,
+/// the keys carry it to each target they say, the Pokémon at its mouth, and letting go of Shift
+/// lets go of it there; a tap meanwhile touches nothing (ADR-0009). Carried to the Pokémon's
+/// middle, the puff covered Pikachu's eyes and fell (or_amie_dragging_puffs).
+#[test]
+fn test_a_drag_holds_the_target_named_carries_it_with_the_keys_and_lets_go() {
+    let puff = Target::new(1, "Sweet Poké Puff", 95, 23, 97.0, 40.0);
+    let pokemon = Target {
+        path: vec![(110, 110), (210, 110)],
+        seconds: 3.0,
+        drop: Some((160, 157)),
+        ..Target::new(2, "stroke Pikachu", 160, 120, 0.0, 240.0)
+    };
+    let mut screen = Screen::new(vec![puff, pokemon]);
+    assert_eq!(screen.press(touch::ITEM_READ), "Sweet Poké Puff");
+    assert!(screen.press(touch::DRAG) == "holding Sweet Poké Puff" && screen.targets.holding());
+    assert!(screen.press(touch::DRAG).is_empty() && screen.press(touch::TAP).is_empty());
+    assert_eq!(screen.press(touch::ITEM_NEXT), "stroke Pikachu");
+    assert_eq!(screen.press(touch::ITEM_READ), "stroke Pikachu");
+    assert!(screen.targets.drop() == "let go on stroke Pikachu" && !screen.targets.holding());
+    assert_eq!(screen.targets.drop(), "");
+    assert_eq!(
+        *screen.pressed.touches.borrow(),
+        [("hold", 95, 23), ("move", 160, 157), ("release", 0, 0)]
+    );
+    assert_eq!(screen.tapped(), []);
+}
+
+/// ADR-0009 as amended 2026-10-28: Shift alone picks up, and Shift pressed and let go to pause a
+/// screen reader would otherwise tap; Berry Picker's tree drops a berry tapped (spike 260).
+#[test]
+fn test_a_drag_let_go_where_it_was_picked_up_touches_nothing() {
+    let mut screen = Screen::new(bar());
+    screen.start();
+    assert_eq!(screen.press(touch::DRAG), "holding POKÉMON");
+    assert_eq!(screen.targets.drop(), "let go on POKÉMON");
+    let pressed = &screen.pressed;
+    assert!(
+        pressed.touches.borrow().is_empty()
+            && pressed.tapped.borrow().is_empty()
+            && pressed.slid.borrow().is_empty()
+    );
+}
+
+/// Orion, 2026-10-28: "holding" and "let go on" slowed a timed game; the game's own sounds say
+/// it, and nothing names what was picked up.
+#[test]
+fn test_with_feedback_sounds_a_drag_is_heard_not_said() {
+    let played: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+    let kept = played.clone();
+    let mut screen = Screen::walk(
+        bar(),
+        true,
+        true,
+        false,
+        None,
+        Some(Rc::new(move |up| kept.borrow_mut().push(up))),
+    );
+    screen.start();
+    assert!(screen.press(touch::DRAG).is_empty() && screen.targets.holding());
+    assert_eq!(screen.press(touch::ITEM_NEXT), "POKÉDEX");
+    assert!(screen.targets.drop().is_empty() && *played.borrow() == [true, false]);
+}
+
+/// ADR-0009 as amended 2026-10-28: in Berry Picker a berry carried over a Pokémon wanting another
+/// sends it off at once (spike 260), so the keys only choose, and letting go drags the berry
+/// straight from the tree to the Pokémon chosen.
+#[test]
+fn test_where_the_screen_drags_on_letting_go_nothing_moves_until_then() {
+    let berry = Target::new(1, "Pinap Berry", 268, 40, 80.0, 40.0);
+    let other = Target::new(2, "Gyarados wants Razz Berry", 56, 215, -95.0, 50.0);
+    let wants = Target::new(3, "Pikachu wants Pinap Berry", 160, 215, -95.0, 50.0);
+    let mut screen = Screen::with_options(vec![berry, other, wants], true, true, true, None);
+    screen.start();
+    assert_eq!(screen.press(touch::DRAG), "holding Pinap Berry");
+    assert_eq!(screen.press(touch::ITEM_NEXT), "Gyarados wants Razz Berry");
+    assert_eq!(screen.press(touch::ITEM_NEXT), "Pikachu wants Pinap Berry");
+    assert!(screen.pressed.touches.borrow().is_empty() && screen.pressed.slid.borrow().is_empty());
+    assert_eq!(screen.targets.drop(), "let go on Pikachu wants Pinap Berry");
+    assert_eq!(
+        *screen.pressed.slid.borrow(),
+        [vec![(268, 40), (268, 40), (160, 215), (160, 215)]]
+    );
+    assert!(screen.pressed.touches.borrow().is_empty() && !screen.targets.holding());
+}
+
+/// Orion asked for the drag shorter (2026-10-29): 0.15 s fed the most berries at full speed, and a
+/// drag of a game frame and a half a third fed few (spike 260), so at a lower speed limit, as a
+/// player sets for a higher score, it takes as much longer.
+#[test]
+fn test_a_drag_made_on_letting_go_lasts_as_many_of_the_games_frames_at_any_speed() {
+    let speed = Rc::new(Cell::new(1.0));
+    let berry = Target::new(1, "Pinap Berry", 268, 40, 80.0, 40.0);
+    let wants = Target::new(3, "Pikachu wants Pinap Berry", 160, 215, -95.0, 50.0);
+    let pace: Rc<dyn Fn() -> f64> = {
+        let speed = speed.clone();
+        Rc::new(move || speed.get())
+    };
+    let screen = Screen::with_options(
+        vec![berry.clone(), wants.clone()],
+        true,
+        true,
+        true,
+        Some(pace),
+    );
+    assert_eq!(
+        screen.targets.give(&berry, &wants),
+        "let go on Pikachu wants Pinap Berry"
+    );
+    speed.set(0.3);
+    screen.targets.give(&berry, &wants);
+    assert_eq!(
+        *screen.pressed.seconds.borrow(),
+        [touch::DROP_SECONDS, touch::DROP_SECONDS / 0.3]
+    );
+    assert_eq!(touch::DROP_SECONDS, 0.15);
+}
+
 /// Pokémon-Amie's Pokémon is stroked, not tapped: its target's key slides along the path
 /// (spike 200).
 #[test]
@@ -966,8 +1427,9 @@ fn test_a_stroke_slides_along_its_path_where_a_tap_would_press() {
     let mut screen = Screen::new(vec![stroke]);
     assert_eq!(screen.press(touch::TAP), "stroke Sceptile");
     assert_eq!(screen.press(touch::TAP), "");
-    assert!(
-        *screen.slid.borrow() == [(vec![(110, 110), (210, 110)], 3.0)]
-            && screen.tapped().is_empty()
+    assert_eq!(
+        *screen.pressed.slid.borrow(),
+        [vec![(110, 110), (210, 110)]]
     );
+    assert!(*screen.pressed.seconds.borrow() == [3.0] && screen.tapped().is_empty());
 }

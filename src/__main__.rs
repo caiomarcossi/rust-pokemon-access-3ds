@@ -14,7 +14,7 @@ use crate::core::rpc::{DEFAULT_PORT, Rpc, UdpRpc};
 use crate::core::speech::{self, Backend, Category, Speech};
 use crate::core::words::{self, ENGLISH, Words, own};
 use crate::core::{config, instance, keyfile, window};
-use crate::games::common::field::keys::{DEFAULT_BINDINGS, EXPLAINED};
+use crate::games::common::field::keys::{DEFAULT_BINDINGS, DEFAULT_CONTEXTS, EXPLAINED, UNBOUND};
 use crate::py::{self, Log, time};
 use crate::ux::folder;
 use crate::ux::settings as settings_dialog;
@@ -245,7 +245,7 @@ fn run(args: Args, hooks: &Hooks) -> py::Result<()> {
     if !args.silent && !running && !settings.emulator.is_file() {
         settings = ask_for_azahar(settings, &mut asked)?;
     }
-    let ui = settings.ui.clone();
+    let (general, ui) = (settings.tables.general.clone(), settings.tables.ui.clone());
 
     let backend: Rc<dyn Backend> = if args.silent {
         hooks.silent.clone()
@@ -256,7 +256,7 @@ fn run(args: Args, hooks: &Hooks) -> py::Result<()> {
     };
 
     // pa3ds's own window, for a pa3ds double-clicked: alone on its console, never a shell's, and
-    // never a silent run (docs/plans/pa3ds-window.md). Settings applied in its settings dialog
+    // never a silent run (ADR-0039). Settings applied in its settings dialog
     // take when pa3ds starts again in its place.
     let own_window = if !args.silent && instance::alone() {
         Some(Window::new(Some(Box::new(|owner: isize| {
@@ -310,7 +310,7 @@ fn run(args: Args, hooks: &Hooks) -> py::Result<()> {
         log("replaced the pa3ds that was running, whose log this carries on");
     }
     let hide_window: Option<Rc<dyn Fn()>> = match &own_window {
-        Some(window) if settings.general.hide_window => {
+        Some(window) if general.hide_window => {
             let window = window.clone();
             Some(Rc::new(move || window.hide()))
         }
@@ -342,18 +342,21 @@ fn run(args: Args, hooks: &Hooks) -> py::Result<()> {
     let mut said = vec![settings.said.clone()];
     let mut warning = settings.warning;
     let mut bindings = None;
-    if settings.general.keys && !args.no_keys {
+    let mut contexts = DEFAULT_CONTEXTS.clone();
+    if general.keys && !args.no_keys {
         let explained: IndexMap<String, String> = EXPLAINED
             .iter()
             .map(|(key, why)| (key.to_string(), why.to_string()))
             .collect();
-        let keys = keyfile::prepare(
+        let keys = keyfile::prepare_with(
             &DEFAULT_BINDINGS,
             None,
             Some(&settings.emulator),
             true,
             running,
             Some(&explained),
+            &UNBOUND,
+            Some(&*DEFAULT_CONTEXTS),
         )?;
         for note in &keys.notes {
             log(note);
@@ -361,6 +364,7 @@ fn run(args: Args, hooks: &Hooks) -> py::Result<()> {
         said.push(keys.said);
         warning = warning || keys.warning;
         bindings = Some(keys.bindings);
+        contexts = keys.contexts;
     }
     let sentence = said
         .iter()
@@ -390,12 +394,10 @@ fn run(args: Args, hooks: &Hooks) -> py::Result<()> {
         rpc,
         speech,
         Settings {
-            tick: 1.0 / settings.general.poll_rate,
-            ui,
-            audio: settings.audio.clone(),
-            navigation: settings.navigation.clone(),
-            extras: settings.extras.clone(),
+            tick: 1.0 / general.poll_rate,
+            tables: settings.tables.clone(),
             keys: bindings,
+            contexts,
             names_home: Some(keyfile::home_path()?),
             rom: args.rom,
             restarted: replaced,

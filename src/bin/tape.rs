@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use pa3ds::app::{self, Settings};
-use pa3ds::core::config::Ui;
+use pa3ds::core::config::{Tables, Ui};
 use pa3ds::core::rpc::Rpc;
 use pa3ds::core::speech::{Backend, Speech};
 use pa3ds::py::{Log, time};
@@ -40,8 +40,9 @@ impl Backend for Heard {
 /// change (`census`), as no key of pa3ds's is pressed in a replay to hear them (ADR-0041): every
 /// tape, so the "touch targets" lines the Python's replay logs are logged here too. A tape whose
 /// name ends in `DESCRIBED` was recorded with `descriptions` on, as `spikes/tape_replay.py`
-/// records it.
-fn replay_settings(name: &str) -> Settings {
+/// records it. P's ways are logged at each listing, read aside from the tape (`Tape.aside`), as
+/// the Python's replay against its labels does (ADR-0041).
+fn replay_settings(name: &str, tape: &Rc<Tape>) -> Settings {
     let home = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|local| local.join("pa3ds").join("captures").join("replay-home"));
@@ -49,9 +50,16 @@ fn replay_settings(name: &str) -> Settings {
     Settings {
         names_home: home,
         census: true,
-        ui: Ui {
-            descriptions: name.ends_with(DESCRIBED),
-            ..defaults.ui.clone()
+        ways: Some({
+            let tape = tape.clone();
+            Rc::new(move |inside: &mut dyn FnMut() -> pa3ds::py::Result<()>| tape.aside(inside))
+        }),
+        tables: Tables {
+            ui: Ui {
+                descriptions: name.ends_with(DESCRIBED),
+                ..defaults.tables.ui.clone()
+            },
+            ..defaults.tables.clone()
         },
         ..defaults
     }
@@ -148,7 +156,7 @@ fn replay(path: &Path, against: &Path) -> Result<bool, String> {
     let rpc: Rc<dyn Rpc> = Rc::new(TapeRpc::new(tape.clone()));
     let speech = Rc::new(Speech::plain(Rc::new(Heard(said.clone()))));
     let ran = panic::catch_unwind(AssertUnwindSafe(|| {
-        app::run(rpc, speech, replay_settings(name), &|| false, log)
+        app::run(rpc, speech, replay_settings(name, &tape), &|| false, log)
     }));
     time::set_clock(previous);
     let ending = match ran {
@@ -179,15 +187,26 @@ fn replay(path: &Path, against: &Path) -> Result<bool, String> {
         .collect();
     let python_said = read(".said")?;
     let mut same = true;
+    // The Python's summary line, `tape_replay.py replay`'s, so the answers can be compared.
     let mut report = format!(
-        "{name}: {} records, {} lines, {} said",
-        tape.count(),
+        "{name}: {}; {}; {}{}; {} lines, {} said",
+        tape.ticks(),
+        tape.summary(),
+        match &ending {
+            Stop::End => "end of tape",
+            Stop::Diverged(_) => "stopped",
+        },
+        if tape.approximate() {
+            "; approximate"
+        } else {
+            ""
+        },
         logged.len(),
         said.len()
     );
     if let Stop::Diverged(why) = &ending {
         same = false;
-        report += &format!("\n  DIVERGED, {why}");
+        report += &format!("\n  STOPPED, {why}");
     }
     if let Some(difference) = first_difference(&python_log, &logged) {
         same = false;
@@ -199,6 +218,10 @@ fn replay(path: &Path, against: &Path) -> Result<bool, String> {
     }
     if same {
         report += ", identical to the Python runtime's";
+    }
+    // The first few stale or missing answers, as the Python prints them after its line.
+    for problem in tape.problems() {
+        report += &format!("\n    {problem}");
     }
     println!("{report}");
     Ok(same)

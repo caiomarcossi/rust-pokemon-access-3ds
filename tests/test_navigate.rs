@@ -3,34 +3,37 @@
 use std::cell::{Cell as Slot, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
 use crate::core::config::Navigation;
 use crate::core::keyfile;
-use crate::core::keys::key_name;
+use crate::core::keys::{SHIFT_DOWN, SHIFT_UP, key_name};
 use crate::core::names::Names;
-use crate::core::pathfind::{self, Cell, nearest};
+use crate::core::pathfind::{self, Cell, Leg, nearest};
 use crate::core::speech::{Backend, Category, Speech, default_interrupts};
-use crate::games::common::field::chunk::{BLOCKED, CHUNK, Chunk, Floor};
+use crate::games::common::field::chunk::{ANY_FLOOR, BLOCKED, CHUNK, Chunk, Floor, KIND_SHIFT};
 use crate::games::common::field::climb::Walls;
 use crate::games::common::field::grind::GrindRails;
 use crate::games::common::field::ground::{
-    CUT, Grid, Ground, IceRoom, Of, ROCK_SMASH, RotatingDoor, STRENGTH, SURF, WATERFALL,
+    CUT, Grid, Ground, IceRoom, NO_ZONE, Of, ROCK_SMASH, STRENGTH, SURF, StepWords, WATERFALL, Word,
 };
 use crate::games::common::field::guide::{FieldSource, Guidance, Place};
 use crate::games::common::field::keys::{
-    CATEGORY_NEXT, CATEGORY_PREVIOUS, COORDINATES, DEFAULT_BINDINGS, DIRECTION, EAST, ENEMY_SIDE,
-    ITEM_COORDINATES, ITEM_NEXT, ITEM_PREVIOUS, ITEM_READ, LIST, MODE_TOGGLE, NORTH, OUR_SIDE,
-    PATH_NEXT, PATH_PREVIOUS, PATHFIND, PATHFIND_HM, PATHFIND_OFF, RENAME, RENAME_SPEAKER, SOUTH,
-    TOUCH, WEST, bound_keys,
+    BERRIES, BERRY_PICKER, CATEGORY_NEXT, CATEGORY_PREVIOUS, COORDINATES, DEFAULT_BINDINGS,
+    DEFAULT_CONTEXTS, DIRECTION, EAST, ENEMY_SIDE, ITEM_COORDINATES, ITEM_NEXT, ITEM_PREVIOUS,
+    ITEM_READ, LIST, MODE_TOGGLE, NORTH, OUR_SIDE, PATH_NEXT, PATH_PREVIOUS, PATHFIND, PATHFIND_HM,
+    PATHFIND_OFF, POKEMON, RENAME, RENAME_SPEAKER, SOUTH, TOUCH, WEST, bound_keys, context_keys,
 };
 use crate::games::common::field::navigate::{DoorSign, LeadsTo, Navigator, Options, Sides, Street};
+use crate::games::common::field::rotating::RotatingDoor;
 use crate::games::common::field::things::{
-    FURNITURE_SOURCE, Field, Interactable, WARP_SOURCE, place_source,
+    FURNITURE_SOURCE, Field, Interactable, TRIGGER_SOURCE, WARP_SOURCE, place_source,
 };
 use crate::games::common::field::vines::{End, Vines};
-use crate::games::common::touch::{ROW_NEXT, ROW_PREVIOUS, TAP};
+use crate::games::common::touch::{DRAG, ROW_NEXT, ROW_PREVIOUS, TAP};
+use crate::games::gen6::field::landform::{Landform, gen6};
 use crate::games::oras::{self, BIG_BOULDER, BUSH, CRACKED_BOULDER};
 use crate::games::xy;
 use crate::py::{self, Result};
@@ -79,6 +82,41 @@ const FLAT: i64 = 0x31000020;
 const RHYHORN: i64 = 0x100F;
 /// Route 9's rocks, `IROCK02`, which the Rhyhorn smashes with A.
 const ROCK: i64 = 0x200D;
+/// X's Route 17's deep snow, blocked, crossed only riding a Mamoswine (x_route_17_mamoswine,
+/// spike 263).
+const SNOW: i64 = 0x34007825;
+/// The flat ground between the snow and plain ground, where the Mamoswine is got on and off.
+const SNOW_FLAT: i64 = 0x33003820;
+/// The Mamoswine's character, waiting on flat ground to be ridden.
+const MAMOSWINE: i64 = 0x1007;
+
+/// Lysandre Labs' arrow tiles by the way each pushes, open (`0x7N000020`, spike 265): Python's
+/// `ARROW_WORDS`.
+fn arrow_word(way: &str) -> i64 {
+    let (kind, _) = xy::ARROWS
+        .iter()
+        .find(|(_, pushes)| *pushes == way)
+        .expect("an arrow pushes one of the four ways");
+    kind << KIND_SHIFT | 0x20
+}
+
+/// What the landforms call their steps, as the field reader gives a ground them: Python's
+/// `WORDS`.
+fn landform_words() -> Vec<Word> {
+    let mut forms: Vec<Arc<dyn Landform>> = gen6();
+    forms.push(Arc::new(xy::climbing()));
+    forms.push(Arc::new(xy::belts()));
+    forms
+        .into_iter()
+        .map(|form| {
+            Rc::new(
+                move |ground: &Ground, cell, step, floor, words: &StepWords| {
+                    form.word(ground, cell, step, floor, words)
+                },
+            ) as Word
+        })
+        .collect()
+}
 
 /// What `FakeField.ground` is run through before it is handed over: Python's tests replace the
 /// method itself, which Rust cannot do to a value behind a trait.
@@ -100,6 +138,13 @@ struct FakeField {
     falls: RefCell<HashSet<Cell>>,
     /// Cells of a current carrying the player west.
     currents: RefCell<HashSet<Cell>>,
+    /// Cells of a conveyor belt, each with the way it carries the player on foot.
+    conveyors: RefCell<IndexMap<Cell, &'static str>>,
+    /// Cells of Lysandre Labs' arrow tiles, each with the way it pushes the player.
+    arrows: RefCell<IndexMap<Cell, &'static str>>,
+    /// The belts as they run once `switch` is pressed.
+    switched: RefCell<IndexMap<Cell, &'static str>>,
+    switch: Slot<Option<Cell>>,
     surfaces: RefCell<IndexMap<Cell, Rc<HashSet<Cell>>>>,
     /// A stacked ground's cells, each with its lower floor's height and its upper's, None where
     /// that floor is closed; no cell, and the ground is not stacked.
@@ -119,6 +164,8 @@ struct FakeField {
     launches: RefCell<HashSet<Cell>>,
     spiky: RefCell<HashSet<Cell>>,
     flat: RefCell<HashSet<Cell>>,
+    /// The words of `spiky` and `flat`: Route 9's unless set.
+    ridden: Slot<(i64, i64)>,
     walls: RefCell<Rc<Walls>>,
     grinds: RefCell<Rc<GrindRails>>,
     vines: RefCell<Rc<Vines>>,
@@ -148,6 +195,10 @@ impl FakeField {
             shore: RefCell::new(HashSet::new()),
             falls: RefCell::new(HashSet::new()),
             currents: RefCell::new(HashSet::new()),
+            conveyors: RefCell::new(IndexMap::new()),
+            arrows: RefCell::new(IndexMap::new()),
+            switched: RefCell::new(IndexMap::new()),
+            switch: Slot::new(None),
             surfaces: RefCell::new(IndexMap::new()),
             floors: RefCell::new(IndexMap::new()),
             bare: RefCell::new(HashSet::new()),
@@ -160,6 +211,7 @@ impl FakeField {
             launches: RefCell::new(HashSet::new()),
             spiky: RefCell::new(HashSet::new()),
             flat: RefCell::new(HashSet::new()),
+            ridden: Slot::new((SPIKY, FLAT)),
             walls: RefCell::new(Rc::new(Walls::default())),
             grinds: RefCell::new(Rc::new(GrindRails::default())),
             vines: RefCell::new(Rc::new(Vines::default())),
@@ -205,6 +257,7 @@ impl FieldSource for FakeField {
         let bumpy = self.bumpy.borrow();
         let shore = self.shore.borrow();
         let falls = self.falls.borrow();
+        let arrows = self.arrows.borrow();
         let currents = self.currents.borrow();
         let stones = self.stones.borrow();
         let launches = self.launches.borrow();
@@ -215,6 +268,8 @@ impl FieldSource for FakeField {
             .map(|cell| {
                 if self.ledges.contains(cell) {
                     SOUTH_LEDGE
+                } else if let Some(way) = arrows.get(cell) {
+                    arrow_word(way)
                 } else if currents.contains(cell) {
                     WEST_CURRENT
                 } else if self.sea.contains(cell) {
@@ -232,9 +287,9 @@ impl FieldSource for FakeField {
                 } else if launches.contains(cell) {
                     LAUNCH
                 } else if spiky.contains(cell) {
-                    SPIKY
+                    self.ridden.get().0
                 } else if flat.contains(cell) {
-                    FLAT
+                    self.ridden.get().1
                 } else if blocked.contains(cell) {
                     BLOCKED
                 } else {
@@ -285,14 +340,16 @@ impl FieldSource for FakeField {
                         floors: stack,
                         ..Chunk::new(origin, words)
                     })],
+                    stacked: true,
                     ..Of::default()
                 },
-            );
-            ground.stacked = true;
+            )?;
             ground.level = self.level.get();
             ground.ladders = self.ladders.borrow().clone();
             ground.raised = self.ramp.get();
             ground.vines = self.vines.borrow().clone();
+            ground.conveyors = self.conveyors.borrow().clone();
+            ground.words = landform_words();
             return Ok(ground);
         }
         let mut ground = Ground::of(
@@ -303,7 +360,7 @@ impl FieldSource for FakeField {
                 clears: oras::game().clears.clone(),
                 ..Of::default()
             },
-        );
+        )?;
         ground.ice = self.ice.borrow().clone();
         ground.hops = bumpy
             .iter()
@@ -323,13 +380,23 @@ impl FieldSource for FakeField {
             .collect::<IndexSet<_>>();
         ground.level = self.level.get();
         ground.grind_rails = self.grinds.borrow().clone();
+        ground.conveyors = self.conveyors.borrow().clone();
+        ground.switched = self.switched.borrow().clone();
+        ground.switch = self.switch.get();
+        ground.arrows = if arrows.is_empty() {
+            IndexMap::new()
+        } else {
+            IndexMap::from(xy::ARROWS)
+        };
+        ground.words = landform_words();
         if !spiky.is_empty() {
+            let rides = xy::rides();
             ground = ground.mounted(
                 r#where,
-                &HashSet::from([SPIKY >> 24]),
-                &HashSet::from([FLAT >> 24]),
-                &HashSet::from([RHYHORN]),
-                &HashSet::from([ROCK]),
+                &rides.ground,
+                &rides.stops,
+                &rides.mounts,
+                &rides.smashes,
             )?;
         }
         let edit = self.edit.borrow().clone();
@@ -1143,6 +1210,67 @@ fn test_a_teleporter_says_where_it_comes_out_after_the_way_to_it() {
     );
 }
 
+/// Laverre Gym's panels (spike 258): one on the player's floor putting them on the floor above,
+/// 90 up, says so after where.
+#[test]
+fn test_a_teleporter_onto_another_floor_says_how_far_above_or_below_it_puts_the_player() {
+    let pad = Interactable {
+        source: 0,
+        height: Some(2.0),
+        arrival: Some((111, 180)),
+        landing: Some(90.0),
+        ..Interactable::new("signs", "teleporter", (97, 172))
+    };
+    let mut rig = navigator(Want {
+        r#where: Some(Field {
+            interactables: vec![pad],
+            height: Some(2.0),
+            ..Field::new(town().zone, town().cell)
+        }),
+        ..Want::default()
+    });
+    rig.press(ITEM_READ);
+    assert_eq!(
+        said(&rig.backend),
+        ["teleporter, 1 of 1, 3 east, out at 17 east 8 south, 88 above"]
+    );
+}
+
+/// Anistar City Gym (spike 264): its parts lie apart in the corridor, so a thing in another is
+/// "past a teleporter", and a teleporter landing in another says no "out at" nor how high.
+#[test]
+fn test_past_a_teleporter_a_thing_is_said_so_rather_than_how_far() {
+    let pad = Interactable {
+        source: 0,
+        arrival: Some((300, 180)),
+        landing: Some(90.0),
+        lands_apart: true,
+        ..Interactable::new("signs", "teleporter", (97, 172))
+    };
+    let leader = Interactable {
+        source: 1,
+        apart: true,
+        ..Interactable::new("people", "person", (300, 170))
+    };
+    let mut rig = navigator(Want {
+        r#where: Some(Field {
+            interactables: vec![pad, leader],
+            height: Some(2.0),
+            ..Field::new(town().zone, town().cell)
+        }),
+        ..Want::default()
+    });
+    rig.press(ITEM_READ);
+    rig.press(ITEM_NEXT);
+    assert_eq!(
+        said(&rig.backend),
+        [
+            "teleporter, 1 of 2, 3 east",
+            "person, 2 of 2, past a teleporter"
+        ]
+    );
+}
+
 #[test]
 fn test_without_the_games_words_an_exit_is_what_it_is() {
     let mut rig = navigator(Want {
@@ -1602,6 +1730,60 @@ fn test_p_keeps_to_land_and_shift_p_says_the_leg_to_surf_when_the_player_reaches
     assert_eq!(tail(&rig.backend, 2), ["1 south", "person, 1 south"]);
 }
 
+/// The Cave of Origin: P to Steven, across the water, went to where the cave came nearest him as
+/// the crow flies, the other way (Orion, 2026-10-30). Where Shift and P reaches the thing, P says
+/// its way as far as the first step that needs the move, and the move.
+#[test]
+fn test_where_only_shift_p_reaches_a_thing_p_goes_to_where_the_hm_is_needed() {
+    let mut rig = navigator(Want {
+        blocked: house_front(),
+        sea: sea_band(),
+        ..on(street())
+    });
+    // The matrix is the one chunk, so that nothing leads round the sea.
+    *rig.field.grid.borrow_mut() = Some(Grid {
+        width: 12,
+        height: 20,
+        zones: (0..12 * 20)
+            .map(|i| if i % 12 >= 8 { 0x6 } else { NO_ZONE })
+            .collect(),
+    });
+    rig.press(CATEGORY_PREVIOUS);
+    rig.press(PATHFIND);
+    assert_eq!(
+        last(&rig.backend),
+        "10 east, 1 south, then can't continue, requires Surf"
+    );
+    let way = path_of(&guidance(&rig));
+    assert_eq!(way.last(), Some(&(100, 176)));
+}
+
+/// ADR-0041: a replay presses no key of pa3ds's, so what P and Shift and P say of the way to
+/// each thing listed is logged for a tape's diff to show, Shift and P's only where it differs:
+/// Route 120's bridges taken for the pond under them went unheard 23 days (801d7b8). Nothing is
+/// said, and the way being walked is left as it was.
+#[test]
+fn test_a_replays_census_logs_each_things_way_on_foot_and_with_hms_where_they_differ() {
+    let mut rig = navigator(Want {
+        blocked: house_front(),
+        sea: sea_band(),
+        ..on(street())
+    });
+    rig.press(CATEGORY_PREVIOUS);
+    rig.press(PATHFIND);
+    let walking = guidance(&rig).unwrap();
+    rig.backend.spoken.borrow_mut().clear();
+    let lines = rig.nav.ways(&street()).unwrap();
+    let [door, person] = lines.as_slice() else {
+        panic!("{lines:?}");
+    };
+    assert!(door.starts_with("way to door at (95, 172): ") && !door.contains("; with HMs"));
+    assert!(person.starts_with("way to person at (100, 180): "));
+    assert!(person.ends_with("; with HMs: 10 east, 1 south, Surf 2 south, 1 south"));
+    assert!(said(&rig.backend).is_empty());
+    assert!(Rc::ptr_eq(&guidance(&rig).unwrap(), &walking));
+}
+
 #[test]
 fn test_p_from_the_water_crosses_it_without_saying_so() {
     let here = street();
@@ -1786,6 +1968,38 @@ fn test_p_on_foot_gets_on_the_rhyhorn_waiting_on_flat_ground_to_cross_the_spikes
     assert_eq!(
         last(&rig.backend),
         "1 east, Rhyhorn 1 east, 9 east, get off 2 east"
+    );
+}
+
+/// Route 17 (spike 263): the player faced the Mamoswine waiting on flat ground at (66, 54) and
+/// pressed A, and was moved into its cell riding, as on Route 9's Rhyhorn. P stopped at the snow,
+/// "then can't continue".
+#[test]
+fn test_p_on_foot_gets_on_the_mamoswine_waiting_on_flat_ground_to_cross_the_snow() {
+    let beside = Field {
+        interactables: vec![
+            Interactable {
+                code: MAMOSWINE,
+                source: 0x08D21F18,
+                move_model: true,
+                ..Interactable::new("people", "Mamoswine", (90, 175))
+            },
+            person_at((102, 175)),
+        ],
+        ..Field::new(street().zone, (88, 175))
+    };
+    let mut rig = navigator(Want {
+        blocked: vec![(102, 175)],
+        ..on(beside)
+    });
+    *rig.field.spiky.borrow_mut() = spikes();
+    *rig.field.flat.borrow_mut() = flats();
+    rig.field.ridden.set((SNOW, SNOW_FLAT));
+    rig.press(ITEM_NEXT);
+    rig.press(PATHFIND);
+    assert_eq!(
+        last(&rig.backend),
+        "1 east, Mamoswine 1 east, 9 east, get off 2 east"
     );
 }
 
@@ -2386,6 +2600,254 @@ fn test_a_vines_cell_is_floor_on_another_level_and_never_walked_into_at_its_own(
     }
 }
 
+/// A teleporter as the reader lists Laverre Gym's (spike 258).
+fn panel(i: i64, cell: Cell, height: f64, lands: Cell, landing: f64) -> Interactable {
+    Interactable {
+        source: place_source(TRIGGER_SOURCE, i).unwrap(),
+        height: Some(height),
+        arrival: Some(lands),
+        landing: Some(landing),
+        ..Interactable::new("signs", "teleporter", cell)
+    }
+}
+
+/// A pair of panels each putting the player on the other, one from by the player up to the far
+/// side of the room above, and a pair from there down to the room past it.
+fn laverre_panels() -> Vec<Interactable> {
+    vec![
+        panel(0, (94, 172), 0.0, (100, 172), 90.0),
+        panel(1, (100, 172), 90.0, (94, 172), 0.0),
+        panel(2, (91, 172), 0.0, (103, 171), 90.0),
+        panel(3, (104, 174), 90.0, (110, 172), 0.0),
+        panel(4, (110, 172), 0.0, (104, 174), 90.0),
+    ]
+}
+
+/// Three rooms of Laverre Gym's side by side, the middle a floor above the others and no floor
+/// joining them, x 90 to 94 at 0, 100 to 104 at 90 and 110 to 114 at 0, z 170 to 174, with
+/// `LAVERRE_PANELS` and `items`, the player at `at` on the floor at `level` (spike 258).
+///
+/// Python's `at` and `level` default to (92, 172) and 0.0.
+fn laverre_gym(items: &[Interactable], at: Cell, level: f64) -> (Rig, Field) {
+    let r#where = Field {
+        interactables: laverre_panels()
+            .into_iter()
+            .chain(items.iter().cloned())
+            .collect(),
+        height: Some(level),
+        ..Field::new(xy::LAVERRE_GYM, at)
+    };
+    let rig = navigator(on(r#where.clone()));
+    {
+        let mut floors = rig.field.floors.borrow_mut();
+        for z in 170..175 {
+            for x in (90..95).chain(110..115) {
+                floors.insert((x, z), (Some(0.0), None));
+            }
+            for x in 100..105 {
+                floors.insert((x, z), (None, Some(90.0)));
+            }
+        }
+    }
+    rig.field.level.set(Some(level));
+    (rig, r#where)
+}
+
+fn gym_way(rig: &Rig, r#where: &Field, item: &Interactable) -> (Ground, Vec<pathfind::Step>) {
+    let ground = rig.field.ground(r#where).unwrap();
+    let way = ground
+        .find(
+            r#where.cell,
+            &ground.goals(item).unwrap(),
+            "",
+            Some(item),
+            false,
+            None,
+        )
+        .unwrap()
+        .expect("a way");
+    (ground, way)
+}
+
+/// Laverre Gym (spike 258): a teleporter stepped onto puts the player on its partner's panel on
+/// the floor above, and the way goes on from there, that panel doing nothing until stepped off
+/// and back onto.
+#[test]
+fn test_a_way_through_a_teleporter_goes_on_from_its_partner_which_does_not_fire() {
+    let grant = Interactable {
+        height: Some(90.0),
+        ..somebody((100, 170), 0x08D1E9A8)
+    };
+    let (rig, r#where) = laverre_gym(std::slice::from_ref(&grant), (92, 172), 0.0);
+    let (ground, path) = gym_way(&rig, &r#where, &grant);
+    assert_eq!(
+        pathfind::cells(&path),
+        vec![(92, 172), (93, 172), (94, 172), (100, 172), (100, 171)]
+    );
+    assert_eq!(ground.walked(&path).unwrap(), vec![0, 0, 0, 1, 1]);
+    assert_eq!(
+        ground.named(&path, &|_| Ok(String::new())).unwrap(),
+        IndexMap::from([(3, "teleporter".to_string())])
+    );
+}
+
+/// The distance to the goals is no measure of a way across a teleporter: the one a step west,
+/// away from the person, puts the player beside them, where the nearer the person as the crow
+/// flies leaves 3 east 1 north to walk.
+#[test]
+fn test_of_two_teleporters_the_way_takes_the_cheaper_however_far_from_the_goal_it_stands() {
+    let grant = Interactable {
+        height: Some(90.0),
+        ..somebody((103, 170), 0x08D1E9A8)
+    };
+    let (rig, r#where) = laverre_gym(std::slice::from_ref(&grant), (92, 172), 0.0);
+    assert_eq!(
+        pathfind::cells(&gym_way(&rig, &r#where, &grant).1),
+        vec![(92, 172), (91, 172), (103, 171)]
+    );
+}
+
+/// Ctrl and P's walk out follows teleporters as P does, and a teleporter nothing puts the
+/// player onto is reached as a way to it ends on it.
+#[test]
+fn test_the_walk_out_reaches_the_room_a_teleporter_leads_to_and_the_teleporter() {
+    let (rig, r#where) = laverre_gym(&[], (92, 172), 0.0);
+    let reached = rig
+        .field
+        .ground(&r#where)
+        .unwrap()
+        .reached((92, 172), &[(104, 174), (91, 172)])
+        .unwrap();
+    assert_eq!(reached[&(104, 174)], HashSet::from([1]));
+    assert_eq!(reached[&(91, 172)], HashSet::from([0]));
+}
+
+/// Laverre Gym (spike 258): the way to a person two rooms off is said as far as the first
+/// teleporter, then how many more it takes.
+#[test]
+fn test_p_says_a_way_through_teleporters_as_far_as_the_first_and_how_many_more() {
+    let grant = Interactable {
+        height: Some(0.0),
+        ..somebody((113, 172), 0x08D1E9A8)
+    };
+    let (mut rig, r#where) = laverre_gym(std::slice::from_ref(&grant), (92, 172), 0.0);
+    let heard: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    rig.nav
+        .guide
+        .to(
+            &r#where,
+            &grant,
+            &|line: &str| heard.borrow_mut().push(line.to_string()),
+            "",
+            false,
+            None,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        heard.into_inner(),
+        vec!["1 west, teleporter, then 1 more teleporter"]
+    );
+}
+
+/// The player at `cell` at `height`, the runtime following them as it polls.
+fn gym_step(rig: &mut Rig, cell: Cell, height: f64) {
+    {
+        let mut slot = rig.field.r#where.borrow_mut();
+        let was = slot.as_ref().expect("a field").clone();
+        *slot = Some(Field {
+            cell,
+            height: Some(height),
+            ..was
+        });
+    }
+    let r#where = rig.field.poll().unwrap().expect("a field");
+    rig.nav.follow(&r#where).unwrap();
+}
+
+/// ADR-0024: a teleport keeps the player's model (spike 258), and the way goes on across it.
+#[test]
+fn test_guiding_says_nothing_on_a_teleporter_and_the_next_leg_where_it_puts_the_player() {
+    let grant = Interactable {
+        height: Some(90.0),
+        ..somebody((100, 170), 0x08D1E9A8)
+    };
+    let (mut rig, r#where) = laverre_gym(std::slice::from_ref(&grant), (92, 172), 0.0);
+    let heard: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    rig.nav
+        .guide
+        .to(
+            &r#where,
+            &grant,
+            &|line: &str| heard.borrow_mut().push(line.to_string()),
+            "",
+            false,
+            None,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+    for (cell, height) in [
+        ((93, 172), 2.0),
+        ((94, 172), 2.0),
+        ((100, 172), 92.0),
+        ((100, 171), 92.0),
+    ] {
+        gym_step(&mut rig, cell, height);
+    }
+    let mut all = heard.into_inner();
+    all.extend(said(&rig.backend));
+    assert_eq!(
+        all,
+        vec!["2 east, teleporter, 1 north", "1 north", "person, 1 north"]
+    );
+}
+
+/// Laverre Gym's floors are the same cells: a teleporter off the way can put the player on a
+/// cell of it on another floor, which is not that far along.
+#[test]
+fn test_a_cell_the_way_walks_on_two_floors_is_along_it_on_the_floor_the_player_is_on() {
+    let guidance = Guidance {
+        key: ("people".to_string(), "person".to_string(), 0, None),
+        name: "person".to_string(),
+        visit: None,
+        path: vec![(1, 1), (2, 1), (1, 1)],
+        legs: vec![
+            Leg::new(pathfind::EAST, 1, 1),
+            Leg::new(pathfind::WEST, 1, 2),
+        ],
+        floors: vec![0, 0, 1],
+        cell: (2, 1),
+        leg: 1,
+        camera: None,
+        seen: None,
+        since: 0.0,
+        hm: false,
+        ice: false,
+        short: false,
+        blocker: String::new(),
+        asked: true,
+        push: None,
+        place: None,
+        still: 0.0,
+        judged: None,
+        nudge: None,
+        crossings: IndexMap::new(),
+    };
+    assert_eq!(
+        [
+            guidance.at((1, 1), 1).unwrap(),
+            guidance.at((1, 1), 0).unwrap(),
+            guidance.at((1, 1), ANY_FLOOR).unwrap()
+        ],
+        [Some(2), Some(0), Some(2)]
+    );
+    assert_eq!(guidance.at((2, 1), 1).unwrap(), None);
+}
+
 /// X's Cyllage Gym (x_gym_2, spike 245): the player walked from the entrance to the blue spot at
 /// (25, 32), climbed up in place from 3 to 57, three handholds, went east along the face and
 /// stepped off east onto the ledge (31, 32) at 54, a drop from the floor on foot.
@@ -2644,10 +3106,23 @@ fn drift(rig: &mut Rig, cells: &[Cell]) {
 
 /// Route 132: a current carries a player surfing on it its own way, a cell at a time, and
 /// they cannot turn (movie43, spike 208). P's way says the current as one leg, by where it leaves
-/// the player, as they reach it, and nothing while it carries them.
+/// the player, as they reach it, and nothing while it carries them. Rocks along its western
+/// half's north side leave the current the way: swimming west and down across its last cell
+/// costs the same, and of two ways as cheap P says the one whose legs run longest first.
 #[test]
 fn test_p_rides_a_current_saying_where_it_leaves_the_player_and_nothing_on_it() {
-    let mut rig = on_the_current(swimmer());
+    let shoal: HashSet<Cell> = (90..100).map(|x| (x, 177)).collect();
+    let rocks = rocks();
+    let mut rig = navigator(Want {
+        blocked: rocks.union(&shoal).copied().collect(),
+        sea: current_sea()
+            .difference(&rocks)
+            .copied()
+            .filter(|cell| !shoal.contains(cell))
+            .collect(),
+        ..on(swimmer())
+    });
+    *rig.field.currents.borrow_mut() = current();
     rig.press(PATHFIND);
     assert_eq!(
         last(&rig.backend),
@@ -2707,6 +3182,379 @@ fn test_a_current_off_the_way_is_said_as_it_catches_the_player_and_the_way_found
         said(&rig.backend)[spoken..],
         ["ride the current 10 west", "5 north, 9 east"]
     );
+}
+
+/// A conveyor belt up a column and west along a walkway, setting the player down at (90, 169).
+fn belt() -> IndexMap<Cell, &'static str> {
+    (170..173)
+        .map(|z| ((100, z), pathfind::NORTH))
+        .chain((91..101).map(|x| ((x, 169), pathfind::WEST)))
+        .collect()
+}
+
+fn factory_walks() -> HashSet<Cell> {
+    (173..177)
+        .map(|z| (100, z))
+        .chain(belt().into_keys())
+        .chain((164..170).map(|z| (90, z)))
+        .collect()
+}
+
+/// X's Poké Ball Factory: the player south of a belt's first cell, a Team Flare Grunt up the
+/// walkway past where it sets them down (spike 259).
+fn factory() -> Field {
+    Field {
+        interactables: vec![somebody((90, 163), 0x08D1E9A8)],
+        ..Field::new(0x136, (100, 176))
+    }
+}
+
+/// X's Poké Ball Factory: a belt carries a player on foot along its walkway to its end,
+/// turning corners, whatever they hold, and P's way was found again at each cell it carried them,
+/// the player never getting where it led (x_poke_ball_factory_belts, spike 259). P's way says the
+/// ride as one leg, by where it sets the player down, and nothing while it carries them.
+#[test]
+fn test_p_rides_a_conveyor_belt_as_one_leg_and_finds_no_way_again_while_it_carries() {
+    let walks = factory_walks();
+    let walls: Vec<Cell> = (80..120)
+        .flat_map(|x| (160..200).map(move |z| (x, z)))
+        .filter(|cell| !walks.contains(cell))
+        .collect();
+    let mut rig = navigator(Want {
+        blocked: walls,
+        ..on(factory())
+    });
+    *rig.field.conveyors.borrow_mut() = belt();
+    rig.press(PATHFIND);
+    assert_eq!(
+        last(&rig.backend),
+        "4 north, ride the belt 10 west 3 north, 5 north"
+    );
+    drift(&mut rig, &[(100, 173), (100, 172)]);
+    let spoken = said(&rig.backend).len();
+    let mut carried: Vec<Cell> = vec![(100, 171), (100, 170), (100, 169)];
+    carried.extend((91..100).rev().map(|x| (x, 169)));
+    drift(&mut rig, &carried);
+    assert_eq!(said(&rig.backend).len(), spoken);
+    drift(&mut rig, &[(90, 169)]);
+    assert_eq!(last(&rig.backend), "5 north");
+}
+
+fn west_belt() -> IndexMap<Cell, &'static str> {
+    (95..100).map(|x| ((x, 170), pathfind::WEST)).collect()
+}
+
+fn east_belt() -> IndexMap<Cell, &'static str> {
+    (95..100).map(|x| ((x, 170), pathfind::EAST)).collect()
+}
+
+fn switch() -> Interactable {
+    Interactable {
+        source: 0,
+        ..Interactable::new("signs", "switch", (92, 168))
+    }
+}
+
+/// X's Poké Ball Factory: past a Team Flare Grunt on the walkway, the way to the north-east room
+/// is a belt the switch turns round, and Khai, stuck at the Grunt, pressed the switch and heard
+/// nothing new (2026-10-29, spike 259). Where the belts as they run lead nowhere and a way goes by
+/// the switch, P says the way to it first; pressed, the way on is said. Nothing past the switch
+/// is unreachable.
+#[test]
+fn test_p_goes_by_the_belts_switch_where_the_belts_as_they_run_lead_nowhere() {
+    let grunt = somebody((105, 170), 0x08D269E8);
+    let now = Rc::new(Slot::new(0.0));
+    let open: HashSet<Cell> = (90..106).map(|x| (x, 170)).chain([(92, 169)]).collect();
+    let blocked: Vec<Cell> = (80..120)
+        .flat_map(|x| (160..200).map(move |z| (x, z)))
+        .filter(|cell| !open.contains(cell))
+        .collect();
+    let clock = now.clone();
+    let mut rig = navigator(Want {
+        blocked,
+        clock: Rc::new(move || clock.get()),
+        ..on(Field {
+            interactables: vec![switch(), grunt.clone()],
+            ..Field::new(0x136, (92, 170))
+        })
+    });
+    *rig.field.conveyors.borrow_mut() = west_belt();
+    *rig.field.switched.borrow_mut() = east_belt();
+    rig.field.switch.set(Some(switch().cell));
+    let r#where = rig.field.poll().unwrap().unwrap();
+    let listed = rig.field.interactables(&r#where).unwrap();
+    assert!(
+        rig.nav
+            .guide
+            .reachable(&listed)
+            .unwrap()
+            .contains(&grunt.key())
+    );
+    rig.press(ITEM_READ);
+    rig.press(ITEM_NEXT);
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "switch first, 1 north");
+    walk_to(&rig, (92, 169));
+    let r#where = rig.field.poll().unwrap().unwrap();
+    rig.nav.follow(&r#where).unwrap();
+    assert_eq!(last(&rig.backend), "switch, 1 north");
+    rig.nav.follow(&r#where).unwrap();
+    assert_eq!(last(&rig.backend), "switch, 1 north");
+    *rig.field.conveyors.borrow_mut() = east_belt();
+    *rig.field.switched.borrow_mut() = west_belt();
+    now.set(1.0);
+    rig.nav.follow(&r#where).unwrap();
+    assert_eq!(
+        last(&rig.backend),
+        "1 south, 3 east, ride the belt 5 east, 4 east"
+    );
+}
+
+/// A corridor of Lysandre Labs' floor, x 90 to 100 along z 170, walls all round.
+fn corridor() -> Vec<Cell> {
+    (90..101).map(|x| (x, 170)).collect()
+}
+
+/// Lysandre Labs (zone 0x60): walls but at `walks` and `arrows`, each arrow with the way it
+/// pushes, the player at `player` and `items` listed (spike 265).
+fn labs(
+    player: Cell,
+    walks: &[Cell],
+    arrows: &[(Cell, &'static str)],
+    items: &[Interactable],
+) -> Rig {
+    let open: HashSet<Cell> = walks
+        .iter()
+        .copied()
+        .chain(arrows.iter().map(|(cell, _)| *cell))
+        .collect();
+    let walls: Vec<Cell> = (80..120)
+        .flat_map(|x| (160..200).map(move |z| (x, z)))
+        .filter(|cell| !open.contains(cell))
+        .collect();
+    let rig = navigator(Want {
+        blocked: walls,
+        ..on(Field {
+            interactables: items.to_vec(),
+            ..Field::new(0x60, player)
+        })
+    });
+    *rig.field.arrows.borrow_mut() = arrows.iter().copied().collect();
+    rig.field.visit.set(Some((0x08D209B8, 0x60)));
+    rig
+}
+
+fn grunt(cell: Cell) -> Interactable {
+    somebody(cell, 0x08D1E9A8 + cell.0 * 0x100)
+}
+
+/// What P says of the way to `item` from where the player stands, the guide following it.
+fn heard_to(rig: &mut Rig, item: &Interactable) -> Vec<String> {
+    let r#where = rig.field.poll().unwrap().expect("a field");
+    let listed = rig.field.interactables(&r#where).unwrap();
+    let heard: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    rig.nav
+        .guide
+        .to(
+            &listed,
+            item,
+            &|line: &str| heard.borrow_mut().push(line.to_string()),
+            "",
+            false,
+            None,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+    heard.into_inner()
+}
+
+/// Lysandre Labs: the player walked west onto (25, 26) and was pushed on to (22, 26), the wall
+/// stopping them, and P's way to a Grunt was said again at each cell (x_lysandre_labs, spike 265).
+/// The push is one leg, by where it sets the player down, said as they step onto the arrow;
+/// nothing is said while it pushes them, and the next leg once it stops.
+#[test]
+fn test_p_says_an_arrows_push_as_one_leg_by_where_it_sets_the_player_down() {
+    let up = grunt((90, 164));
+    let mut walks = corridor();
+    walks.extend((165..170).map(|z| (90, z)));
+    let mut rig = labs(
+        (100, 170),
+        &walks,
+        &[((98, 170), pathfind::WEST)],
+        std::slice::from_ref(&up),
+    );
+    let r#where = rig.field.poll().unwrap().expect("a field");
+    let listed = rig.field.interactables(&r#where).unwrap();
+    assert!(
+        rig.nav
+            .guide
+            .reachable(&listed)
+            .unwrap()
+            .contains(&up.key())
+    );
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "2 west, arrow pushes 8 west, 5 north");
+    step(&mut rig, &[(99, 170), (98, 170)]);
+    assert_eq!(last(&rig.backend), "arrow pushes 8 west");
+    let spoken = said(&rig.backend).len();
+    let pushed: Vec<Cell> = (91..98).rev().map(|x| (x, 170)).collect();
+    step(&mut rig, &pushed);
+    assert_eq!(said(&rig.backend).len(), spoken);
+    step(&mut rig, &[(90, 170)]);
+    assert_eq!(last(&rig.backend), "5 north");
+}
+
+/// x_lysandre_labs: the way to a Grunt was said again a cell at a time, "4 north", "5 north", as
+/// an arrow pushed the player (spike 265). Off the way, a push says nothing while it carries them,
+/// and the way is found again where it stops.
+#[test]
+fn test_a_push_off_the_way_finds_no_way_until_it_sets_the_player_down() {
+    let mut walks = corridor();
+    walks.extend((90..101).map(|x| (x, 171)));
+    walks.extend((165..170).map(|z| (100, z)));
+    let mut rig = labs(
+        (100, 170),
+        &walks,
+        &[((98, 170), pathfind::WEST)],
+        &[grunt((100, 164))],
+    );
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "5 north");
+    step(&mut rig, &[(99, 170)]);
+    let spoken = said(&rig.backend).len();
+    let pushed: Vec<Cell> = (91..99).rev().map(|x| (x, 170)).collect();
+    step(&mut rig, &pushed);
+    assert_eq!(said(&rig.backend).len(), spoken);
+    step(&mut rig, &[(90, 170)]);
+    assert_eq!(from(&rig.backend, spoken), ["1 south, 10 east, 6 north"]);
+}
+
+/// Lysandre Labs' arrows push the player on to the next, "pushed around to a bunch of different
+/// arrow tiles", the walkthroughs say (spike 265): a push east onto an arrow north goes on north,
+/// said as one leg by where it sets them down.
+#[test]
+fn test_an_arrow_crossed_on_a_push_turns_it_and_the_push_is_one_leg_still() {
+    let mut walks = corridor();
+    walks.extend((165..170).map(|z| (96, z)));
+    let mut rig = labs(
+        (90, 170),
+        &walks,
+        &[((92, 170), pathfind::EAST), ((96, 170), pathfind::NORTH)],
+        &[grunt((97, 165))],
+    );
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "2 east, arrow pushes 4 east 5 north");
+}
+
+/// A push goes on until the cell on cannot be stood in, a person's as a wall's (spike 265).
+#[test]
+fn test_a_push_stops_short_of_somebody_standing_in_its_way() {
+    let up = grunt((94, 164));
+    let mut walks = corridor();
+    walks.extend((165..170).map(|z| (94, z)));
+    let mut rig = labs(
+        (100, 170),
+        &walks,
+        &[((98, 170), pathfind::WEST)],
+        &[grunt((93, 170)), up.clone()],
+    );
+    assert_eq!(
+        heard_to(&mut rig, &up),
+        ["2 west, arrow pushes 4 west, 5 north"]
+    );
+}
+
+/// A sign read from a cell a push carries the player over is walked back to from where the push
+/// stops: the player cannot stop on the way (spike 265).
+#[test]
+fn test_a_way_ends_only_where_a_push_sets_the_player_down() {
+    let sign = Interactable {
+        source: 0,
+        ..Interactable::new("signs", "sign", (94, 169))
+    };
+    let mut rig = labs(
+        (100, 170),
+        &corridor(),
+        &[((98, 170), pathfind::WEST)],
+        &[sign],
+    );
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "2 west, arrow pushes 8 west, 4 east");
+}
+
+/// A teleporter pad as the reader lists Lysandre Labs' (spike 265).
+fn pad(i: i64, cell: Cell, lands: Cell) -> Interactable {
+    Interactable {
+        zone: Some(0x60),
+        source: place_source(WARP_SOURCE, i).unwrap(),
+        height: Some(0.0),
+        arrival: Some(lands),
+        landing: Some(0.0),
+        ..Interactable::new("exits", "teleporter", cell)
+    }
+}
+
+/// `PADS`: a pair of pads each putting the player on the other.
+fn pads() -> [Interactable; 2] {
+    [pad(0, (93, 172), (102, 172)), pad(1, (102, 172), (93, 172))]
+}
+
+/// Two rooms of Lysandre Labs, x 90 to 95 and 100 to 105, z 170 to 174, a wall between, joined
+/// by a pair of pads each putting the player on the other.
+fn rooms() -> Vec<Cell> {
+    (170..175)
+        .flat_map(|z| (90..96).chain(100..106).map(move |x| (x, z)))
+        .collect()
+}
+
+/// Lysandre Labs: P's way to a Grunt in a room a pad leads to was "then can't continue" (Khai,
+/// 2026-10-30, spike 265). A pad's warp into its own zone is a teleporter P walks through, and its
+/// partner does nothing until stepped off; Ctrl and P reaches past it.
+#[test]
+fn test_p_walks_through_a_teleporter_pad_onto_its_partner() {
+    let beyond = grunt((104, 172));
+    let [one, other] = pads();
+    let mut rig = labs((91, 172), &rooms(), &[], &[one, other, beyond.clone()]);
+    let r#where = rig.field.poll().unwrap().expect("a field");
+    let listed = rig.field.interactables(&r#where).unwrap();
+    assert!(
+        rig.nav
+            .guide
+            .reachable(&listed)
+            .unwrap()
+            .contains(&beyond.key())
+    );
+    assert_eq!(heard_to(&mut rig, &beyond), ["2 east, teleporter, 1 east"]);
+}
+
+/// A pad's warp may build the player a new model (spike 265): one that puts them in the same zone
+/// where the way's teleport lands goes on with the way, said from there.
+#[test]
+fn test_guiding_goes_on_past_a_pads_warp_where_it_lands_the_player() {
+    let beyond = grunt((104, 172));
+    let [one, other] = pads();
+    let mut rig = labs((91, 172), &rooms(), &[], &[one, other, beyond.clone()]);
+    heard_to(&mut rig, &beyond);
+    step(&mut rig, &[(92, 172), (93, 172)]);
+    rig.field.visit.set(Some((0x08D20000, 0x60)));
+    step(&mut rig, &[(102, 172)]);
+    assert_eq!(last(&rig.backend), "1 east");
+    assert!(rig.nav.guide.guidance.is_some());
+}
+
+/// ADR-0024: a warp ends the guiding, the pad's own but where it lands the player on the way.
+#[test]
+fn test_any_other_warp_leaves_the_way() {
+    let beyond = grunt((104, 172));
+    let [one, other] = pads();
+    let mut rig = labs((91, 172), &rooms(), &[], &[one, other, beyond.clone()]);
+    heard_to(&mut rig, &beyond);
+    step(&mut rig, &[(92, 172)]);
+    rig.field.visit.set(Some((0x08D20000, 0x60)));
+    step(&mut rig, &[(100, 170)]);
+    assert!(rig.nav.guide.guidance.is_none());
 }
 
 /// A sandy slope going down south, the one way up through a cliff across the chunk at z 170.
@@ -3418,6 +4266,82 @@ fn test_floor_over_floor_each_is_walked_as_itself_and_joined_by_the_stairs() {
     assert_eq!(last(&rig.backend), "12 south");
 }
 
+/// X's Poké Ball Factory: its walkway at 90 crosses over a belt at 18, and P's ways off the
+/// walkway were none, the belt carrying the player off it into nothing; the player stuck in the
+/// factory's east room heard "can't continue" for both doors up there (Khai, 2026-10-29, spike
+/// 259). A belt carries the player on its own floor, the ground's, and on no floor above it.
+#[test]
+fn test_a_walkway_over_a_conveyor_belt_is_walked_across_and_the_belt_carries_only_below() {
+    let grunt = Interactable {
+        height: Some(90.0),
+        ..somebody((89, 170), 0x08D269E8)
+    };
+    let mut rig = navigator(on(Field {
+        interactables: vec![grunt.clone()],
+        ..Field::new(0x136, (100, 170))
+    }));
+    {
+        let mut floors = rig.field.floors.borrow_mut();
+        for x in 89..101 {
+            floors.insert((x, 170), (None, Some(90.0)));
+        }
+        for z in 167..174 {
+            let upper = floors.get(&(95, z)).and_then(|floor| floor.1);
+            floors.insert((95, z), (Some(18.0), upper));
+        }
+    }
+    *rig.field.conveyors.borrow_mut() = (168..174).map(|z| ((95, z), pathfind::NORTH)).collect();
+    rig.field.level.set(Some(90.0));
+    rig.press(PATHFIND);
+    assert_eq!(said(&rig.backend), ["10 west"]);
+    walk_to(&rig, (95, 173));
+    rig.field.level.set(Some(18.0));
+    let below = Interactable {
+        cell: (95, 166),
+        height: Some(18.0),
+        ..grunt
+    };
+    *rig.field.r#where.borrow_mut() = Some(Field {
+        interactables: vec![below],
+        ..Field::new(0x136, (95, 173))
+    });
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "ride the belt 6 north");
+}
+
+/// X's Poké Ball Factory: the floor at (1, 20) is 36 under the switch's at (1, 21), and P's way
+/// stepped straight up it, "1 south, 15 north", Khai pressing south and hearing it again (Khai,
+/// 2026-10-29, spike 259). Along one floor a step rises no more than a stair's: the way goes up the
+/// ramp beside it.
+#[test]
+fn test_along_one_floor_a_step_up_a_wall_is_not_taken_and_a_ramp_beside_it_is() {
+    let grunt = Interactable {
+        height: Some(36.0),
+        ..somebody((98, 170), 0x08D269E8)
+    };
+    let mut rig = navigator(on(Field {
+        interactables: vec![grunt],
+        ..Field::new(0x136, (90, 170))
+    }));
+    {
+        let mut floors = rig.field.floors.borrow_mut();
+        for x in 90..96 {
+            floors.insert((x, 170), (Some(0.0), None));
+        }
+        for x in [96, 97] {
+            floors.insert((x, 170), (Some(36.0), None));
+        }
+        floors.insert((90, 171), (Some(0.0), None));
+        for x in 90..97 {
+            floors.insert((x, 172), (Some(6.0 * (x - 90) as f64), None));
+        }
+        floors.insert((96, 171), (Some(36.0), None));
+    }
+    rig.field.level.set(Some(0.0));
+    rig.press(PATHFIND);
+    assert_eq!(said(&rig.backend), ["2 south, 6 east, 2 north, 1 east"]);
+}
+
 /// x_tower_2 (spike 248): the Tower of Mastery's ramp curves round its statue, and P said each
 /// curve of it as a leg of its own, "4 south-east, 9 south, 5 south-west, 11 west", which Khai
 /// walked a key at a time, where one key held carries the player round. A run up a ramp is one
@@ -4065,6 +4989,23 @@ fn bound(mode: &str, key: &str) -> &'static str {
     keys[key].as_str()
 }
 
+/// ADR-0022 as amended 2026-10-29 (Orion): a screen's own keys are taken from Azahar only while
+/// it runs, so a number that is a button elsewhere stays one there.
+#[test]
+fn test_berry_pickers_number_row_is_taken_only_while_it_runs() {
+    let digits: HashSet<String> = "1234567890".chars().map(|c| c.to_string()).collect();
+    assert!(bound_keys(&DEFAULT_BINDINGS).is_disjoint(&digits));
+    assert_eq!(context_keys(&DEFAULT_CONTEXTS, Some(BERRY_PICKER)), digits);
+    assert_eq!(
+        "17890"
+            .chars()
+            .map(|key| DEFAULT_CONTEXTS[BERRY_PICKER][&key.to_string()].as_str())
+            .collect::<Vec<_>>(),
+        [BERRIES[0], BERRIES[6], POKEMON[0], POKEMON[1], POKEMON[2]]
+    );
+    assert!(context_keys(&DEFAULT_CONTEXTS, None).is_empty());
+}
+
 #[test]
 fn test_the_users_keys_map_to_the_actions() {
     assert_eq!(
@@ -4108,6 +5049,11 @@ fn test_the_users_keys_map_to_the_actions() {
         .map(str::to_string),
     );
     assert_eq!(bound_keys(&DEFAULT_BINDINGS), expected);
+    assert!(
+        !DEFAULT_BINDINGS[TOUCH]
+            .values()
+            .any(|action| action == DRAG)
+    );
     for mode in [LIST, DIRECTION, TOUCH] {
         assert_eq!(
             [",", "."].map(|key| bound(mode, key)),
@@ -4308,6 +5254,255 @@ fn test_the_way_is_said_again_once_the_camera_stops_somewhere_new() {
 
 /// For when the line was missed, and while the HP box is off the screen (ADR-0015; the
 /// user's keys, 2026-09-29). A key's answer interrupts.
+/// The touch screen, each held press kept (`core.touch.TouchScreen`), where Python's test gives the
+/// navigator a stand-in for touch mode: touch mode is a `TouchMode` here, given its targets.
+struct Holding {
+    touches: RefCell<Vec<(&'static str, i64, i64)>>,
+}
+
+impl crate::core::touch::TouchScreen for Holding {
+    fn tap(&self, _x: i64, _y: i64) -> Option<String> {
+        None
+    }
+
+    fn slide(&self, _path: &[(i64, i64)], _seconds: f64) -> Option<String> {
+        None
+    }
+
+    fn hold(&self, x: i64, y: i64) -> Option<String> {
+        self.touches.borrow_mut().push(("hold", x, y));
+        None
+    }
+
+    fn r#move(&self, x: i64, y: i64) {
+        self.touches.borrow_mut().push(("move", x, y));
+    }
+
+    fn release(&self) {
+        self.touches.borrow_mut().push(("release", 0, 0));
+    }
+}
+
+/// Shift stays down the whole drag, so Shift and J walks back as J does, where it would rename
+/// the speaker; Shift coming up lets go, and so does leaving touch mode (ADR-0009).
+///
+/// Python's stand-in records the actions asked of touch mode; here a `TouchMode` holding a
+/// Poké Puff and the Pokémon's stroke answers them, and its drag's touches say what was asked.
+#[test]
+fn test_while_a_touch_is_held_shift_keys_walk_and_letting_go_of_shift_lets_go() {
+    use crate::games::common::touch::{self, Target, TouchMode};
+
+    let backend = Rc::new(Recorder::default());
+    let held = Rc::new(Holding {
+        touches: RefCell::new(Vec::new()),
+    });
+    let targets = TouchMode::new(
+        Rc::new(|| {
+            Ok(vec![
+                Target::new(1, "Sweet Poké Puff", 95, 23, 97.0, 40.0),
+                Target::new(2, "stroke Pikachu", 160, 120, 0.0, 240.0),
+            ])
+        }),
+        Rc::new(|_line: &str| {}),
+        touch::ModeOptions {
+            screen: Some(held.clone()),
+            ..touch::ModeOptions::default()
+        },
+    );
+    let mut nav = Navigator::new(
+        Rc::new(FakeField::new(Some(town()), &[], &[], &[], &[])),
+        Rc::new(Speech::plain(backend.clone())),
+        Rc::new(|_line: &str| {}),
+        Options {
+            touch: Some(targets),
+            drags: Some(Rc::new(|| true)),
+            ..Options::default()
+        },
+    );
+    nav.press(MODE_TOGGLE).unwrap();
+    nav.press(MODE_TOGGLE).unwrap();
+    nav.press_key(SHIFT_DOWN).unwrap();
+    nav.press_key("shift+l").unwrap();
+    nav.press_key("shift+j").unwrap();
+    nav.press_key(SHIFT_UP).unwrap();
+    nav.press_key(SHIFT_UP).unwrap();
+    assert_eq!(
+        *held.touches.borrow(),
+        [
+            ("hold", 95, 23),
+            ("move", 160, 120),
+            ("move", 95, 23),
+            ("release", 0, 0)
+        ]
+    );
+    assert_eq!(last(&backend), "let go on Sweet Poké Puff");
+    nav.press_key(SHIFT_DOWN).unwrap();
+    backend.spoken.borrow_mut().clear();
+    nav.press(MODE_TOGGLE).unwrap();
+    assert_eq!(said(&backend), ["let go on Sweet Poké Puff", "list mode"]);
+    assert!(!nav.touch.as_ref().unwrap().holding());
+}
+
+/// A navigator in touch mode over a Poké Puff and the Pokémon's stroke, its drag's touches kept:
+/// the Rust stand-in for Python's `Holding`, which records the actions asked of touch mode.
+fn holding_navigator(
+    toggle: bool,
+    drags: Option<Rc<dyn Fn() -> bool>>,
+    bindings: Option<crate::games::common::field::keys::Bindings>,
+) -> (Navigator, Rc<Holding>, Rc<Recorder>) {
+    use crate::games::common::touch::{self, Target, TouchMode};
+
+    let backend = Rc::new(Recorder::default());
+    let held = Rc::new(Holding {
+        touches: RefCell::new(Vec::new()),
+    });
+    let targets = TouchMode::new(
+        Rc::new(|| {
+            Ok(vec![
+                Target::new(1, "Sweet Poké Puff", 95, 23, 97.0, 40.0),
+                Target::new(2, "stroke Pikachu", 160, 120, 0.0, 240.0),
+            ])
+        }),
+        Rc::new(|_line: &str| {}),
+        touch::ModeOptions {
+            screen: Some(held.clone()),
+            ..touch::ModeOptions::default()
+        },
+    );
+    let mut nav = Navigator::new(
+        Rc::new(FakeField::new(Some(town()), &[], &[], &[], &[])),
+        Rc::new(Speech::plain(backend.clone())),
+        Rc::new(|_line: &str| {}),
+        Options {
+            touch: Some(targets),
+            toggle,
+            drags,
+            bindings,
+            ..Options::default()
+        },
+    );
+    nav.press(MODE_TOGGLE).unwrap();
+    nav.press(MODE_TOGGLE).unwrap();
+    (nav, held, backend)
+}
+
+/// ADR-0009 as amended 2026-10-28 (Orion): in touch mode on a screen that drags, Pokémon-Amie's,
+/// Shift alone picks up and lets go as it comes up, or with `drag` "toggle" one press picks up and
+/// the next lets go; elsewhere Shift alone drags nothing, and touch mode keeps its keys with
+/// Shift.
+///
+/// Python's stand-in records the actions asked, DRAG and ITEM_NEXT; here the drag's touches say
+/// them: pressed on the move to the Pokémon, and let go.
+#[test]
+fn test_shift_alone_drags_on_the_screens_that_drag_held_or_tapped() {
+    for (drag, keys) in [
+        ("hold", vec![SHIFT_DOWN, "l", SHIFT_UP]),
+        (
+            "toggle",
+            vec![SHIFT_DOWN, SHIFT_UP, "l", SHIFT_DOWN, SHIFT_UP],
+        ),
+    ] {
+        let amie = Rc::new(Slot::new(true));
+        let drags: Rc<dyn Fn() -> bool> = {
+            let amie = amie.clone();
+            Rc::new(move || amie.get())
+        };
+        let (mut nav, held, backend) = holding_navigator(drag == "toggle", Some(drags), None);
+        for key in keys {
+            nav.press_key(key).unwrap();
+        }
+        let touched = [("hold", 95, 23), ("move", 160, 120), ("release", 0, 0)];
+        assert_eq!(*held.touches.borrow(), touched, "{drag}");
+        assert!(
+            last(&backend) == "let go on stroke Pikachu" && !nav.touch.as_ref().unwrap().holding(),
+            "{drag}"
+        );
+        amie.set(false);
+        nav.press_key(SHIFT_DOWN).unwrap();
+        nav.press_key(SHIFT_UP).unwrap();
+        assert!(
+            *held.touches.borrow() == touched && !nav.touch.as_ref().unwrap().holding(),
+            "{drag}"
+        );
+    }
+}
+
+/// ADR-0009 as amended 2026-10-29 (Orion): a player may bind drag to a key of their own, held or
+/// tapped as `drag` says, with Shift or without; where nothing drags it says so, a key the player
+/// chose that would otherwise be heard doing nothing.
+#[test]
+fn test_a_key_bound_to_drag_drags_as_shift_alone_does() {
+    for (drag, key, keys) in [
+        ("hold", "d", vec!["d", "l", "d up"]),
+        ("toggle", "d", vec!["d", "d up", "l", "d", "d up"]),
+        ("hold", "shift+d", vec!["shift+d", "shift+l", "shift+d up"]),
+        (
+            "toggle",
+            "shift+d",
+            vec!["shift+d", "shift+d up", "shift+l", "shift+d"],
+        ),
+    ] {
+        let amie = Rc::new(Slot::new(true));
+        let drags: Rc<dyn Fn() -> bool> = {
+            let amie = amie.clone();
+            Rc::new(move || amie.get())
+        };
+        let mut bindings = DEFAULT_BINDINGS.clone();
+        bindings
+            .get_mut(TOUCH)
+            .unwrap()
+            .insert(key.to_string(), DRAG.to_string());
+        let (mut nav, held, backend) =
+            holding_navigator(drag == "toggle", Some(drags), Some(bindings));
+        for each in &keys {
+            nav.press_key(each).unwrap();
+        }
+        let touched = [("hold", 95, 23), ("move", 160, 120), ("release", 0, 0)];
+        assert_eq!(*held.touches.borrow(), touched, "{keys:?}");
+        assert!(
+            last(&backend) == "let go on stroke Pikachu" && !nav.touch.as_ref().unwrap().holding(),
+            "{keys:?}"
+        );
+        amie.set(false);
+        nav.press_key(key).unwrap();
+        nav.press_key(&format!("{key} up")).unwrap();
+        assert!(
+            *held.touches.borrow() == touched && last(&backend) == "nothing to drag",
+            "{keys:?}"
+        );
+    }
+}
+
+/// A press is never left down (ADR-0009): picked up on a screen that drags, it is let go by Shift
+/// however the screen has changed since, held or tapped; and with `drag` "toggle" the tap key lets
+/// go too, as it taps.
+#[test]
+fn test_a_drag_is_let_go_after_its_screen_has_gone() {
+    for (drag, keys) in [
+        ("hold", vec![SHIFT_DOWN, "l", SHIFT_UP]),
+        ("toggle", vec![SHIFT_DOWN, SHIFT_UP, "l", SHIFT_DOWN]),
+        ("toggle", vec![SHIFT_DOWN, SHIFT_UP, "l", "u"]),
+    ] {
+        let dragging = Rc::new(Slot::new(true));
+        let drags: Rc<dyn Fn() -> bool> = {
+            let dragging = dragging.clone();
+            Rc::new(move || dragging.get())
+        };
+        let (mut nav, held, backend) = holding_navigator(drag == "toggle", Some(drags), None);
+        nav.press_key(keys[0]).unwrap();
+        dragging.set(false);
+        for key in &keys[1..] {
+            nav.press_key(key).unwrap();
+        }
+        assert!(
+            *held.touches.borrow() == [("hold", 95, 23), ("move", 160, 120), ("release", 0, 0)]
+                && !nav.touch.as_ref().unwrap().holding(),
+            "{keys:?}"
+        );
+        assert_eq!(last(&backend), "let go on stroke Pikachu", "{keys:?}");
+    }
+}
+
 #[test]
 fn test_r_says_our_side_again_and_shift_r_the_enemys() {
     let backend = Rc::new(Recorder::default());

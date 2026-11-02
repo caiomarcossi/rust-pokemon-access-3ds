@@ -17,6 +17,7 @@ use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
 use crate::games::common::field::keys::{ITEM_NEXT, MODE_TOGGLE, PATHFIND};
 use crate::games::common::field::things::WARP_SOURCE;
+use crate::games::common::session::Ways;
 use crate::games::common::touch::Target;
 use crate::games::gen6::apps::{BATTLE, DEMO, FIELD};
 use crate::games::gen6::field::mapblock;
@@ -143,6 +144,51 @@ fn test_the_place_is_said_on_arriving_and_not_on_walking_into_a_building() {
     town.model(0, TOWN, PLAYER_INDEX, 0xAC, (99, 150));
     made.poll_field().unwrap();
     assert_eq!(backend.spoken(), ["Littleroot Town", "Route 101"]);
+}
+
+/// ADR-0041: what P says of each thing listed is logged where a tape replay asks for it, read
+/// inside what it gives; a recording and a player's run log none (Orion, 2026-10-29).
+#[test]
+fn test_a_tape_replay_logs_ps_ways_at_each_listing_and_any_other_run_never() {
+    let town = Town::new();
+    let entered: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+    let aside: Ways = {
+        let entered = entered.clone();
+        Rc::new(move |inside: &mut dyn FnMut() -> crate::py::Result<()>| {
+            entered.borrow_mut().push(true);
+            inside()
+        })
+    };
+    let made = |ways: Option<Ways>| -> Vec<String> {
+        let logged: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let log: Log = {
+            let logged = logged.clone();
+            Rc::new(move |line: &str| logged.borrow_mut().push(line.to_string()))
+        };
+        let profile = Gen6Profile::new(
+            Phased::new(town.memory.clone()),
+            Rc::new(ClassNames::new(town.memory.clone(), CODE)),
+            Rc::new(Speech::plain(Recorder::new())),
+            log,
+            oras::game(),
+            Options {
+                text: Rc::new(GameText::new(places(), trainers())),
+                ways,
+                ..Options::default()
+            },
+        );
+        profile.set_field(town.reader.clone());
+        town.reader.track(&town.found()).unwrap();
+        profile.poll_field().unwrap();
+        logged
+            .borrow()
+            .iter()
+            .filter(|line| line.starts_with("field way to "))
+            .cloned()
+            .collect()
+    };
+    assert!(!made(Some(aside)).is_empty() && *entered.borrow() == [true]);
+    assert_eq!(made(None), Vec::<String>::new());
 }
 
 /// `[pa3ds.navigation] guide_to_hidden`, on by default (Orion, movie26): a find, not every
@@ -291,6 +337,23 @@ fn test_the_roms_door_name_is_a_doors_and_never_a_signs() {
     assert_eq!(named.place(TOWN, 0), None);
 }
 
+/// Khai, 2026-10-28: Lumiose's five gates were each "warp to Lumiose Gate".
+#[test]
+#[allow(clippy::identity_op)]
+fn test_a_warp_into_a_gate_is_called_the_gate_and_the_place_beyond_it() {
+    let town = Town::new();
+    let named = names(&[]);
+    let text = GameText {
+        gates: IndexMap::from([((TOWN, 0), (170, 204))]),
+        ..GameText::new(places(), trainers())
+    };
+    profile(&town, text, Some(named.clone()), no_log());
+    assert_eq!(
+        named.place(TOWN, WARP_SOURCE | 0).as_deref(),
+        Some("Littleroot Town to Route 101")
+    );
+}
+
 /// The user, 2026-09-24: nothing said the gap north of Littleroot leads to Route 101. The
 /// place is the zone table's index for each side and the ROM's word for it; the house behind the
 /// first door shares the town's place, and the second door's zone has no place at all.
@@ -389,21 +452,22 @@ fn test_a_replay_logs_touch_modes_targets_as_they_change_and_a_players_run_never
                 ..Options::default()
             },
         );
-        // Python's test puts its own `touch` in; here the navigator's is given the targets.
+        // Python's test puts its own `touch` in; here the navigator's touch mode is given the
+        // targets.
         let offering = offered.clone();
         profile
             .navigator
             .borrow_mut()
             .touch
             .as_mut()
-            .expect("touch targets")
-            .given = Some(Rc::new(move || {
-            offering
+            .expect("touch mode")
+            .targets = Rc::new(move || {
+            Ok(offering
                 .borrow()
                 .iter()
                 .map(|name| Target::new(0, name, 0, 0, 0.0, 0.0))
-                .collect()
-        }));
+                .collect())
+        });
         (profile, logged)
     };
     let touched = |logged: &Rc<RefCell<Vec<String>>>| -> Vec<String> {

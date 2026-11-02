@@ -1,11 +1,15 @@
 //! Touch mode: the bottom screen's touch targets, walked by name, and a tap on the one chosen.
 //!
-//! The PokéNav Plus is touched, never walked with a cursor (docs/plans/pokenav-and-touch.md). Each
+//! The PokéNav Plus is touched, never walked with a cursor (ADR-0009). Each
 //! of its buttons is a touch area, an `nw::lyt::Bounding`, which pa3ds finds and places as it does
 //! the PC Box's slots (spike 129); so is every other screen's. In touch mode the navigation keys
 //! walk the touch areas drawn on the bottom screen, in reading order, row by row, saying each by
 //! name; and a key taps the one chosen, through `pa3ds.core.touch` (ADR-0009, amended 2026-10-01:
-//! the one thing pa3ds does to the game, on the player's key, on the target it has just named).
+//! the one thing pa3ds does to the game, on the player's key, on the target it has just named). Or,
+//! on a screen that drags, Shift alone holds a press on it, a **drag** (`DRAG`), and the press goes
+//! with each target the keys choose after, until it is let go (`drop`): Pokémon-Amie's Poké Puffs
+//! are dragged to the Pokémon (ADR-0009). A game's profile says which screens need a touch at all
+//! (`offered`): on the rest, which the game's buttons work, touch mode has nothing to touch.
 //!
 //! A touch area is named by, in this order (spike 171):
 //!
@@ -38,7 +42,8 @@
 //! (or_area_nav).
 //!
 //! Bound by:
-//! - ADR-0009: a tap only on the player's key, and only on the target just named.
+//! - ADR-0009: a tap, or a drag, only on the player's keys, only on targets just named, and only
+//!   on the screens that need a touch.
 //! - ADR-0037: the DexNav's icons are offered and said caught or not, though the game switches off
 //!   those not caught.
 
@@ -48,6 +53,8 @@ use std::rc::Rc;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::core::binary::{f32, u32};
+use crate::core::config::Touch;
+use crate::core::touch::TouchScreen;
 use crate::core::words::own;
 use crate::games::common::layout::Layouts;
 use crate::games::common::layout_file::LayoutFile;
@@ -69,19 +76,39 @@ pub const ITEM_READ: &str = "item read";
 pub const ROW_PREVIOUS: &str = "row previous";
 pub const ROW_NEXT: &str = "row next";
 pub const TAP: &str = "tap";
+/// Hold a press on the target chosen, carried to each target the keys choose until `drop`: Shift
+/// alone's, bound to no key (`Navigator.press_key`).
+pub const DRAG: &str = "drag";
 /// What the keys do in touch mode; the names are the navigation keys' own where they match.
 ///
 /// A `frozenset` in Python, only ever tested for membership.
-pub const ACTIONS: [&str; 6] = [
+pub const ACTIONS: [&str; 7] = [
     ITEM_PREVIOUS,
     ITEM_NEXT,
     ITEM_READ,
     ROW_PREVIOUS,
     ROW_NEXT,
     TAP,
+    DRAG,
 ];
 /// Said where the bottom screen has nothing to touch.
 pub const NOTHING: &str = "touch-nothing";
+/// Said by a key bound to drag where nothing drags.
+pub const NO_DRAG: &str = "touch-no-drag";
+pub const HOLDING: &str = "touch-holding";
+pub const DROPPED: &str = "touch-dropped";
+/// How long a drag made as it is let go takes at full speed (`delayed`), a third pressed where it
+/// was picked up, a third sliding, a third on the target, and as much longer as the game runs
+/// slower (`pace`): a player lowers Azahar's speed limit for a higher score. Orion asked for it
+/// shorter than the first 0.6 s (2026-10-29), and in rounds played live by touch mode's keys
+/// (spike 260's `--keys`) it fed 32 berries of 33 drags at 0.6 s, 31 of 35 at 0.3, 42 of 46 at
+/// 0.15, the quicker giving the more before each Pokémon left, and 12 of 31 at 0.05, where each
+/// third is a game frame and a half.
+pub const DROP_SECONDS: f64 = 0.15;
+/// `[pa3ds.touch]` as it ships.
+pub fn default_touch() -> Touch {
+    Touch::default()
+}
 /// How far across its width a pane's place is, by its anchor: left, centre, right.
 pub const ANCHOR: [f64; 3] = [0.0, 0.5, 1.0];
 
@@ -104,6 +131,9 @@ pub struct Target {
     pub path: Vec<(i64, i64)>,
     /// How long the slide along `path` takes.
     pub seconds: f64,
+    /// Where a drag carries a press to on it, where not its middle: Amie's Pokémon takes a puff
+    /// at its mouth (`amie.MOUTH`).
+    pub drop: Option<(i64, i64)>,
 }
 
 impl Target {
@@ -120,6 +150,7 @@ impl Target {
             root: 0,
             path: Vec::new(),
             seconds: 0.0,
+            drop: None,
         }
     }
 }
@@ -132,8 +163,6 @@ pub type TextOf = Rc<dyn Fn(i64) -> Result<String>>;
 pub type ImageOf = Rc<dyn Fn(i64) -> Result<Option<String>>>;
 /// `Callable[[int], LayoutFile | None]`: a layout's root -> the file it was built from.
 pub type FileOf = Rc<dyn Fn(i64) -> Option<Rc<LayoutFile>>>;
-/// `Callable[[int, int], str | None]`: tap a pixel of the touch screen.
-pub type Tap = Rc<dyn Fn(i64, i64) -> Option<String>>;
 /// `Callable[[float, float], None]`: sound where a target is.
 pub type Tone = Rc<dyn Fn(f64, f64)>;
 /// `Callable[[int], str | None]`: what a picture the game fills in as it runs draws. It reads
@@ -152,10 +181,41 @@ pub type SaidOff = Rc<dyn Fn(i64) -> Result<bool>>;
 /// `Callable[[], Mapping[str, str]]`: the AreaNav's map's touch areas by pane name -> the place
 /// each is. It reads memory.
 pub type Places = Rc<dyn Fn() -> Result<Rc<IndexMap<String, String>>>>;
-/// `Callable[[Sequence[tuple[int, int]], float], str | None]`: drag a press along a path.
-pub type Slide = Rc<dyn Fn(&[(i64, i64)], f64) -> Option<String>>;
 /// `Callable[[], list[Target]]`: targets no touch area draws. It reads memory.
 pub type Gestures = Rc<dyn Fn() -> Result<Vec<Target>>>;
+/// `Callable[[], Mapping[int, str]]`: the pictures a screen offers as targets of their own, by
+/// pane with their names. It reads memory.
+pub type Pictured = Rc<dyn Fn() -> Result<IndexMap<i64, String>>>;
+
+/// `Callable[[], list[Target]]`: the targets on the bottom screen now, in reading order, as touch
+/// mode walks them (`TouchTargets.targets`). It reads memory.
+pub type Targets = Rc<dyn Fn() -> Result<Vec<Target>>>;
+
+/// `TouchMode.__init__`'s keyword arguments, each as the Python defaults it: set what differs
+/// with `..ModeOptions::default()`.
+pub struct ModeOptions {
+    pub screen: Option<Rc<dyn TouchScreen>>,
+    pub tone: Option<Tone>,
+    pub settings: Touch,
+    /// None is never.
+    pub delayed: Option<Rc<dyn Fn() -> bool>>,
+    pub sound: Option<Rc<dyn Fn(bool)>>,
+    /// None is full speed, 1.
+    pub pace: Option<Rc<dyn Fn() -> f64>>,
+}
+
+impl Default for ModeOptions {
+    fn default() -> Self {
+        ModeOptions {
+            screen: None,
+            tone: None,
+            settings: default_touch(),
+            delayed: None,
+            sound: None,
+            pace: None,
+        }
+    }
+}
 
 /// `TouchTargets.__init__`'s keyword arguments, each as the Python defaults it: set what differs
 /// with `..Options::default()`.
@@ -163,126 +223,92 @@ pub type Gestures = Rc<dyn Fn() -> Result<Vec<Target>>>;
 pub struct Options {
     /// None is `{}`.
     pub images: Option<IndexMap<String, String>>,
-    pub tap: Option<Tap>,
-    pub tone: Option<Tone>,
     pub picture_name: Option<PictureName>,
     pub lists: Option<Lists>,
     pub idle: Option<Idle>,
-    pub slide: Option<Slide>,
     pub gestures: Option<Gestures>,
+    pub pictured: Option<Pictured>,
     pub off: Option<Off>,
     pub said_off: Option<SaidOff>,
     pub places: Option<Places>,
+    pub offered: Option<Rc<dyn Fn() -> bool>>,
 }
 
-/// The bottom screen's touch targets, and the one touch mode is on.
-pub struct TouchTargets {
-    layouts: Rc<Layouts>,
-    on_screen: OnScreen,
-    /// A TextBox's words, shown or not.
-    text_of: TextOf,
-    /// The file of its layout's archive a picture draws now, or None.
-    image_of: ImageOf,
-    /// A layout's root -> the file it was built from, or None where it is not known.
-    file_of: FileOf,
+/// The walk over the bottom screen's touch targets: the one chosen, a drag picked up and the
+/// press held, and a tap, a slide or a drag on the target just named (ADR-0009).
+pub struct TouchMode {
+    /// The targets on the bottom screen now, in reading order (`TouchTargets.targets`). A test
+    /// puts its own in, as Python's puts its own touch mode in the profile.
+    pub(crate) targets: Targets,
     log: Log,
-    images: IndexMap<String, String>,
-    /// Tap a pixel of the touch screen; a line saying why not, or None once sent.
-    tap: Option<Tap>,
+    /// The touch screen a tap, a slide and a drag press, or None where pa3ds takes no keys
+    /// and touches nothing, as in a replay.
+    screen: Option<Rc<dyn TouchScreen>>,
     /// Sound where a target is, across and down the screen as shares of it (`core.tones`).
     tone: Option<Tone>,
-    /// The game's word for what a picture the game fills in as it runs draws, or None.
-    picture_name: Option<PictureName>,
-    /// The labels of the list windows on screen: a Yes and No the player must answer first.
-    lists: Option<Lists>,
-    /// The works of the layouts whose buttons take no tap now (`Buttons.idle`).
-    idle: Option<Idle>,
-    /// Drag a press along a path of the touch screen over so many seconds.
-    slide: Option<Slide>,
-    /// Targets a screen offers that no touch area draws, each a stroke: Pokémon-Amie's
-    /// Pokémon, stroked by sliding over it (spike 200).
-    gestures: Option<Gestures>,
-    /// (work, pane name) of the buttons switched off now, which take no tap (`Buttons.off`).
-    off: Option<Off>,
-    /// Whether a picture's button is offered though switched off: the DexNav switches off the
-    /// icon of a species not caught, which it cannot search for, and the species is said all the
-    /// same (ADR-0037).
-    said_off: Option<SaidOff>,
-    /// The AreaNav's map's touch areas by pane name -> the place each is, while the map is the
-    /// screen's and not the field's window onto it; none otherwise.
-    places: Option<Places>,
+    /// Whether the screen drags only as the drag is let go, straight from where it was picked up
+    /// to where the keys chose: Berry Picker, where a berry carried over a Pokémon wanting
+    /// another sends it off (spike 260). Elsewhere the press goes with the keys, as a Poké Puff
+    /// must, held at the Pokémon's mouth until it has been eaten (spike 257).
+    delayed: Rc<dyn Fn() -> bool>,
+    /// A sound for picking up a drag, with True, and letting go of it, played in place of saying
+    /// "holding" and "let go on", which slowed a timed game (`[pa3ds.audio] feedback_sounds`,
+    /// Orion, 2026-10-28); None says them.
+    sound: Option<Rc<dyn Fn(bool)>>,
+    /// How fast the game runs beside full speed, which a drag made on letting go is timed by
+    /// (`DROP_SECONDS`): Berry Picker's clock says (`berry_picker.BerryPicker.speed`).
+    pace: Rc<dyn Fn() -> f64>,
+    /// `[pa3ds.touch]`: whether the keys go round from the last target to the first and the
+    /// bottom row to the top, or stop at the ends (`wrap`), and whether J and L go on into the
+    /// next row at a row's end, or stay in their row (`next_row`).
+    settings: Touch,
+    /// The target picked up to drag, while one is.
+    picked: Option<Target>,
+    /// The target the keys have chosen to drag it to, while one is picked up.
+    over: Option<Target>,
+    /// Whether the press is down: from the first move away from the target picked up, where the
+    /// screen does not drag only on letting go.
+    pressed: bool,
     chosen: Option<i64>,
     /// Highest layer at the last key, so a menu opening takes focus only once.
     front_layer: Option<i64>,
-    /// Touch area -> what it was last called (rule 4).
-    named: IndexMap<i64, (String, HashSet<i64>)>,
-    unnamed: HashSet<i64>,
-    groups: IndexMap<i64, Vec<i64>>,
-    /// A walk's buttons and panes' middles (None where not laid out), each found once: the Box's
-    /// touch areas hanging from its root measured its every pane each, 34,000 times a walk
-    /// (movie22).
-    middles: IndexMap<i64, Option<(f64, f64)>>,
-    /// The targets a test gives in place of `targets`' walk, as Python's test overrides the
-    /// method in a subclass.
-    #[cfg(test)]
-    pub(crate) given: Option<Rc<dyn Fn() -> Vec<Target>>>,
 }
 
-impl TouchTargets {
-    pub fn new(
-        layouts: Rc<Layouts>,
-        on_screen: OnScreen,
-        text_of: TextOf,
-        image_of: ImageOf,
-        file_of: FileOf,
-        log: Log,
-        options: Options,
-    ) -> Self {
-        let Options {
-            images,
-            tap,
+impl TouchMode {
+    pub fn new(targets: Targets, log: Log, options: ModeOptions) -> Self {
+        let ModeOptions {
+            screen,
             tone,
-            picture_name,
-            lists,
-            idle,
-            slide,
-            gestures,
-            off,
-            said_off,
-            places,
+            settings,
+            delayed,
+            sound,
+            pace,
         } = options;
-        TouchTargets {
-            layouts,
-            on_screen,
-            text_of,
-            image_of,
-            file_of,
+        TouchMode {
+            targets,
             log,
-            images: images.unwrap_or_default(),
-            tap,
+            screen,
             tone,
-            picture_name,
-            lists,
-            idle,
-            slide,
-            gestures,
-            off,
-            said_off,
-            places,
+            delayed: delayed.unwrap_or_else(|| Rc::new(|| false)),
+            sound,
+            pace: pace.unwrap_or_else(|| Rc::new(|| 1.0)),
+            settings,
+            picked: None,
+            over: None,
+            pressed: false,
             chosen: None,
             front_layer: None,
-            named: IndexMap::new(),
-            unnamed: HashSet::new(),
-            groups: IndexMap::new(),
-            middles: IndexMap::new(),
-            #[cfg(test)]
-            given: None,
         }
+    }
+
+    /// The targets on the bottom screen now, in reading order, as the walk has them.
+    pub fn targets(&self) -> Result<Vec<Target>> {
+        (self.targets)()
     }
 
     /// Touch mode coming on: the first target, as a menu opening says the item it is on.
     pub fn start(&mut self) -> Result<String> {
-        let found = self.targets()?;
+        let found = (self.targets)()?;
         let first = front_target(&found);
         self.chosen = first.map(|target| target.pane);
         self.front_layer = first.map(|target| target.layer);
@@ -297,7 +323,7 @@ impl TouchTargets {
     /// Nothing is tapped that has not just been named: with nothing chosen, or the one chosen
     /// gone from the screen, any key chooses the first target and says it.
     pub fn press(&mut self, action: &str) -> Result<String> {
-        let found = self.targets()?;
+        let found = (self.targets)()?;
         if found.is_empty() {
             self.chosen = None;
             self.front_layer = None;
@@ -310,12 +336,38 @@ impl TouchTargets {
             Some(target.pane) == self.chosen && (!changed || target.layer == first.layer)
         }) else {
             self.chosen = Some(first.pane);
+            self.carry(first);
             return Ok(self.said(first));
         };
+        if action == DRAG {
+            let target = found[at].clone();
+            if self.picked.is_some() {
+                return Ok(String::new());
+            }
+            if self.screen.is_none() {
+                return Ok(own("touch-off", &[]));
+            }
+            // Nothing is pressed until the keys choose another target: Shift pressed and let go
+            // alone, as to pause a screen reader, touches nothing (ADR-0009).
+            self.picked = Some(target.clone());
+            self.over = Some(target.clone());
+            (self.log)(&format!(
+                "touch: pick up {} at ({}, {})",
+                target.name, target.x, target.y
+            ));
+            if let Some(sound) = &self.sound {
+                sound(true);
+                return Ok(String::new());
+            }
+            return Ok(own(HOLDING, &[("target", &target.name)]));
+        }
+        if action == TAP && self.picked.is_some() {
+            return Ok(String::new());
+        }
         if action == TAP {
             let target = &found[at];
             if !target.path.is_empty() {
-                let Some(slide) = &self.slide else {
+                let Some(screen) = &self.screen else {
                     return Ok(own("touch-off", &[]));
                 };
                 let path: Vec<String> = target
@@ -328,32 +380,149 @@ impl TouchTargets {
                     target.name,
                     path.join(", ")
                 ));
-                return Ok(slide(&target.path, target.seconds).unwrap_or_default());
+                return Ok(screen
+                    .slide(&target.path, target.seconds)
+                    .unwrap_or_default());
             }
-            let Some(tap) = &self.tap else {
+            let Some(screen) = &self.screen else {
                 return Ok(own("touch-off", &[]));
             };
             (self.log)(&format!(
                 "touch: tap {} at ({}, {})",
                 target.name, target.x, target.y
             ));
-            return Ok(tap(target.x, target.y).unwrap_or_default());
+            return Ok(screen.tap(target.x, target.y).unwrap_or_default());
         }
-        if action == ITEM_NEXT {
-            at = py::modulo(at as i64 + 1, found.len() as i64) as usize;
-        } else if action == ITEM_PREVIOUS {
-            at = py::modulo(at as i64 - 1, found.len() as i64) as usize;
-        } else if action == ROW_NEXT || action == ROW_PREVIOUS {
-            let lines = rows(&found);
-            let row = lines
+        let before = found[at].clone();
+        let lines = rows(&found);
+        let row = lines
+            .iter()
+            .position(|members| members.contains(&at))
+            .expect("every target is in a row");
+        if action == ITEM_NEXT || action == ITEM_PREVIOUS {
+            // The whole list in reading order, or with `next_row` off the row alone; past its
+            // end, round to the other or, with `wrap` off, stay (`[pa3ds.navigation]`).
+            let walked: Vec<usize> = if self.settings.next_row {
+                (0..found.len()).collect()
+            } else {
+                lines[row].clone()
+            };
+            let step = walked
                 .iter()
-                .position(|members| members.contains(&at))
-                .expect("every target is in a row");
-            let step = if action == ROW_NEXT { 1 } else { -1 };
-            at = lines[py::modulo(row as i64 + step, lines.len() as i64) as usize][0];
+                .position(|&i| i == at)
+                .expect("the target chosen is among those walked") as i64
+                + if action == ITEM_NEXT { 1 } else { -1 };
+            at = walked[stepped(step, walked.len() as i64, self.settings.wrap) as usize];
+        } else if action == ROW_NEXT || action == ROW_PREVIOUS {
+            // Straight up or down, to the nearest across: a grid's column kept (Orion,
+            // 2026-10-26, Tile Puzzle).
+            let x = found[at].x;
+            let row = stepped(
+                row as i64 + if action == ROW_NEXT { 1 } else { -1 },
+                lines.len() as i64,
+                self.settings.wrap,
+            );
+            at = *lines[row as usize]
+                .iter()
+                .min_by_key(|&&i| (found[i].x - x).abs())
+                .expect("a row has a target");
         }
         self.chosen = Some(found[at].pane);
+        if found[at].pane != before.pane {
+            self.carry(&found[at]);
+        }
         Ok(self.said(&found[at]))
+    }
+
+    /// Whether a target is picked up to drag (`DRAG`), pressed yet or not.
+    pub fn holding(&self) -> bool {
+        self.picked.is_some()
+    }
+
+    /// Let go of the target `DRAG` picked up, where the keys chose, with the line to say; ""
+    /// with none. Where the screen drags only on letting go (`delayed`), the drag is made now,
+    /// from the target picked up straight to the one chosen, or not at all on the same one.
+    pub fn drop(&mut self) -> String {
+        let (picked, over, pressed) = (self.picked.take(), self.over.take(), self.pressed);
+        self.pressed = false;
+        let (Some(picked), Some(over)) = (picked, over) else {
+            return String::new();
+        };
+        if pressed && let Some(screen) = &self.screen {
+            screen.release();
+            (self.log)(&format!("touch: let go on {}", over.name));
+        } else if (self.delayed)() && over.pane != picked.pane {
+            return self.give(&picked, &over);
+        }
+        self.dropped(&over)
+    }
+
+    /// Drag from one target straight to another and let go, with the line to say, as a screen
+    /// that drags only on letting go has it (`delayed`): Berry Picker's keys, a berry's and then a
+    /// Pokémon's, give it this way (ADR-0009 as amended 2026-10-29).
+    pub fn give(&self, picked: &Target, over: &Target) -> String {
+        let Some(screen) = &self.screen else {
+            return own("touch-off", &[]);
+        };
+        let (x, y) = over.drop.unwrap_or((over.x, over.y));
+        let path = [(picked.x, picked.y), (picked.x, picked.y), (x, y), (x, y)];
+        let listed: Vec<String> = path.iter().map(|(x, y)| format!("({x}, {y})")).collect();
+        (self.log)(&format!(
+            "touch: drag {} to {} along [{}]",
+            picked.name,
+            over.name,
+            listed.join(", ")
+        ));
+        if let Some(why) = screen.slide(&path, DROP_SECONDS / (self.pace)())
+            && !why.is_empty()
+        {
+            return why;
+        }
+        self.dropped(over)
+    }
+
+    /// The sound of letting go, or where there is none the words.
+    fn dropped(&self, over: &Target) -> String {
+        if let Some(sound) = &self.sound {
+            sound(false);
+            return String::new();
+        }
+        own(DROPPED, &[("target", &over.name)])
+    }
+
+    /// Take what was picked up on to the target the keys have just chosen: pressed on the first
+    /// such move, and slid from target to target after; or, where the screen drags only on
+    /// letting go (`delayed`), nothing touched until then.
+    fn carry(&mut self, target: &Target) {
+        let (Some(picked), Some(over), Some(screen)) = (&self.picked, &self.over, &self.screen)
+        else {
+            return;
+        };
+        if target.pane == over.pane {
+            return;
+        }
+        let (picked, screen) = (picked.clone(), screen.clone());
+        self.over = Some(target.clone());
+        if (self.delayed)() {
+            (self.log)(&format!("touch: choose {}", target.name));
+            return;
+        }
+        if !self.pressed {
+            if let Some(why) = screen.hold(picked.x, picked.y)
+                && !why.is_empty()
+            {
+                (self.log)(&format!("touch: could not hold {}: {why}", picked.name));
+                return;
+            }
+            self.pressed = true;
+            (self.log)(&format!(
+                "touch: hold {} at ({}, {})",
+                picked.name, picked.x, picked.y
+            ));
+        }
+        let (x, y) = target.drop.unwrap_or((target.x, target.y));
+        screen.r#move(x, y);
+        (self.log)(&format!("touch: carry to {} at ({x}, {y})", target.name));
     }
 
     /// A target's name, with its tone, as the key chooses it.
@@ -366,12 +535,111 @@ impl TouchTargets {
         }
         target.name.clone()
     }
+}
+
+/// The bottom screen's touch targets, in reading order.
+pub struct TouchTargets {
+    layouts: Rc<Layouts>,
+    on_screen: OnScreen,
+    /// A TextBox's words, shown or not.
+    text_of: TextOf,
+    /// The file of its layout's archive a picture draws now, or None.
+    image_of: ImageOf,
+    /// A layout's root -> the file it was built from, or None where it is not known.
+    file_of: FileOf,
+    log: Log,
+    images: IndexMap<String, String>,
+    /// The game's word for what a picture the game fills in as it runs draws, or None.
+    picture_name: Option<PictureName>,
+    /// The labels of the list windows on screen: a Yes and No the player must answer first.
+    lists: Option<Lists>,
+    /// The works of the layouts whose buttons take no tap now (`Buttons.idle`).
+    idle: Option<Idle>,
+    /// Targets a screen offers at points no pane of the bottom screen places: Pokémon-Amie's
+    /// Pokémon, stroked by sliding over it (spike 200), a round's goals, shot from the bottom
+    /// screen, and Berry Picker's Pokémon.
+    gestures: Option<Gestures>,
+    /// The pictures a screen offers as targets of their own, where no touch area holds them,
+    /// by pane with their names: Super Training's training bags and a message's ▼ waiting for a
+    /// tap. Placed and left out as a touch area is (`_pictures`).
+    pictured: Option<Pictured>,
+    /// (work, pane name) of the buttons switched off now, which take no tap (`Buttons.off`).
+    off: Option<Off>,
+    /// Whether a picture's button is offered though switched off: the DexNav switches off the
+    /// icon of a species not caught, which it cannot search for, and the species is said all the
+    /// same (ADR-0037).
+    said_off: Option<SaidOff>,
+    /// The AreaNav's map's touch areas by pane name -> the place each is, while the map is the
+    /// screen's and not the field's window onto it; none otherwise.
+    places: Option<Places>,
+    /// Whether the screen up now needs a touch: none is offered on one the game's buttons work
+    /// (`gen6.profile.TOUCHED`); None offers them everywhere.
+    offered: Option<Rc<dyn Fn() -> bool>>,
+    /// A layout's root -> the names of its buttons that were a list's labels while it was up.
+    listed: IndexMap<i64, HashSet<String>>,
+    /// Touch area -> what it was last called (rule 4), and the panes its button held then.
+    named: IndexMap<i64, (String, HashSet<i64>)>,
+    unnamed: HashSet<i64>,
+    groups: IndexMap<i64, Vec<i64>>,
+    /// A walk's buttons and panes' middles (None where not laid out), each found once: the Box's
+    /// touch areas hanging from its root measured its every pane each, 34,000 times a walk
+    /// (movie22).
+    middles: IndexMap<i64, Option<(f64, f64)>>,
+}
+
+impl TouchTargets {
+    pub fn new(
+        layouts: Rc<Layouts>,
+        on_screen: OnScreen,
+        text_of: TextOf,
+        image_of: ImageOf,
+        file_of: FileOf,
+        log: Log,
+        options: Options,
+    ) -> Self {
+        let Options {
+            images,
+            picture_name,
+            lists,
+            idle,
+            gestures,
+            pictured,
+            off,
+            said_off,
+            places,
+            offered,
+        } = options;
+        TouchTargets {
+            layouts,
+            on_screen,
+            text_of,
+            image_of,
+            file_of,
+            log,
+            images: images.unwrap_or_default(),
+            picture_name,
+            lists,
+            idle,
+            gestures,
+            pictured,
+            off,
+            said_off,
+            places,
+            offered,
+            listed: IndexMap::new(),
+            named: IndexMap::new(),
+            unnamed: HashSet::new(),
+            groups: IndexMap::new(),
+            middles: IndexMap::new(),
+        }
+    }
 
     /// Every touch area drawn on the bottom screen that can be named, in reading order.
     pub fn targets(&mut self) -> Result<Vec<Target>> {
-        #[cfg(test)]
-        if let Some(given) = &self.given {
-            return Ok(given());
+        if let Some(offered) = &self.offered
+            && !offered()
+        {
+            return Ok(Vec::new());
         }
         let layouts = self.layouts.clone();
         let shape = layouts.shape;
@@ -503,10 +771,15 @@ impl TouchTargets {
                 }
                 if let Some(picture_name) = self.picture_name.clone() {
                     // What the game fills a picture with comes first, as it is drawn: the Bag's
-                    // party slot is its Pokémon's icon, then its level (movie21).
+                    // party slot is its Pokémon's icon, then its level (movie21). Not a picture of
+                    // a button inside it, shown or not: Amie's strip across its top bar took the
+                    // Sweet Poké Puff of the bar of puffs inside it for its name, each puff a
+                    // button of its own, and kept it with the bar hidden (or_amie_pokepuffs).
+                    let inner = self.inner(root, touch, &tree)?;
                     let mut pictured: Option<String> = None;
                     for &p in group {
                         if tree.get(&p).map(String::as_str) == Some(lyt::PICTURE_CLASS)
+                            && !inner.contains(&p)
                             && let Some(word) = picture_name(p)?
                             && !word.is_empty()
                         {
@@ -551,7 +824,7 @@ impl TouchTargets {
                         }
                         pictured = None;
                         for (&p, word) in filled.as_ref().expect("filled above") {
-                            if self.lies_in(p, touch)? {
+                            if !inner.contains(&p) && self.lies_in(p, touch)? {
                                 pictured = Some(word.clone());
                                 break;
                             }
@@ -725,6 +998,7 @@ impl TouchTargets {
                     root,
                     path: Vec::new(),
                     seconds: 0.0,
+                    drop: None,
                 });
             }
             // A touch area hanging straight from the root is the screen's, and the buttons inside
@@ -748,6 +1022,12 @@ impl TouchTargets {
                 .collect();
             found.extend(kept);
         }
+        // The pictures a screen offers come after the touch areas: where one lies under a touch
+        // area's pixel, the tap is the touch area's.
+        if let Some(pictured) = &self.pictured {
+            let offered = pictured()?;
+            found.extend(self.pictures(&offered, &works, &idle, &off)?);
+        }
         // Two touch areas under one pixel are one target: a tap cannot tell them apart. The party
         // list lays a second over each Pokémon's plate, and each was said twice (movie22).
         let mut once: IndexMap<(i64, i64), Target> = IndexMap::new();
@@ -763,14 +1043,45 @@ impl TouchTargets {
         if let Some(gestures) = &self.gestures {
             found.extend(gestures()?);
         }
-        if let Some(lists) = &self.lists {
-            found = answered_first(&found, &lists());
+        if let Some(lists) = self.lists.clone() {
+            let labels = lists();
+            found = answered_first(&self.unlisted(&found, &labels), &labels);
         }
         Ok(rows(&found)
             .into_iter()
             .flatten()
             .map(|i| found[i].clone())
             .collect())
+    }
+
+    /// The targets, less a list's buttons while the list is not up. A list's layout can stay
+    /// drawn after the list has gone, every flag of its panes the same: Tile Puzzle's finished
+    /// menu, View Picture, Play Again and Quit, was offered over the picture it showed
+    /// (or_amie_tile_puzzle_easy) and over the next puzzle's Begin, where a tap on View Picture
+    /// began the puzzle (spike 255). Its list's items say it has gone (`ListReader.lit`). So a
+    /// button once a list's label, while the list was up, is left out while the list is not.
+    pub(crate) fn unlisted(&mut self, found: &[Target], labels: &HashSet<String>) -> Vec<Target> {
+        let roots = self.layouts.roots();
+        self.listed.retain(|root, _names| roots.contains(root));
+        for target in found {
+            if labels.contains(&target.name) {
+                self.listed
+                    .entry(target.root)
+                    .or_default()
+                    .insert(target.name.clone());
+            }
+        }
+        found
+            .iter()
+            .filter(|target| {
+                labels.contains(&target.name)
+                    || !self
+                        .listed
+                        .get(&target.root)
+                        .is_some_and(|names| names.contains(&target.name))
+            })
+            .cloned()
+            .collect()
     }
 
     /// The AreaNav's map's places on screen, each a layer under the layout it is in: the
@@ -808,6 +1119,7 @@ impl TouchTargets {
                     root,
                     path: Vec::new(),
                     seconds: 0.0,
+                    drop: None,
                 });
             }
         }
@@ -946,6 +1258,28 @@ impl TouchTargets {
         Ok(out)
     }
 
+    /// The panes of the buttons of the touch areas inside the touch area's own, shown or
+    /// not.
+    fn inner(
+        &mut self,
+        root: i64,
+        touch: i64,
+        tree: &IndexMap<i64, String>,
+    ) -> Result<HashSet<i64>> {
+        let group: HashSet<i64> = self.group(root, touch, tree)?.into_iter().collect();
+        let mut inner: HashSet<i64> = HashSet::new();
+        for (&other, kind) in tree {
+            if kind == lyt::BOUNDING_CLASS && other != touch && group.contains(&other) {
+                let button: HashSet<i64> = self.group(root, other, tree)?.into_iter().collect();
+                // `button < group`: a proper subset.
+                if button.len() < group.len() && button.is_subset(&group) {
+                    inner.extend(button);
+                }
+            }
+        }
+        Ok(inner)
+    }
+
     /// A pane's middle, or None where it is not laid out, found once per walk.
     fn middle_of(&mut self, pane: i64) -> Result<Option<(f64, f64)>> {
         if !self.middles.contains_key(&pane) {
@@ -974,6 +1308,58 @@ impl TouchTargets {
             && middle.is_some_and(|middle| {
                 (middle.0 - across).abs() * 2.0 <= width && (middle.1 - down).abs() * 2.0 <= height
             }))
+    }
+
+    /// The pictures a screen offers (`pictured`), each where it is drawn, as a touch area is
+    /// placed, and left out as one is: where its layout is not drawn on the bottom screen or its
+    /// buttons are locked, as under a menu (spike 189); where its button is switched off, as a
+    /// training bag's is under Super Training's Yes and No (spike 228); and off the screen, as
+    /// the bags are while their list is closed.
+    fn pictures(
+        &self,
+        offered: &IndexMap<i64, String>,
+        works: &IndexMap<i64, i64>,
+        idle: &HashSet<i64>,
+        off: &HashSet<(i64, String)>,
+    ) -> Result<Vec<Target>> {
+        let (layouts, shape) = (&self.layouts, self.layouts.shape);
+        let mut found: Vec<Target> = Vec::new();
+        for (&pane, name) in offered {
+            let Some(placement) = layouts.placement(pane)? else {
+                continue;
+            };
+            if !placement.shown || placement.top {
+                continue;
+            }
+            let root = placement.root;
+            let work = works.get(&root).copied();
+            if layouts.taken_off(root)? || work.is_some_and(|work| idle.contains(&work)) {
+                continue;
+            }
+            // Python builds `(work, self._name(pane))` before asking `off`, a None work too.
+            let pane_name = self.name(pane)?;
+            if work.is_some_and(|work| off.contains(&(work, pane_name))) {
+                continue;
+            }
+            let (head, top) = (layouts.pane(pane)?, layouts.pane(root)?);
+            let root_y = f32(&top, shape.y)?;
+            let (x, y) = pixel(&head, &shape, f32(&top, shape.x)?, root_y)?;
+            if (0..WIDTH).contains(&x) && (0..HEIGHT).contains(&y) {
+                found.push(Target {
+                    layer: layouts.layer(root)?,
+                    root,
+                    ..Target::new(
+                        pane,
+                        name,
+                        x,
+                        y,
+                        f32(&head, shape.y)? - root_y,
+                        f32(&head, shape.height)?,
+                    )
+                });
+            }
+        }
+        Ok(found)
     }
 
     fn name(&self, pane: i64) -> Result<String> {
@@ -1087,6 +1473,16 @@ fn shown(layouts: &Layouts, pane: i64) -> Result<bool> {
     Ok(layouts
         .placement(pane)?
         .is_some_and(|placement| placement.shown))
+}
+
+/// A step to `at` among `count`: round to the other end past either, or with `wrap` off stay
+/// at the end.
+fn stepped(at: i64, count: i64, wrap: bool) -> i64 {
+    if wrap {
+        py::modulo(at, count)
+    } else {
+        at.max(0).min(count - 1)
+    }
 }
 
 /// The targets a tap reaches: a tap lands on the layout drawn on top, so a target under a touch

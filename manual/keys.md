@@ -7,7 +7,7 @@ When one of them is also bound to an Azahar button, pa3ds says so as it starts.
 ## The map's list
 
 pa3ds lists what is on the map in categories: all, exits, interactables, obstacles, people, items,
-berries, ash, bike, riding, climbing, currents and pokémon, and while soaring, towns, routes, landmarks and mirage
+berries, ash, bike, riding, climbing, currents, arrows and pokémon, and while soaring, towns, routes, landmarks and mirage
 spots. A category with nothing in it is skipped. Each thing is said with where it is from you:
 "door, 1 of 3, 3 east 2 north". A thing more than two squares' height above or below you says how
 far, in the game's units, 18 to a square: "item ball, 1 north, 90 below". North is the way up
@@ -20,11 +20,22 @@ right ear for east and your left for west.
 
 Exits side by side into the same place are one exit. On Lumiose City's streets, where a street
 ends on a plaza you walk freely, the exits list that end as "open ground": walk onto the plaza and
-its own exits are listed.
+its own exits are listed. In X and Y, a gate is said with the place beyond it: "Lumiose Gate to
+Route 4".
+
+In Laverre Gym, in X and Y, the interactables list each teleporter with where it puts you, and `P`
+leads you through them, saying the way as far as the first and how many more.
+
+In the Poké Ball Factory, in X and Y, the interactables list each place you step onto a conveyor
+belt as "conveyor belt", and the switch that turns a belt round as "switch".
+
+In Lysandre Labs, in X and Y, the arrows list each arrow tile by the way it points, "arrow west",
+with where it leaves you, and the exits list each round pad as "teleporter", with where it puts
+you.
 
 The list has three **modes**, and the apostrophe steps through them. During a battle or a scene
 the map's keys say "no map", and the thing you had chosen is kept for when the map comes back.
-Touch mode and the battle's keys work throughout.
+The battle's keys work throughout.
 
 **In every mode**
 
@@ -32,7 +43,7 @@ Touch mode and the battle's keys work throughout.
 |---|---|
 | `'` (apostrophe) | Next mode: list mode, direction mode, touch mode. |
 | `[` and `]` | Previous and next category. |
-| `P` | Find the way on foot to the chosen thing, and guide you along it turn by turn. |
+| `P` | Find the way on foot to the chosen thing, and guide you along it turn by turn. Where only `Shift+P` reaches it, `P` takes you as far as the spot where a move is needed and says which, "then can't continue, requires Surf". |
 | `Shift+P` | The same, but also using Surf, Cut, Rock Smash, Strength, Waterfall and the bikes. It pushes a big boulder only where there is no way round it. |
 | `Alt+P` | Stop guiding. |
 | `Ctrl+P` | Leave out of the list everything `Shift+P` finds no way to from where you stand, or put it back. Everything is listed each time pa3ds starts. |
@@ -62,22 +73,54 @@ Touch mode and the battle's keys work throughout.
 | `K` | The next thing to the west. |
 
 **Touch mode** walks the buttons on the bottom screen, in reading order. While a panel or a Yes
-and No is up, it leaves out the buttons behind it that a tap no longer reaches.
+and No is up, it leaves out the buttons behind it that a tap no longer reaches. It works where the
+game needs a touch: on the map with the PokéNav Plus, in the AreaNav, Pokémon-Amie and Super
+Training. Elsewhere, in the Bag, the PC or a battle, the game's own buttons do everything a touch
+does, and touch mode says "nothing to touch".
 
 | Key | What it does |
 |---|---|
 | `J` and `L` | Previous and next button. |
-| `I` and `O` | Previous and next row. |
+| `I` and `O` | The button above and below: the nearest in the previous and next row. |
 | `K` | The chosen button again. |
 | `U` | Tap the chosen button. |
+| `Shift` | In Pokémon-Amie, pick up the chosen button to drag it, with the PC Box's sound for picking up a Pokémon. Keep Shift down: `J`, `L`, `I` and `O` choose where to, and `K` says where it is. Let go of Shift to drop it there, with another sound. With the `drag` setting at `"toggle"`, press once to pick up and again to drop; with `feedback_sounds` at 0, "holding" and "let go on" are said instead of the sounds. Nothing else drags. A key of your own can drag too (Changing keys, below). |
 
 In the AreaNav, touch mode offers each place on the map by name, and a tap chooses it.
 
+When a message on the bottom screen waits for a tap, as Super Training's welcome does, touch
+mode offers "continue", and a tap goes on with the message. The PlayNav's "previous" and "next"
+turn the page instead, away from the message.
+
 In Pokémon-Amie, touch mode offers to stroke your Pokémon, and the tap key strokes it. This is an
-experiment. In a Super Training regimen, touch mode offers each goal the Balloon Bot puts up:
-the tap key's first press says the goal, and each press after that shoots at it, wherever it has
-moved. pa3ds says "shot coming" about a second before the bot's ball arrives: move with the
-Circle Pad, or raise a shield with L.
+experiment. Its Poké Puffs button opens a bar of puffs, each said by its kind. To give one, hold
+Shift on it and carry it to your Pokémon, and keep Shift down while your Pokémon eats it: let go
+once you hear it finish and cry, a few seconds, longer for some Pokémon than others. In its Tile
+Puzzle, each tile is said as a spreadsheet names a cell, its column a letter from A and its row a
+number from 1, and then where the piece of the picture on it belongs: "B1, goes to D3", or "in
+place". Tap a tile, then the tile where its piece belongs, to swap them. Over the finished picture there
+is nothing to touch: B goes back. In its Berry Picker, touch mode offers the berries on the tree
+by name, and each Pokémon that pops up wanting one, "Pinap Berry for Treecko", which pa3ds also
+says, one at a time: the next once you have given a berry or the one said has gone, unless the
+`one_at_a_time` setting is off. Hold Shift on that berry, choose the Pokémon with `J`, `L`, `I` and `O`, and let
+go of Shift: the berry goes straight to it. Nothing moves until you let go, so choosing past
+another Pokémon is safe, but a wrong berry sends a Pokémon away. A Pokémon waits only about two
+seconds. A tap knocks a berry off the tree for nobody. For a higher score, lower Azahar's speed
+limit in its general settings: at 50 percent each Pokémon waits twice as long, and the round
+lasts two minutes. Turn on realtime audio in Azahar's audio settings, or the sound stutters.
+
+Berry Picker also has keys of its own, in any mode. `1` to `7` pick up a berry, in the game's own
+order: Razz, Bluk and Pinap on Easy, then Wepear and Magost on Normal, and Durin and Nomel on Hard;
+that is left to right on the tree. `8`, `9` and `0` are the round's three Pokémon, each
+keeping its key all round. With a berry picked up, a Pokémon's key gives it the berry; with none,
+it says what that Pokémon wants. As each round is about to start, pa3ds says the three in their
+keys' order. Another berry's key picks that one up instead. A key with nothing to do, as `7` on Easy,
+plays the game's error sound. Outside Berry Picker these keys are Azahar's as ever.
+
+In a Super Training regimen, touch mode offers each goal the
+Balloon Bot puts up: the tap key's first press says the goal, and each press after that shoots at
+it, wherever it has moved. pa3ds says "shot coming" about a second before the bot's ball arrives:
+move with the Circle Pad, or raise a shield with L.
 
 ## Finding the way
 
@@ -92,6 +135,17 @@ steps past the corner of a wall. Where that would stop you, `P` first says which
 `P` and `Shift+P` ride a current as one step of the way, and find the way again if one carries
 you off it.
 
+**Conveyor belts.** In the Poké Ball Factory a belt carries you to its end, round its corners,
+whatever you press. `P` rides a belt as one step of the way, said by where it sets you down,
+"ride the belt 7 west 4 north", and waits until it has. Where the belts as they run go nowhere
+near what you chose, but would once the switch turned one round, `P` says "switch first" and leads
+you to it; press A there, and `P` says the way on.
+
+**Arrow tiles.** In Lysandre Labs an arrow tile pushes you the way it points until something
+stops you, and an arrow you cross turns you its way. `P` takes a push as one step of the way, said
+by where it leaves you, "arrow pushes 3 west", and waits until it has. `P` also leads you through
+the round pads, and goes on with the way once a pad has put you down.
+
 **Ice.** In Shoal Cave at low tide you slide across the ice until a wall or the floor stops you.
 `P` says each slide as one step of the way, "slide 4 north": step that way once and let it carry
 you.
@@ -99,11 +153,11 @@ you.
 **Jumping stones.** In Pokémon X, `P` crosses a mud pit by its stones: each press of the way hops
 you two squares, onto the next stone.
 
-**Riding Rhyhorn.** On Route 9, in X and Y, only a Rhyhorn crosses the spiky ground. The riding
-category lists each patch of flat ground, where you get on the Rhyhorn by facing it and pressing A, and get off
-with B. `P` walks you to the Rhyhorn, "Rhyhorn 1 east", across the spikes and off again, "get off
-3 north". Rocks are obstacles: on the Rhyhorn, face one and press A to smash it, which `P` says as
-"smash 1 east".
+**Riding Rhyhorn and Mamoswine.** In X and Y, only a Rhyhorn crosses Route 9's spiky ground, and
+only a Mamoswine Route 17's deep snow. The riding category lists each patch of flat ground, where
+you get on by facing the Pokémon and pressing A, and get off with B. `P` walks you to it,
+"Mamoswine 1 east", across and off again, "get off 3 north". Rocks are obstacles: riding, face one
+and press A to smash it, which `P` says as "smash 1 east".
 
 **Climbing walls.** In Cyllage Gym, in X and Y, the rock walls are climbed from the blue spots at
 their foot. The climbing category lists the blue spots and each wall ledge, where you step off a
@@ -133,6 +187,13 @@ stand in booths numbered 1, 2 and 3 from west to east. Talk to the trainer whose
 answer and battle them; a wrong answer means battling another one, and after the right one the
 game takes you up to the next room. With the `descriptions` setting on, pa3ds describes the
 picture each question shows.
+
+**Anistar Gym.** In Anistar City, in X and Y, the walkways in space are said by the compass, as
+the keys walk them: "12 north, 3 west, 8 north". The interactables list each teleporter, the
+carpet in the lobby among them: step onto the carpet's middle and the Gym appears round you.
+Each teleporter has a partner where it puts you, which sends you back once you step off it and
+on again. Anything you can reach only through one is "past a teleporter", and `P` leads you
+there, saying the way as far as the first teleporter and how many more.
 
 **Ramps.** In the Tower of Mastery, in X and Y, a ramp winds up round the tower twice, past the
 stairs on each landing to the top. `P` says each stretch of it as one step of the way, "8 west,
@@ -166,6 +227,12 @@ its line: a line you delete is put back the next time pa3ds starts.
 - `[pa3ds.navigation]` holds the keys of every mode. `[pa3ds.navigation.list]`,
   `[pa3ds.navigation.direction]` and `[pa3ds.navigation.touch]` hold one mode's, and win over it.
   A key can have modifiers: `"shift+k"`.
+- `"drag"` has no key of its own: Shift drags. To drag with another key as well, add one under
+  `[pa3ds.navigation.touch]`, such as `"d" = "drag"`. It works as Shift does, held or pressed
+  as the `drag` setting says, and elsewhere says "nothing to drag".
+- `[pa3ds.amie.berry_picker]` holds Berry Picker's own keys, `"first berry"` to `"seventh berry"`
+  and `"first pokemon"` to `"third pokemon"`. pa3ds takes them only while Berry Picker runs,
+  and there they win over the keys above.
 - `[azahar]` rebinds Azahar's own buttons, and `[azahar.circle_pad]` and `[azahar.c_stick]` its
   two sticks. Changes apply the next time pa3ds starts with Azahar closed.
 

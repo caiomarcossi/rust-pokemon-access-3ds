@@ -44,16 +44,21 @@
 //! the guiding, since the path's cells belong to the map the player has left.
 //!
 //! Bound by:
+//! - ADR-0009: Shift alone drags in touch mode only on the screens that drag, held or tapped as
+//!   `drag` says; elsewhere touch mode keeps its keys with Shift, and nothing drags.
 //! - ADR-0024: nearest first by category unless `sort_by_distance` is off, all a category, and
 //!   direction mode a half-box 10 cells deep, nearest first always.
 //! - ADR-0037: a search's find is guided to, and the detector's only with the DexNav open in touch
 //!   mode.
+//! - ADR-0041: a tape replay's census of P's ways says what P and Shift and P would, and touches
+//!   nothing the player hears or walks (`ways`).
 
 use std::rc::Rc;
 
 use indexmap::IndexMap;
 
 use crate::core::config::Navigation;
+use crate::core::keys::{SHIFT, SHIFT_DOWN, SHIFT_UP, UP};
 use crate::core::names::Names;
 use crate::core::pathfind::{self, AHEAD, BEHIND, Cell, LEFT, RIGHT};
 use crate::core::speech::{Category, Speech};
@@ -72,13 +77,14 @@ use crate::games::common::field::things::{
 };
 use crate::games::common::touch::ACTIONS as TOUCH_ACTIONS;
 use crate::games::common::touch::NOTHING as TOUCH_NOTHING;
-use crate::games::common::touch::TouchTargets;
+use crate::games::common::touch::TouchMode;
+use crate::games::common::touch::{DRAG, NO_DRAG, TAP};
 use crate::py::{self, Error, Log, Result};
 use crate::ux::dialog::Asker;
 
 /// `(ALL, *things.CATEGORIES)`.
-pub const CATEGORIES: [&str; 13] = {
-    let mut out = [ALL; 13];
+pub const CATEGORIES: [&str; 14] = {
+    let mut out = [ALL; 14];
     let mut at = 0;
     while at < things::CATEGORIES.len() {
         out[at + 1] = things::CATEGORIES[at];
@@ -163,7 +169,7 @@ pub struct Options {
     pub bike: Option<String>,
     pub acro: Option<String>,
     pub sides: Option<Sides>,
-    pub touch: Option<TouchTargets>,
+    pub touch: Option<TouchMode>,
     /// Those a game's own apps list, after the field's: ORAS's sky's.
     pub categories: Vec<String>,
     /// Whether a slot on a map is a sign that says only the name of a door there, which the
@@ -171,6 +177,11 @@ pub struct Options {
     pub door_sign: Option<DoorSign>,
     /// What the game calls the place a zone is in, which a leg of P's way into another says.
     pub place: Option<Place>,
+    /// None is never.
+    pub drags: Option<Rc<dyn Fn() -> bool>>,
+    /// Whether a drag is picked up by one press and let go by the next, rather than held
+    /// (`[pa3ds.touch] drag` "toggle").
+    pub toggle: bool,
 }
 
 impl Default for Options {
@@ -194,6 +205,8 @@ impl Default for Options {
             categories: Vec::new(),
             door_sign: None,
             place: None,
+            drags: None,
+            toggle: false,
         }
     }
 }
@@ -283,7 +296,13 @@ pub struct Navigator {
     ///
     /// The gen 6 profile's `census` walks them too, where the Python's holds the same object as
     /// `self.touch`.
-    pub(crate) touch: Option<TouchTargets>,
+    pub(crate) touch: Option<TouchMode>,
+    /// Whether Shift alone, or a key bound to drag, drags in touch mode now: on a screen that
+    /// drags (ADR-0009 as amended 2026-10-28).
+    drags: Rc<dyn Fn() -> bool>,
+    /// Whether a drag is picked up by one press and let go by the next, rather than held
+    /// (`[pa3ds.touch] drag` "toggle").
+    toggle: bool,
     /// How an item and the way to it are said (`config.toml`'s `[pa3ds.navigation]`).
     wording: Navigation,
     speech: Rc<Speech>,
@@ -340,6 +359,8 @@ impl Navigator {
             categories,
             door_sign,
             place,
+            drags,
+            toggle,
         } = options;
         let wording = navigation.unwrap_or_default();
         let names = names.unwrap_or_else(|| Rc::new(Names::default()));
@@ -384,6 +405,8 @@ impl Navigator {
                 .chain(categories)
                 .collect(),
             touch,
+            drags: drags.unwrap_or_else(|| Rc::new(|| false)),
+            toggle,
             wording,
             speech,
             log,
@@ -409,20 +432,70 @@ impl Navigator {
         self.mode
     }
 
-    /// Whether a path is being walked, and the player's every step wants following.
+    /// Whether a path is being walked, and the player's every step wants following, or a way
+    /// waits at the belts' switch for it to be pressed (`Guide.waiting`).
     pub fn guiding(&self) -> bool {
-        self.guide.guidance.is_some()
+        self.guide.guidance.is_some() || self.guide.waiting()
     }
 
     /// Answer a key by what it means in the current mode; a key unbound there is quiet.
+    ///
+    /// While touch mode holds a press, Shift is held all the while (`SHIFT_UP` lets it go), so
+    /// a key with Shift means what it means without: Shift and J walks back as J does, where
+    /// Shift and J would rename the speaker (ADR-0009). A key the player binds to drag does as
+    /// Shift alone does, and comes up as `UP` after its name.
     pub fn press_key(&mut self, key: &str) -> Result<()> {
-        let action = self
-            .bindings
-            .get(self.mode)
-            .and_then(|keys| keys.get(&key.to_lowercase()))
-            .cloned();
-        if let Some(action) = action {
+        let holding = self.touch.as_ref().is_some_and(TouchMode::holding);
+        let toggle = self.toggle;
+        if key == SHIFT_DOWN || key == SHIFT_UP {
+            return self.drag(key == SHIFT_DOWN, holding, toggle, false);
+        }
+        let up = key.ends_with(UP);
+        let key = key.strip_suffix(UP).unwrap_or(key).to_lowercase();
+        let table = self.bindings.get(self.mode);
+        let mut action = table.and_then(|keys| keys.get(&key)).cloned();
+        if holding && action.as_deref() != Some(DRAG) {
+            let prefix = format!("{SHIFT}+");
+            let bare = key.strip_prefix(&prefix).unwrap_or(&key);
+            action = table.and_then(|keys| keys.get(bare)).cloned();
+        }
+        if action.as_deref() == Some(DRAG) {
+            self.drag(!up, holding, toggle, true)?;
+        } else if up {
+            return Ok(());
+        } else if holding
+            && toggle
+            && action.as_deref() == Some(TAP)
+            && let Some(touch) = &mut self.touch
+        {
+            // Tapped to pick up, tapped again to let go (`[pa3ds.touch] drag`).
+            let dropped = touch.drop();
+            self.say(&dropped);
+        } else if let Some(action) = action {
             self.press(&action)?;
+        }
+        Ok(())
+    }
+
+    /// Shift alone, or a key bound to drag. In touch mode on a screen that drags it drags: held,
+    /// it picks up the target said and lets go as it comes up; or, with `[pa3ds.touch] drag`
+    /// "toggle", one press picks up and the next lets go. A drag is let go however the screen has
+    /// changed (ADR-0009 as amended 2026-10-28). Elsewhere in touch mode a key bound to drag says
+    /// there is nothing to drag, where Shift alone, typed with every capital, is quiet.
+    fn drag(&mut self, down: bool, holding: bool, toggle: bool, bound: bool) -> Result<()> {
+        if self.touch.is_none() {
+            return Ok(());
+        }
+        if down && !holding && self.mode == TOUCH {
+            if (self.drags)() {
+                let said = self.touch.as_mut().expect("checked above").press(DRAG)?;
+                self.say(&said);
+            } else if bound {
+                self.say(&own(NO_DRAG, &[]));
+            }
+        } else if holding && down == toggle {
+            let dropped = self.touch.as_mut().expect("checked above").drop();
+            self.say(&dropped);
         }
         Ok(())
     }
@@ -436,14 +509,14 @@ impl Navigator {
         // Off the map too: a way kept from before a menu or a warp is still the player's to drop.
         if action == PATHFIND_OFF {
             self.say(&own(
-                if self.guide.guidance.is_some() {
+                if self.guiding() {
                     "key-path-off"
                 } else {
                     "key-no-path"
                 },
                 &[],
             ));
-            self.guide.guidance = None;
+            self.guide.stop();
             return Ok(());
         }
         // A battle's sides are the battle's, whatever the field says.
@@ -466,6 +539,12 @@ impl Navigator {
             return Ok(());
         }
         if action == MODE_TOGGLE {
+            if let Some(touch) = &mut self.touch {
+                let dropped = touch.drop();
+                if !dropped.is_empty() {
+                    self.say(&dropped);
+                }
+            }
             let at = MODES
                 .iter()
                 .position(|&mode| mode == self.mode)
@@ -733,10 +812,12 @@ impl Navigator {
     fn said(&self, r#where: &Field, items: &[Interactable], at: i64) -> Result<()> {
         let item = &items[at as usize];
         let mut way = item.bearing(r#where.cell, r#where.heading)?;
-        if let Some(rise) = rise(r#where, item)? {
+        if let Some(rise) = rise(r#where, item.height)? {
             way += &format!(", {rise}");
         }
-        if let Some(arrival) = item.arrival {
+        if let Some(arrival) = item.arrival
+            && !item.lands_apart
+        {
             way += &format!(
                 ", {}",
                 own(
@@ -744,6 +825,9 @@ impl Navigator {
                     &[("bearing", &things::bearing(r#where.cell, arrival))]
                 )
             );
+            if let Some(rise) = rise(r#where, item.landing)? {
+                way += &format!(", {rise}");
+            }
         }
         let start = if self.wording.track_boulders {
             item.start
@@ -786,6 +870,33 @@ impl Navigator {
     /// Say where a current takes the player as it catches them (`Guide.swept`).
     pub fn swept(&mut self, r#where: &Field) -> Result<()> {
         self.guide.swept(r#where)
+    }
+
+    /// What P and Shift and P say of the way to each thing listed, from where the player
+    /// stands, a line a thing, Shift and P's only where it differs: a tape replay's census, as no
+    /// key of pa3ds's is pressed in one (ADR-0041). Nothing where P has nothing to say, the
+    /// player unable to walk or an app of the game's own steering.
+    pub fn ways(&mut self, r#where: &Field) -> Result<Vec<String>> {
+        if !r#where.walkable || r#where.steer.is_some() {
+            return Ok(Vec::new());
+        }
+        let mut lines: Vec<String> = Vec::new();
+        let naming = self.naming.clone();
+        self.guide.ways(r#where, &mut |item, on_foot, with_hms| {
+            let line = format!(
+                "way to {} at ({}, {}): {on_foot}",
+                naming.label(item, r#where.zone)?,
+                item.cell.0,
+                item.cell.1
+            );
+            lines.push(if with_hms == on_foot {
+                line
+            } else {
+                format!("{line}; with HMs: {with_hms}")
+            });
+            Ok(())
+        })?;
+        Ok(lines)
     }
 
     /// What to call this: the name it has been given, or what it is when it has none.
@@ -992,6 +1103,11 @@ impl Navigator {
     }
 
     fn say(&self, text: &str) {
+        // Nothing, where a sound said it: a drag picked up and let go (`[pa3ds.audio]
+        // feedback_sounds`), which would otherwise cut off what was being said.
+        if text.is_empty() {
+            return;
+        }
         (self.log)(&format!("key: {text}"));
         self.speech.say(text, Category::Key);
     }
@@ -1038,15 +1154,16 @@ fn named(called: Option<&str>) -> String {
     }
 }
 
-/// How far above or below the player `item` stands, "104 below", in the game's units, where
+/// How far above or below the player `height` is, "104 below", in the game's units, where
 /// both heights are known and further apart than a thing is walked up to from (`Ground.open`):
 /// an item ball on a path under a cliff, said "1 north" alone, left a player on the cliff top
-/// against it and unable to pick it up (Orion, 2026-10-24).
-fn rise(r#where: &Field, item: &Interactable) -> Result<Option<String>> {
-    let (Some(height), Some(item_height)) = (r#where.height, item.height) else {
+/// against it and unable to pick it up (Orion, 2026-10-24). A thing's own height, and where a
+/// teleporter puts the player (`Interactable.landing`).
+fn rise(r#where: &Field, height: Option<f64>) -> Result<Option<String>> {
+    let (Some(here), Some(height)) = (r#where.height, height) else {
         return Ok(None);
     };
-    let rise = py::round(item_height - height)?;
+    let rise = py::round(height - here)?;
     if rise.abs() as f64 <= 2.0 * CLIMB {
         return Ok(None);
     }

@@ -10,7 +10,7 @@
 //! - ADR-0019: a reader that throws is logged with a snapshot, and says "Reader error" once a bug a
 //!   minute.
 //! - ADR-0041: a replay logs touch mode's targets as they change (`Settings.census`), a player's
-//!   run never.
+//!   run never; and only a tape replay P's ways (`Settings.ways`).
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -23,7 +23,7 @@ use std::sync::{Arc, mpsc};
 use indexmap::IndexMap;
 
 use crate::core::clips::Clips;
-use crate::core::config::{Audio, Extras, Navigation, Ui};
+use crate::core::config::{Audio, Tables};
 use crate::core::discovery::{CODE_SPAN, Discovery};
 use crate::core::heaps::Block;
 use crate::core::keyfile::{data_path, emulator_config};
@@ -38,8 +38,10 @@ use crate::core::tones::Tones;
 use crate::core::touch::{self, SharedLog, TouchServer};
 use crate::core::words::own;
 use crate::games::catalog;
-use crate::games::common::field::keys::{Bindings, DEFAULT_BINDINGS, bound_keys};
-use crate::games::common::session::{Session, Setup};
+use crate::games::common::field::keys::{
+    Bindings, Contexts, DEFAULT_BINDINGS, DEFAULT_CONTEXTS, bound_keys, context_keys, drag_keys,
+};
+use crate::games::common::session::{Session, Setup, Ways};
 use crate::py::{Error, Kind, Log, Result, time};
 use crate::tape;
 
@@ -79,17 +81,8 @@ pub struct Settings {
     pub screen_tick: f64,
     /// Seconds between attempts to reach an emulator that is not running a game yet.
     pub wait: f64,
-    /// How menus, lists and screens are said (`config.toml`'s `[pa3ds.ui]`). Pauses are off unless
-    /// asked for, since a screen reader reads "Torchic, ♂, L, 5" more clumsily than "Torchic ♂ L 5"
-    /// (the user, 2026-09-14).
-    pub ui: Ui,
-    /// How loud pa3ds's own tones and footsteps are (`[pa3ds.audio]`).
-    pub audio: Audio,
-    /// How the map's list and the way to a thing are said (`[pa3ds.navigation]`).
-    pub navigation: Navigation,
-    /// What the game shows in a way pa3ds cannot read, said from its numbers
-    /// (`[pa3ds.extras]`).
-    pub extras: Extras,
+    /// The player's settings file's tables, handed whole to the game's readers (`config.Tables`).
+    pub tables: Tables,
     /// The language a game is read in until its save says another, which it is read in from then
     /// on (ADR-0040): its text out of the ROM, and pa3ds's own words where `[pa3ds.ui] language`
     /// does not say otherwise.
@@ -102,6 +95,8 @@ pub struct Settings {
     /// Navigation mode -> key -> action, answered while the emulator's window is in front, or
     /// None for no hook at all, as a replay in the rig wants.
     pub keys: Option<Bindings>,
+    /// Context -> key -> action: a screen's own keys, taken only while it runs.
+    pub contexts: Contexts,
     /// The player's ROM, for the game's own words RAM only numbers: a place's name, the
     /// rival's. None finds it among the ROMs Azahar has opened, by the running game's title id.
     pub rom: Option<PathBuf>,
@@ -120,6 +115,11 @@ pub struct Settings {
     /// pa3ds's, so without it nothing touch mode offers is on a tape (ADR-0041). On for replays,
     /// never for a player.
     pub census: bool,
+    /// Log what P and Shift and P say of the way to each thing listed, at each listing, read
+    /// inside this: a tape replay's, which answers from what the tape holds and takes nothing from
+    /// the replay's own answers. None logs none: a player's run, and a recording, where the
+    /// searches would only make the replays drift (ADR-0041, Orion, 2026-10-29).
+    pub ways: Option<Ways>,
 }
 
 impl Default for Settings {
@@ -133,18 +133,17 @@ impl Default for Settings {
             whole_rescan: 30.0,
             screen_tick: 0.2,
             wait: 1.0,
-            ui: Ui::default(),
-            audio: Audio::default(),
-            navigation: Navigation::default(),
-            extras: Extras::default(),
+            tables: Tables::default(),
             language: "en".to_string(),
             names_home: None,
             keys: None,
+            contexts: DEFAULT_CONTEXTS.clone(),
             rom: None,
             captures: None,
             restarted: false,
             emulator: None,
             census: false,
+            ways: None,
         }
     }
 }
@@ -625,14 +624,23 @@ fn session(
     };
     // pa3ds's own sounds, as loud as Azahar plays the game; none in a replay, which takes no keys.
     let audio = if settings.keys.is_some() {
-        settings.audio.clone()
+        settings.tables.audio.clone()
     } else {
         Audio {
             tones: 0.0,
             footsteps: 0.0,
+            ticks: 0.0,
+            feedback_sounds: 0.0,
         }
     };
-    let loudness = if audio.tones > 0.0 || audio.footsteps > 0.0 {
+    // `max(...)` of the four, keeping the first of equals as Python's does.
+    let loudest = [audio.footsteps, audio.ticks, audio.feedback_sounds]
+        .into_iter()
+        .fold(
+            audio.tones,
+            |most, each| if each > most { each } else { most },
+        );
+    let loudness = if loudest > 0.0 {
         Some(Loudness::new(&match &settings.emulator {
             Some(emulator) => emulator.clone(),
             None => emulator_config("")?,
@@ -650,32 +658,39 @@ fn session(
                 .keys
                 .clone()
                 .unwrap_or_else(|| DEFAULT_BINDINGS.clone()),
-            ui: settings.ui.clone(),
-            navigation: settings.navigation.clone(),
-            extras: settings.extras.clone(),
+            contexts: settings.contexts.clone(),
+            tables: settings.tables.clone(),
             language: language.to_string(),
             names_home: settings.names_home.clone(),
             census: settings.census,
+            ways: settings.ways.clone(),
             rom: settings.rom.clone(),
             emulator: settings.emulator.clone(),
             sweep_chunk: settings.sweep_chunk,
-            tap: touching.clone().map(|touching| {
-                Rc::new(move |x: i64, y: i64| touching.tap(x, y))
-                    as Rc<dyn Fn(i64, i64) -> Option<String>>
-            }),
-            slide: touching.clone().map(|touching| {
-                Rc::new(move |path: &[(i64, i64)], seconds: f64| touching.slide(path, seconds))
-                    as Rc<dyn Fn(&[(i64, i64)], f64) -> Option<String>>
-            }),
+            touch_screen: touching
+                .clone()
+                .map(|touching| touching as Rc<dyn crate::core::touch::TouchScreen>),
             tones: match &loudness {
                 Some(loudness) if audio.tones > 0.0 => {
                     Some(Rc::new(Tones::new(Some(loudness.clone()), audio.tones)))
                 }
                 _ => None,
             },
+            ticks: match &loudness {
+                Some(loudness) if audio.ticks > 0.0 => {
+                    Some(Rc::new(Tones::new(Some(loudness.clone()), audio.ticks)))
+                }
+                _ => None,
+            },
             clips: match &loudness {
                 Some(loudness) if audio.footsteps > 0.0 => {
                     Some(Rc::new(Clips::new(loudness.clone(), audio.footsteps)))
+                }
+                _ => None,
+            },
+            feedback_sounds: match &loudness {
+                Some(loudness) if audio.feedback_sounds > 0.0 => {
+                    Some(Rc::new(Clips::new(loudness.clone(), audio.feedback_sounds)))
                 }
                 _ => None,
             },
@@ -703,11 +718,17 @@ fn session(
     };
     let answer_keys: Rc<dyn Fn() -> Result<()>> = {
         let (profile, hotkeys) = (profile.clone(), hotkeys.clone());
+        let contexts = settings.contexts.clone();
         Rc::new(move || {
             let pressed = hotkeys.borrow().as_ref().map(Hotkeys::pressed);
             if let Some(pressed) = pressed {
                 for key in pressed {
                     profile.press(&key)?;
+                }
+                // The screen's own keys are taken only while it runs: told every poll, so the hook
+                // lets them through to Azahar the moment another screen comes.
+                if let Some(hotkeys) = hotkeys.borrow().as_ref() {
+                    hotkeys.set_contextual(context_keys(&contexts, profile.context()));
                 }
                 // A rename dialog answers on its own thread, so its answer is picked up here
                 // rather than waited for: the game kept running while it was open.
@@ -867,7 +888,9 @@ fn session(
                 Some(false) => return Ok(Ended::Gone(true)),
                 None => {
                     silent = true;
-                    time::sleep(settings.wait);
+                    // `_session`'s sleeps end a tick of a tape's replay, which the Python's tells
+                    // by its caller (`time::sleep_ending_tick`).
+                    time::sleep_ending_tick(settings.wait);
                     continue;
                 }
                 Some(true) => {}
@@ -1011,7 +1034,7 @@ fn session(
             }
         }
         let left = settings.tick - (time::monotonic() - started);
-        time::sleep(if left > 0.0 { left } else { 0.0 });
+        time::sleep_ending_tick(if left > 0.0 { left } else { 0.0 });
     }
     Ok(Ended::Gone(false))
 }
@@ -1072,7 +1095,7 @@ fn start_hotkeys(settings: &Settings, log: &Log) -> Option<Hotkeys> {
         log("keys need Windows; none bound");
         return None;
     }
-    let mut hotkeys = Hotkeys::of(bound_keys(keys));
+    let mut hotkeys = Hotkeys::of(bound_keys(keys), drag_keys(keys));
     match hotkeys.start() {
         Ok(error) if !error.is_empty() => {
             log(&format!("{error}; no keys bound"));

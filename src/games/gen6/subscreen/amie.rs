@@ -1,4 +1,5 @@
-//! The PlayNav's Pokémon-Amie page, whose Pokémon is a picture named by its species (spike 198).
+//! The Pokémon-Amie page, the PlayNav's in ORAS and the bottom screen's own in X, whose Pokémon is a
+//! picture named by its species (spike 198); and Amie itself, and its decorate screen.
 //!
 //! After the tutorial the page shows one Pokémon of the player's walking in its ring, a 40 by 30
 //! touch area on a picture of its own, and the game names neither: touch mode said "touch: 2 of
@@ -41,15 +42,42 @@ use crate::core::rtti::ClassNames;
 use crate::core::words::own;
 use crate::games::common::touch::Target;
 use crate::games::common::{lyt, touch};
+use crate::games::gen6::apps::FIELD;
 use crate::games::gen6::gflheap;
 use crate::games::gen6::screens::distribution as d;
+use crate::games::gen6::screens::townmap;
 use crate::py::{self, Error, Result};
 
 pub const CLASS: &str = "N5field9subscreen9kawaigari12FM_KawaigariE";
+/// The apps a subscreen page's Pokémon are named in: the field, whose bottom screen the subscreens
+/// are, before any app is known, and the AreaNav, as touch mode asks of every icon in the field's
+/// other app (Super Training's page too, `subscreen.super_training`).
+pub const PAGE_APPS: [Option<&str>; 3] = [Some(FIELD), None, Some(townmap::APP)];
 /// Amie's decorate screen, the app DECORATE starts, where its Poké Puffs are named (`Puffs`).
 pub const ARRANGE: &str = "N3app17kawaigari_arrange4ProcE";
 /// Pokémon-Amie itself, the app PLAY starts.
 pub const AMIE: &str = "N9kawaigari8MainProcE";
+/// Amie's three games, Berry Picker, Head It and Tile Puzzle, each an app of its own, whose clock
+/// is said only at its marks (`ScreenAnnouncer`; as_amie_berry_picker, as_amie_head_it and
+/// as_amie_tile_puzzle).
+pub const GAMES: [&str; 3] = [
+    "N3app5nuts27ProcessE",
+    "N3app7heading7ProcessE",
+    "N3app6puzzle7ProcessE",
+];
+/// Pokémon-Amie's own screens, where touch mode drags with Shift alone (ADR-0009 as amended
+/// 2026-10-28). A `frozenset` in Python, only ever tested for membership.
+pub const SCREENS: [&str; 5] = [AMIE, ARRANGE, GAMES[0], GAMES[1], GAMES[2]];
+/// A digit of a count the games' results draw a picture a digit: Berry Picker's berries and Head
+/// It's total (or_amie_stars). Python's `DIGIT`, `(\d)\.bclim` matched whole.
+pub fn digit(image: Option<&str>) -> Option<String> {
+    let image = image.filter(|image| !image.is_empty())?;
+    let stem = image.strip_suffix(".bclim")?;
+    let mut chars = stem.chars();
+    let first = chars.next()?;
+    (chars.next().is_none() && py::is_decimal(first)).then(|| first.to_string())
+}
+
 /// Back and forth across the middle of the screen, over the Pokémon's body: Sceptile stood from
 /// about 110 to 200 across and 60 to 170 down, and the hand followed every pass (spike 200).
 pub const STROKE: [(i64, i64); 6] = [
@@ -60,6 +88,11 @@ pub const STROKE: [(i64, i64); 6] = [
     (110, 110),
     (210, 110),
 ];
+/// Where a drag carries a Poké Puff to on the Pokémon, its mouth: held there, Pikachu leaned in,
+/// ate it in about 2.5 s and showed a heart; held at the screen's middle, over its eyes, it frowned
+/// and turned away, and 17 above its mouth it ate nothing in 3.5 s (or_amie_dragging_puffs, spike
+/// 257). Blaziken and Metagross ate there too, a little slower (Orion, 2026-10-28).
+pub const MOUTH: (i64, i64) = (160, 157);
 pub const STROKE_SECONDS: f64 = 3.0;
 /// The pane a stroke stands in for in touch mode, which no pane is at.
 pub const STROKE_TARGET: i64 = 1;
@@ -104,6 +137,9 @@ pub struct AmiePage {
 }
 
 impl AmiePage {
+    /// What the heap is swept for: the page, which says whose icon its Pokémon is.
+    pub const CLASSES: [&'static str; 1] = [CLASS];
+
     pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>, species: Vec<String>) -> Self {
         AmiePage::with_number(memory, names, species, NUMBER)
     }
@@ -142,8 +178,8 @@ impl AmiePage {
     }
 
     /// The species a picture draws the Amie page's Pokémon as, in the game's words, or None.
-    pub fn name(&self, picture: i64) -> Result<Option<String>> {
-        if self.pages.is_empty() || self.species.is_empty() {
+    pub fn name(&self, picture: i64, running: Option<&str>) -> Result<Option<String>> {
+        if !PAGE_APPS.contains(&running) || self.pages.is_empty() || self.species.is_empty() {
             return Ok(None);
         }
         let memory = &self.memory;
@@ -197,7 +233,7 @@ impl AmiePage {
     }
 
     /// The stroke touch mode offers while Amie runs, by the Pokémon's species.
-    pub fn strokes(&mut self, running: Option<&str>) -> Result<Vec<Target>> {
+    pub fn targets(&mut self, running: Option<&str>) -> Result<Vec<Target>> {
         let species = if running == Some(AMIE) {
             self.species()?
         } else {
@@ -209,6 +245,7 @@ impl AmiePage {
         Ok(vec![Target {
             path: STROKE.to_vec(),
             seconds: STROKE_SECONDS,
+            drop: Some(MOUTH),
             ..Target::new(
                 STROKE_TARGET,
                 &own(STROKE_WORD, &[("pokemon", &species)]),
@@ -331,7 +368,8 @@ impl Replaced {
     }
 }
 
-/// Names a picture of a Poké Puff in Amie's decorate screen by its kind, in the game's words.
+/// Names a picture of a Poké Puff in Amie's decorate screen, or in Amie's own bar of them, by
+/// its kind, in the game's words.
 ///
 /// The screen draws each puff, in its grid and set out before the Pokémon, with an image of one
 /// `LytTexReplaceSystem` that holds a texture for every kind, in the order the game's text names
@@ -339,13 +377,18 @@ impl Replaced {
 /// texture i's image is a puff of kind i. Read off or_pokemon-me's grid, enlarged: Sweet, Mint,
 /// Citrus, Mocha and Spice, then Frosted Sweet and Fancy Sweet, textures 0 to 5 and 10 (spike 228).
 /// Its other replace systems hold fewer textures, the Interior Items' only those owned, and none
-/// as many as there are kinds.
+/// as many as there are kinds. Amie itself draws the bar its Poké Puffs button opens the same
+/// way, a puff a picture of `okashi_00.bclim`, said "okashi 00" by its file: "Sweet Poké Puff",
+/// "Mint Poké Puff" and on (or_amie_pokepuffs). Its button's icon draws the first kind too.
 pub struct Puffs {
     replaced: Replaced,
     puffs: Vec<String>,
 }
 
 impl Puffs {
+    /// What the heap is swept for: the texture systems the puffs are drawn from.
+    pub const CLASSES: [&'static str; 1] = [d::REPLACE_CLASS];
+
     pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>, puffs: Vec<String>) -> Self {
         Puffs {
             replaced: Replaced::new(memory, names),
@@ -357,8 +400,12 @@ impl Puffs {
         self.replaced.track(found, adding)
     }
 
-    /// The kind of puff a picture draws, or None where it draws none.
-    pub fn name(&mut self, picture: i64) -> Result<Option<String>> {
+    /// The kind of puff a picture draws in Amie or its decorate screen, or None where it draws
+    /// none.
+    pub fn name(&mut self, picture: i64, running: Option<&str>) -> Result<Option<String>> {
+        if running != Some(ARRANGE) && running != Some(AMIE) {
+            return Ok(None);
+        }
         let found = if !self.puffs.is_empty() {
             self.replaced.texture(picture, self.puffs.len() as i64)?
         } else {
@@ -397,6 +444,10 @@ pub struct Goods {
 }
 
 impl Goods {
+    /// What the heap is swept for: the texture systems the items are drawn from, and the
+    /// layout helpers the pages' block points at.
+    pub const CLASSES: [&'static str; 2] = [d::REPLACE_CLASS, G2D_CLASS];
+
     pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>, goods: Vec<String>) -> Self {
         Goods {
             replaced: Replaced::new(memory, names),
@@ -423,7 +474,10 @@ impl Goods {
     }
 
     /// The item a picture of the grid draws, or None where it draws none.
-    pub fn name(&mut self, picture: i64) -> Result<Option<String>> {
+    pub fn name(&mut self, picture: i64, running: Option<&str>) -> Result<Option<String>> {
+        if running != Some(ARRANGE) && running != Some(AMIE) {
+            return Ok(None);
+        }
         let found = if self.goods.len() as i64 > ITEMS_FROM {
             self.replaced.texture(picture, SLOTS)?
         } else {

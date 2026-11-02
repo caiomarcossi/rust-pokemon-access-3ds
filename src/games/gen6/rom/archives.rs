@@ -23,7 +23,8 @@
 //!   143 doors in towns and routes, the same in every language because the pairing is made on line
 //!   numbers, never on words. A door the ROM cannot pair is left unnamed, not guessed at. The way
 //!   into a landmark's building that no plate pairs is named from the facilities its town's list has
-//!   left (`plates.entrance_names`, 2026-10-06).
+//!   left (`plates.entrance_names`, 2026-10-06). A warp into one of X's gates is the gate and the
+//!   place beyond it (`plates.gate_names`, 2026-10-28).
 //!
 //! - **The map's places**, which the Pokédex's habitat draws as touch areas of the AreaNav's map
 //!   (`a/0/6/7`): the AreaNav's list gives each row's zone the index of its touch area at +0x04,
@@ -53,10 +54,14 @@ use crate::core::binary::{self, u16, u32};
 use crate::core::rom::{Rom, lz11};
 use crate::games::common::field::ground::{CUT, ROCK_SMASH, STRENGTH, SURF, WATERFALL};
 use crate::games::common::garc::{garc_files, message_lines, plain, singular};
+use crate::games::common::text::{Token, tokens};
+use crate::games::gen6::field::rail::Teleport;
 use crate::games::gen6::field::zonedata;
 use crate::games::gen6::rom::doors::{door_facilities, town_rows};
 use crate::games::gen6::rom::layout::{RomLayout, TownFacilities, zone_table};
-use crate::games::gen6::rom::maps::{ChunkSource, MapChunks, StreetSource, Streets};
+use crate::games::gen6::rom::maps::{
+    ChunkSource, MapChunks, StreetSource, Streets, rail_teleports,
+};
 use crate::games::gen6::rom::people::{
     pokemon_models, tagged_species, trainer_classes, trainer_sprites,
 };
@@ -319,6 +324,10 @@ pub struct GameText {
     pub decorations: Vec<String>,
     /// What the game calls each kind of Poké Puff, in order (`RomLayout.puffs`).
     pub puffs: Vec<String>,
+    /// The words before and after the name in what the game calls another player's Secret Base,
+    /// by its owner's name and then by its team's: ("", "'s Base"), ("Team ", "'s Base")
+    /// (`RomLayout.base_names`).
+    pub base_names: Vec<(String, String)>,
     /// What the game calls each of Pokémon-Amie's wallpapers and then each interior item, in the
     /// singular (`RomLayout.goods`).
     pub goods: Vec<String>,
@@ -354,6 +363,15 @@ pub struct GameText {
     pub natives: IndexMap<(i64, i64), (i64, i64)>,
     /// What the game calls itself, "Pokémon Omega Ruby", out of the ROM's SMDH (`Rom.title`).
     pub title: Option<String>,
+    /// (zone, warp slot) -> the place indices of the gate a warp goes into and of the place
+    /// beyond it (`plates.gate_names`).
+    pub gates: IndexMap<(i64, i64), (i64, i64)>,
+    /// (zone, a trigger's script) -> (x, how high in world units, z) of where the teleporter it
+    /// is puts the player (`plates.teleports`): Laverre Gym's panels.
+    pub teleports: IndexMap<(i64, i64), (i64, i64, i64)>,
+    /// The teleports the game's Gym modules place on streets (`RomLayout.gym_modules`):
+    /// Anistar City Gym's.
+    pub rail_teleports: Vec<Teleport>,
 }
 
 /// `Callable[[int], Sequence[bytes]]`: a text archive's file as its lines (`lines_of`).
@@ -392,6 +410,7 @@ impl PartialEq for GameText {
             && self.caught == other.caught
             && self.map_places == other.map_places
             && self.decorations == other.decorations
+            && self.base_names == other.base_names
             && self.bike == other.bike
             && self.acro == other.acro
             && self.species == other.species
@@ -436,6 +455,7 @@ impl Default for GameText {
             map_places: IndexMap::new(),
             decorations: Vec::new(),
             puffs: Vec::new(),
+            base_names: Vec::new(),
             goods: Vec::new(),
             bike: None,
             acro: None,
@@ -449,6 +469,9 @@ impl Default for GameText {
             shared: IndexMap::new(),
             natives: IndexMap::new(),
             title: None,
+            gates: IndexMap::new(),
+            teleports: IndexMap::new(),
+            rail_teleports: Vec::new(),
         }
     }
 }
@@ -470,9 +493,20 @@ impl GameText {
         !self.places.is_empty()
     }
 
-    /// Read one language's names out of the ROM. A RomError when the language is not one
-    /// the game carries or the files are not what the layout says they are.
+    /// `load(rom, language, layout)`: no zone's teleporters.
     pub fn load(rom: &Rom, language: &str, layout: &RomLayout) -> Result<GameText> {
+        GameText::load_with(rom, language, layout, &IndexMap::new())
+    }
+
+    /// Read one language's names out of the ROM, and where the teleporters of the zones
+    /// `teleporting` lists put the player (`Game.teleporting`). A RomError when the language is
+    /// not one the game carries or the files are not what the layout says they are.
+    pub fn load_with(
+        rom: &Rom,
+        language: &str,
+        layout: &RomLayout,
+        teleporting: &IndexMap<i64, i64>,
+    ) -> Result<GameText> {
         let Some(archive) = layout.text.get(language) else {
             return Err(Error::new(
                 Kind::RomError,
@@ -741,6 +775,7 @@ impl GameText {
         let categories = lines_from(layout.categories)?;
         let conditions = lines_from(layout.conditions)?;
         let natives = plates::native_furniture(&read)?;
+        let gates = plates::gate_names(&read, &table)?;
         let text = GameText {
             places: places.clone(),
             trainers,
@@ -817,6 +852,13 @@ impl GameText {
                 Some(file) => lines_of_file(&files, file)?,
                 None => Vec::new(),
             },
+            base_names: match layout.base_names {
+                Some(file) => lines_of(files.clone())(file)?
+                    .iter()
+                    .map(|line| around_name(line))
+                    .collect(),
+                None => Vec::new(),
+            },
             goods: match layout.goods {
                 Some(file) => lines_of_file_read(&files, file, singular)?,
                 None => Vec::new(),
@@ -850,7 +892,10 @@ impl GameText {
             door_signs,
             shared: plates::shared_furniture(&natives),
             natives,
+            gates,
             title: rom.title(language)?,
+            teleports: plates::teleports(&read, teleporting)?,
+            rail_teleports: rail_teleports_of(rom, layout)?,
         };
         if layout.protagonists && !text.protagonists_hold() {
             return Err(Error::new(
@@ -895,6 +940,13 @@ impl GameText {
     /// The street of Lumiose's this zone's warp comes out on, or None.
     pub fn street(&self, zone: i64, slot: i64) -> Option<String> {
         self.street_to.get(&(zone, slot)).cloned()
+    }
+
+    /// What the game calls the gate this zone's warp goes into and the place beyond it, or
+    /// None.
+    pub fn gate(&self, zone: i64, slot: i64) -> Option<(String, String)> {
+        let &(gate, beyond) = self.gates.get(&(zone, slot))?;
+        Some((self.place(gate)?, self.place(beyond)?))
     }
 
     /// What the game calls a Pokémon in a form: the form's own name where it holds the
@@ -1105,6 +1157,20 @@ fn files_of(rom: &Rom, layout: &RomLayout) -> Result<IndexMap<String, Vec<u8>>> 
     Ok(out)
 }
 
+/// The teleports of `RomLayout.gym_modules` (`rail_teleports`), less any module the ROM cannot
+/// give. (Python's `_rail_teleports`.)
+fn rail_teleports_of(rom: &Rom, layout: &RomLayout) -> Result<Vec<Teleport>> {
+    let mut out: Vec<Teleport> = Vec::new();
+    for module in &layout.gym_modules {
+        match rom.read(module).and_then(|blob| rail_teleports(&blob)) {
+            Ok(found) => out.extend(found),
+            Err(error) if error.is(Kind::RomError) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(out)
+}
+
 /// Every zone's data file the ROM holds, decompressed, with its furniture and its warps.
 fn read_zones(zones: &[Vec<u8>], layout: &RomLayout) -> Result<IndexMap<i64, plates::Zone>> {
     let mut out: IndexMap<i64, plates::Zone> = IndexMap::new();
@@ -1170,6 +1236,33 @@ fn lines_of_file_read(
         Err(error) if error.is(Kind::RomError) => Ok(Vec::new()),
         Err(error) => Err(error),
     }
+}
+
+/// A line's words before its first variable and after it, as `plain` reads words: the name
+/// the game puts there is the player's or a team's, which only RAM has.
+fn around_name(line: &[u8]) -> (String, String) {
+    let parts = match tokens(line) {
+        Ok(parts) => parts,
+        Err(error) if error.is(Kind::ValueError) => return (String::new(), String::new()),
+        Err(error) => panic!("{error:?}"),
+    };
+    let at = parts
+        .iter()
+        .position(|part| matches!(part, Token::Control(_)))
+        .unwrap_or(parts.len());
+    let words = |parts: &[Token]| -> String {
+        parts
+            .iter()
+            .filter_map(|part| match part {
+                Token::Text(text) => Some(text.as_str()),
+                Token::Control(_) => None,
+            })
+            .collect()
+    };
+    (
+        words(&parts[..at]),
+        words(py::slice_from(&parts, at as i64 + 1)),
+    )
 }
 
 /// A file's first half beside its second, line for line: a contest's trainers and their

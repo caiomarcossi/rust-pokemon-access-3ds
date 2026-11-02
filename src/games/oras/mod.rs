@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 
@@ -19,11 +19,13 @@ use crate::games::common::pictures;
 use crate::games::gen6::field::features::{
     DoorReader, Feature, HiddenReader, IceReader, SecretBaseReader,
 };
+use crate::games::gen6::field::landform::{Belts, Landform, gen6};
 use crate::games::gen6::field::mmodel;
 use crate::games::gen6::field::reader::{FLAG, PC_TILE};
 use crate::games::gen6::game::{Data, FurnitureKind, Game};
 use crate::games::gen6::rom::archives::{BOY, GIRL, GameText};
 use crate::games::gen6::rom::layout::{RomLayout, TownFacilities};
+use crate::games::gen6::subscreen::berry_picker;
 use crate::games::oras::field::ash::AshPiles;
 use crate::games::oras::field::berries::BerrySpots;
 use crate::games::oras::field::doors::RotatingDoors;
@@ -275,6 +277,12 @@ pub fn training_regimens() -> &'static (i64, IndexMap<&'static str, i64>) {
         (44, names.collect())
     })
 }
+/// Pokémon-Amie's Berry Picker's berries, drawn as pictures alone, by the line of the items' names
+/// each is: "Razz Berry" for `kinomi00.bclim` (spike 260).
+pub fn berry_picker() -> &'static (i64, IndexMap<&'static str, i64>) {
+    static BERRY_PICKER: OnceLock<(i64, IndexMap<&'static str, i64>)> = OnceLock::new();
+    BERRY_PICKER.get_or_init(|| (ITEM_NAMES, berry_picker::BERRIES.into_iter().collect()))
+}
 /// Pictures a button draws only while what it shows is caught: said "caught" after its name.
 pub const CAUGHT_IMAGES: [&str; 1] = ["search_get_button.bclim"];
 /// The DexNav's labels, each over its value or beside it: Name, Search Level, Level, Type,
@@ -387,6 +395,9 @@ pub const CONDITIONS: (i64, i64) = (123, 50);
 /// A Secret Base's decorations by number, as the save numbers them: Small Desk 0, Small Chair 10,
 /// the Welcome Mats 0x13 to 0x17, Your Location 0xad (spike 154).
 pub const DECORATION_NAMES: i64 = 56;
+/// What a Secret Base is called on entering it: "'s Base" after its owner's name, "Team 's Base"
+/// round its team's (or_secret_base_qr, "Team Tarin's Base"). Files 52 and 53 hold the two too.
+pub const BASE_NAMES: i64 = 88;
 /// The Poké Puffs' names, a line a kind: Sweet Poké Puff 0 to Spice 4, then the Frosted, Fancy and
 /// Deluxe five, and the Supreme six, Wish 20 to Winter 25 (spike 228, or_pokemon-me).
 pub const PUFF_NAMES: i64 = 81;
@@ -482,6 +493,7 @@ pub fn rom() -> &'static RomLayout {
         conditions: Some(CONDITIONS),
         map_panes: Some((MAP_PANES.0.to_string(), MAP_PANES.1, MAP_PANES.2)),
         decorations: Some(DECORATION_NAMES),
+        base_names: Some(BASE_NAMES),
         bike: Some(MACH_BIKE),
         acro: Some(ACRO_BIKE),
         items: Some(ITEM_NAMES),
@@ -495,6 +507,7 @@ pub fn rom() -> &'static RomLayout {
             dexnav_words(),
             training_bags(),
             training_regimens(),
+            berry_picker(),
         ]
         .into_iter()
         .map(|(file, lines)| {
@@ -836,8 +849,8 @@ fn dex_nav(memory: Rc<dyn Memory>) -> Rc<dyn HiddenReader> {
 }
 
 /// `SecretBases`, as the factory `Game.secret_bases` holds.
-fn secret_bases(memory: Rc<dyn Memory>, image: &[u8]) -> Rc<dyn SecretBaseReader> {
-    Rc::new(SecretBases::new(memory, image))
+fn secret_bases(memory: Rc<dyn Memory>, image: &[u8], text: &GameText) -> Rc<dyn SecretBaseReader> {
+    Rc::new(SecretBases::new(memory, image, text))
 }
 
 /// `lambda memory, _text: AshPiles(memory)`, as a factory `Game.features` holds.
@@ -897,7 +910,6 @@ pub fn game() -> &'static Game {
     static GAME: OnceLock<Game> = OnceLock::new();
     GAME.get_or_init(|| Game {
         hidden: Some(dex_nav),
-        belts: belts().clone(),
         clears: IndexMap::from([
             (BUSH, CUT),
             (CRACKED_BOULDER, ROCK_SMASH),
@@ -916,6 +928,13 @@ pub fn game() -> &'static Game {
         elevators: ELEVATORS.collect(),
         hidden_triggers: HashSet::from([(CONTROL_ROOM, SCANNER)]),
         crossed: HashSet::from(DEWFORD_SWITCHES),
+        landforms: [
+            gen6(),
+            vec![Arc::new(Belts {
+                ways: belts().clone(),
+            }) as Arc<dyn Landform>],
+        ]
+        .concat(),
         player_looks: PLAYER_LOOKS.collect(),
         stairs: HashSet::from([SOOTOPOLIS_GYM]),
         apps: vec![Soaring::of],

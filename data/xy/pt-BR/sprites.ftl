@@ -705,3 +705,12 @@ place-0x37-furniture-5 = fotografias
 # story 420:7 and 420:8, Santalune Gym, zone 0x37
 place-0x37-furniture-6 = fotografia
 place-0x37-furniture-7 = fotografia
+sprite-0x8 = herói mascarado
+sprite-0x9 = herói mascarado
+place-0x43-warp-1 = Café Lysandre
+place-0x64-furniture-0 = cama
+place-0x64-furniture-1 = cama
+place-0x64-furniture-2 = cama
+place-0x64-furniture-3 = cama
+place-0x64-furniture-4 = cama
+place-0x64-furniture-5 = cama

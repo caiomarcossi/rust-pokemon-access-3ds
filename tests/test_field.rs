@@ -6,6 +6,7 @@ use std::cell::{Cell as StdCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -16,20 +17,25 @@ use crate::core::discovery::{ALLOCATION, Found};
 use crate::core::memory::Memory;
 use crate::core::pathfind;
 use crate::core::rtti::ClassNames;
-use crate::games::common::field::chunk::{BLOCKED, CHUNK, COUNTER, Chunk, Floor, KIND_SHIFT};
+use crate::games::common::field::chunk::{
+    ANY_FLOOR, BLOCKED, CHUNK, COUNTER, Chunk, Floor, KIND_SHIFT,
+};
 use crate::games::common::field::grind::GrindRail;
-use crate::games::common::field::ground::{BLOCK, Ground, NO_ZONE, Of, RotatingDoor, pushes};
+use crate::games::common::field::ground::{BLOCK, Ground, NO_ZONE, Of, pushes};
+use crate::games::common::field::rotating::{Doors, RotatingDoor};
 use crate::games::common::field::things::{
     ASH_SOURCE, BERRY_SOURCE, DECORATION_SOURCE, EDGE_SOURCE, FURNITURE_SOURCE, Field,
     Interactable, SECRET_BASE_SOURCE, TILE_SOURCE, WARP_SOURCE, describe, place_source,
     source_kind, source_number,
 };
+use crate::games::common::field::traversal::Traversal;
 use crate::games::gen6::field::features::SecretBaseReader;
 use crate::games::gen6::field::features::{Feature, HiddenReader, Tracked, ZoneAt};
 use crate::games::gen6::field::fieldmap::{
     MAP_BLOCK_SIZE, MAP_CHUNK_FILES, MAP_CHUNKS_TALL, MAP_CHUNKS_WIDE, MAP_GRID, MAP_KIND, MAP_MARK,
 };
-use crate::games::gen6::field::hidden_items::{EVENT_CLASS, FIRST_WORK, HIDDEN_ITEM, WORKS};
+use crate::games::gen6::field::hidden_items::HIDDEN_ITEM;
+use crate::games::gen6::field::landform::{ArrowTiles, Belts, Landform, Rides, gen6};
 use crate::games::gen6::field::mmodel::PROP_MODEL;
 use crate::games::gen6::field::reader::PC_TILE as PC_KIND;
 use crate::games::gen6::field::reader::{
@@ -37,13 +43,14 @@ use crate::games::gen6::field::reader::{
 };
 use crate::games::gen6::field::terrain::NO_CHUNK_FILE;
 use crate::games::gen6::field::terrain::{FarCells, FarFloors, FarHeights, FarMatrices, Terrain};
+use crate::games::gen6::field::works::{EVENT_CLASS, FIRST_WORK, WORKS};
 use crate::games::gen6::field::zonedata::{
     ENTITY_HEADER, FURNITURE, NPC, WARP, WARP_DOOR, npc_trainers, zone_header,
 };
 use crate::games::gen6::field::zonetable::{
     INFO_KIND, INFO_MATRIX, INFO_NAME, INFO_PARENT, INFO_SETTING, INFO_SIZE, UNDERWATER,
 };
-use crate::games::gen6::game::{FeatureFactory, FurnitureKind, Game, Rides, SecretBaseFactory};
+use crate::games::gen6::game::{FeatureFactory, FurnitureKind, Game, SecretBaseFactory};
 use crate::games::gen6::rom::archives::GameText;
 use crate::games::gen6::rom::maps::{ChunkSource, StreetSource};
 use crate::games::oras;
@@ -157,7 +164,9 @@ fn given_feature(reader: Rc<dyn Feature>) -> FeatureFactory {
 /// `_given(bases)`, for `Game.secret_bases`.
 fn given_bases(bases: Rc<dyn SecretBaseReader>) -> SecretBaseFactory {
     GIVEN_BASES.with(|given| *given.borrow_mut() = Some(bases));
-    |_memory, _image| GIVEN_BASES.with(|given| given.borrow().clone().expect("a test's bases"))
+    |_memory, _image, _text| {
+        GIVEN_BASES.with(|given| given.borrow().clone().expect("a test's bases"))
+    }
 }
 
 /// `DexNav`, as the factory `Game.hidden` holds.
@@ -176,10 +185,10 @@ pub(crate) fn game() -> Game {
     )
 }
 
-/// `field_reader`'s keyword arguments that are the ROM's words, chunks and `shared` and `natives`
-/// furniture, and the shipped table's `tiles` and `furniture_words`, each as the Python defaults
-/// it: set what differs with `..Given::default()`. The rest are the game's fields, given as a
-/// `Game { .., ..game() }`.
+/// `field_reader`'s keyword arguments that are the ROM's words, chunks, `shared` and `natives`
+/// furniture and `teleports`, and the shipped table's `tiles` and `furniture_words`, each as the
+/// Python defaults it: set what differs with `..Given::default()`. The rest are the game's
+/// fields, given as a `Game { .., ..game() }`.
 #[derive(Default)]
 pub(crate) struct Given {
     pub words: IndexMap<i64, String>,
@@ -187,6 +196,7 @@ pub(crate) struct Given {
     pub furniture_words: Option<IndexMap<i64, String>>,
     pub shared: IndexMap<(i64, i64), i64>,
     pub natives: IndexMap<(i64, i64), (i64, i64)>,
+    pub teleports: IndexMap<(i64, i64), (i64, i64, i64)>,
     pub streets: Option<rail::Streets>,
     pub outdoors: HashSet<i64>,
     pub street_records: rail::Records,
@@ -203,8 +213,9 @@ pub(crate) struct Given {
     pub extras_hidden_items: Option<&'static str>,
 }
 
-/// A field reader of `game`, the ROM's words, chunks and `shared` and `natives` furniture given,
-/// the shipped table's `tiles` and `furniture_words`, and `[pa3ds.extras] hidden_items`.
+/// A field reader of `game`, the ROM's words, chunks, `shared` and `natives` furniture and
+/// `teleports` given, the shipped table's `tiles` and `furniture_words`, and `[pa3ds.extras]
+/// hidden_items`.
 pub(crate) fn field_reader(memory: Rc<FakeMemory>, given: Given, game: Game) -> Rc<FieldReader> {
     let Given {
         words,
@@ -212,6 +223,7 @@ pub(crate) fn field_reader(memory: Rc<FakeMemory>, given: Given, game: Game) -> 
         furniture_words,
         shared,
         natives,
+        teleports,
         streets,
         outdoors,
         street_records,
@@ -243,6 +255,7 @@ pub(crate) fn field_reader(memory: Rc<FakeMemory>, given: Given, game: Game) -> 
         }),
         shared,
         natives,
+        teleports,
         ..GameText::default()
     };
     FieldReader::new(
@@ -1265,6 +1278,52 @@ fn test_a_teleporter_into_its_own_zone_says_the_cell_it_comes_out_at() -> Result
     Ok(())
 }
 
+/// Lysandre Labs (spike 265): the pad at (11, 2) puts the player on (33, 27), a 0x0001 warp that
+/// does nothing stepped onto. It is not listed, and the pad is a teleporter P walks through,
+/// landing the player as high as the warp it comes out at.
+#[test]
+fn test_a_pads_landing_is_not_listed_and_the_pad_lands_the_player_as_high_as_it() -> Result<()> {
+    let mut town = Town::new();
+    let data = zone_file(&ZoneSpec {
+        warps: &[
+            (HOUSE, WARP_DOOR, 94, 171, None, None),
+            (TOWN, 0x0601, 95, 171, Some(0), Some(2)),
+            (TOWN, 0x0001, 100, 176, Some(18), Some(1)),
+        ],
+        info: &town_info(),
+        ..ZoneSpec::default()
+    });
+    town.memory.write(FILE, &data);
+    town.memory
+        .u32(HOLDER + 8, &[0x11 | (data.len() as i64) << 8]);
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given::default(),
+        Game {
+            warps: xy::warps().clone(),
+            landings: HashSet::from(xy::LANDINGS),
+            ..game()
+        },
+    );
+    let pads: Vec<(String, (i64, i64), Option<(i64, i64)>, Option<f64>)> = town
+        .r#where()?
+        .of("exits")
+        .into_iter()
+        .filter(|item| item.zone == Some(TOWN))
+        .map(|item| (item.kind.clone(), item.cell, item.arrival, item.landing))
+        .collect();
+    assert_eq!(
+        pads,
+        [(
+            "teleporter".to_string(),
+            (95, 171),
+            Some((100, 176)),
+            Some(18.0)
+        )]
+    );
+    Ok(())
+}
+
 /// Spike 107: Lumiose's walk-in warps lead into its buildings and onto Centrico Plaza, a zone
 /// of its streets that is not its own parent, which only the ROM says is walked as outdoors.
 #[test]
@@ -1804,7 +1863,7 @@ fn test_a_warp_is_walked_round_unless_it_is_where_the_path_goes() -> Result<()> 
         ground.r#box(r#where.cell, goals.keys().copied())?,
         &pathfind::Options::default(),
     )?;
-    assert!(path.is_some_and(|path| path[path.len() - 1] == (106, 171)));
+    assert!(path.is_some_and(|path| path[path.len() - 1].cell == (106, 171)));
     Ok(())
 }
 
@@ -1826,7 +1885,13 @@ fn test_a_conveyor_belt_is_ridden_the_way_it_runs_and_walked_round_against_it() 
         town.memory.clone(),
         Given::default(),
         Game {
-            belts: IndexMap::from([((TOWN, 0x9), pathfind::SOUTH)]),
+            landforms: [
+                gen6(),
+                vec![Arc::new(Belts {
+                    ways: IndexMap::from([((TOWN, 0x9), pathfind::SOUTH)]),
+                }) as Arc<dyn Landform>],
+            ]
+            .concat(),
             ..game()
         },
     );
@@ -1847,7 +1912,10 @@ fn test_a_conveyor_belt_is_ridden_the_way_it_runs_and_walked_round_against_it() 
         &walk,
     )?
     .expect("a way down");
-    assert_eq!(pathfind::spoken(&pathfind::legs(&down, None)?), "2 south");
+    assert_eq!(
+        pathfind::spoken(&pathfind::legs(&pathfind::cells(&down), None)?),
+        "2 south"
+    );
     let up = pathfind::find(
         (91, 176),
         &goals_of(&[((91, 174), None)]),
@@ -1856,7 +1924,7 @@ fn test_a_conveyor_belt_is_ridden_the_way_it_runs_and_walked_round_against_it() 
         &walk,
     )?
     .expect("a way up");
-    for &cell in &up {
+    for cell in pathfind::cells(&up) {
         assert!(ground.ledge(cell)?.is_none());
     }
     Ok(())
@@ -1881,7 +1949,13 @@ fn test_dewford_gyms_switches_and_belts_are_listed_and_walked_over() -> Result<(
         town.memory.clone(),
         Given::default(),
         Game {
-            belts: IndexMap::from([((TOWN, 0x9), pathfind::SOUTH)]),
+            landforms: [
+                gen6(),
+                vec![Arc::new(Belts {
+                    ways: IndexMap::from([((TOWN, 0x9), pathfind::SOUTH)]),
+                }) as Arc<dyn Landform>],
+            ]
+            .concat(),
             triggers: IndexMap::from([
                 ((TOWN, 0x9), owned(oras::BELT)),
                 ((TOWN, 0x5), owned(oras::SWITCH)),
@@ -1913,7 +1987,10 @@ fn test_dewford_gyms_switches_and_belts_are_listed_and_walked_over() -> Result<(
         },
     )?;
     let down = down.expect("a way down");
-    assert_eq!(pathfind::spoken(&pathfind::legs(&down, None)?), "5 south");
+    assert_eq!(
+        pathfind::spoken(&pathfind::legs(&pathfind::cells(&down), None)?),
+        "5 south"
+    );
     Ok(())
 }
 
@@ -2232,7 +2309,7 @@ fn test_a_gyms_switches_and_passages_are_listed_and_walked_round_unless_the_goal
         ground.r#box((91, 172), goals.keys().copied())?,
         &pathfind::Options::default(),
     )?;
-    assert!(path.is_some_and(|path| path[path.len() - 1] == (91, 175)));
+    assert!(path.is_some_and(|path| path[path.len() - 1].cell == (91, 175)));
     Ok(())
 }
 
@@ -2347,6 +2424,98 @@ fn test_an_item_a_trigger_gives_is_a_hidden_item_while_the_trigger_is_armed() ->
     assert_eq!(listed(&mut town, HIDDEN_UNDERWATER)?, vec![(90, 175)]);
     town.memory.write(work, &le16(&[0]));
     assert_eq!(listed(&mut town, HIDDEN_UNDERWATER)?, Vec::new());
+    Ok(())
+}
+
+/// Laverre Gym's panels (spike 258): each trigger the ROM says puts the player somewhere in the
+/// zone is listed under signs as a teleporter, with where and how high; the one by the entrance,
+/// armed by work 0x40f3 at 1, only while the work holds it, the Extra off as it ships.
+#[test]
+fn test_a_teleporter_is_a_sign_saying_where_it_puts_the_player_while_it_is_armed() -> Result<()> {
+    let mut town = Town::new();
+    town.memory.write(
+        FILE,
+        &zone_file(&ZoneSpec {
+            info: &town_info(),
+            triggers: &[
+                (0x3, 95, 175, 1, Some(90), None),
+                (0x4, 96, 175, 1, Some(180), Some((1, 0x40F3))),
+            ],
+            ..ZoneSpec::default()
+        }),
+    );
+    let work = EVENT_WORK + WORKS + (0x40F3 - FIRST_WORK) * 2;
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given {
+            teleports: IndexMap::from([((TOWN, 0x3), (100, 0, 176)), ((TOWN, 0x4), (90, 0, 170))]),
+            ..Given::default()
+        },
+        game(),
+    );
+    town.reader.track(&Found {
+        pages: IndexMap::new(),
+        heap: IndexMap::from([(EVENT_WORK, EVENT_CLASS.to_string())]),
+        partial: false,
+    })?;
+
+    #[allow(clippy::type_complexity)]
+    let teleporters = |town: &mut Town| -> Result<
+        Vec<((i64, i64), Option<f64>, Option<(i64, i64)>, Option<f64>)>,
+    > {
+        Ok(town
+            .r#where()?
+            .of("signs")
+            .into_iter()
+            .filter(|item| item.kind == "teleporter")
+            .map(|item| (item.cell, item.height, item.arrival, item.landing))
+            .collect())
+    };
+
+    assert_eq!(
+        teleporters(&mut town)?,
+        vec![((95, 175), Some(90.0), Some((100, 176)), Some(0.0))]
+    );
+    town.memory.write(work, &le16(&[1]));
+    let cells: Vec<(i64, i64)> = teleporters(&mut town)?
+        .into_iter()
+        .map(|(cell, ..)| cell)
+        .collect();
+    assert_eq!(cells, vec![(95, 175), (96, 175)]);
+    Ok(())
+}
+
+/// Laverre Gym's panel at (29, 1) on its middle floor lies under the cells of a bureau's
+/// record, which has no floor, and the listing left it out as a sign the record covers.
+#[test]
+fn test_a_teleporter_under_a_furniture_records_cells_is_still_listed() -> Result<()> {
+    let mut town = Town::new();
+    town.memory.write(
+        FILE,
+        &zone_file(&ZoneSpec {
+            info: &town_info(),
+            furniture: &[(1, 95, 175)],
+            triggers: &[(0x3, 95, 175, 1, Some(90), None)],
+            ..ZoneSpec::default()
+        }),
+    );
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given {
+            teleports: IndexMap::from([((TOWN, 0x3), (100, 0, 176))]),
+            ..Given::default()
+        },
+        game(),
+    );
+    let mut kinds: Vec<String> = town
+        .r#where()?
+        .of("signs")
+        .into_iter()
+        .filter(|item| item.cell == (95, 175))
+        .map(|item| item.kind.clone())
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, vec!["sign", "teleporter"]);
     Ok(())
 }
 
@@ -2494,7 +2663,7 @@ fn test_a_person_behind_a_counter_is_talked_to_across_it() -> Result<()> {
             chunks: vec![Rc::new(Chunk::new((0, 0), words))],
             ..Of::default()
         },
-    );
+    )?;
     assert_eq!(
         ground.goals(&nurse)?,
         goals_of(&[((19, 17), Some(pathfind::NORTH))])
@@ -2520,8 +2689,9 @@ fn test_two_open_cells_touching_at_a_corner_are_joined_only_by_a_strand() -> Res
         }
     };
     let goals = goals_of(&[((6, 6), None)]);
+    let way = ground(strand, 0x8).find((5, 5), &goals, "", None, false, None)?;
     assert_eq!(
-        ground(strand, 0x8).find((5, 5), &goals, "", None, false, None)?,
+        way.map(|way| pathfind::cells(&way)),
         Some(vec![(5, 5), (6, 6)])
     );
     assert_eq!(
@@ -2795,7 +2965,10 @@ fn test_a_chunk_with_a_deck_at_the_players_height_is_walked_a_floor_at_a_time() 
             None,
         )?
         .expect("a way to Maxie");
-    assert_eq!(pathfind::spoken(&pathfind::legs(&path, None)?), "10 east");
+    assert_eq!(
+        pathfind::spoken(&pathfind::legs(&pathfind::cells(&path), None)?),
+        "10 east"
+    );
     Ok(())
 }
 
@@ -2908,7 +3081,7 @@ fn test_a_stair_is_where_the_ground_meets_a_floor_over_it() {
 fn test_a_step_up_a_street_is_said_by_the_way_it_runs_not_the_way_it_is_measured() -> Result<()> {
     let ground = raised_lanes(&[(1, (9.0, 81.0)), (2, (9.0, 9.0))], &[(1, 2, 4)])?;
     let path = ground.find((0, 4), &goals_of(&[((0, 0), None)]), "", None, false, None)?;
-    let path = path.expect("a way");
+    let path = pathfind::cells(&path.expect("a way"));
     let key = |cell, step| ground.key(cell, step);
     assert_eq!(
         pathfind::spoken(&pathfind::legs_with(&path, None, Some(&key), None)?),
@@ -2944,6 +3117,7 @@ fn raised_lanes(points: &[(i64, (f64, f64))], lines: &[(i64, i64, i64)]) -> Resu
         Some(Rc::new(move |_files: &[i64]| Ok(network.clone()))),
         rail::Records::default(),
         camera::ORAS,
+        Vec::new(),
     );
     Ok(Ground {
         lanes: rails.lanes(&[1], true, 0)?,
@@ -3074,11 +3248,12 @@ fn test_a_ramp_in_the_streets_is_climbed_from_the_ground_to_the_landing_it_reach
             level: Some(0.0),
             ..Ground::default()
         };
-        let path = ground.find((1, 8), &goal, "", None, false, None)?;
-        assert_eq!(path.is_some(), found, "found {found}");
-        if let Some(path) = path {
+        let way = ground.find((1, 8), &goal, "", None, false, None)?;
+        assert_eq!(way.is_some(), found, "found {found}");
+        if let Some(way) = way {
+            let path = pathfind::cells(&way);
             let mut heights = Vec::new();
-            for (&cell, floor) in path.iter().zip(ground.walked(&path)?) {
+            for (&cell, floor) in path.iter().zip(ground.walked(&way)?) {
                 let floors = ground.floors(cell)?;
                 let (_, height) = floors
                     .iter()
@@ -3508,18 +3683,25 @@ fn test_a_rotating_door_turns_only_where_its_arms_sweep_open_cells() -> Result<(
         doors: vec![door],
         ..Ground::default()
     };
-    assert_eq!(ground.through(&[1], (23, 22), (22, 22), None)?, None);
+    let doors = Doors::of(&ground).expect("the ground's doors");
     assert_eq!(
-        ground.through(&[1], (22, 23), (22, 22), None)?,
+        doors.step(&ground, &[1], (23, 22), (22, 22), ANY_FLOOR)?,
+        None
+    );
+    assert_eq!(
+        doors.step(&ground, &[1], (22, 23), (22, 22), ANY_FLOOR)?,
         Some(vec![0])
     );
     assert_eq!(
-        ground.through(&[1], (24, 22), (25, 22), None)?,
+        doors.step(&ground, &[1], (24, 22), (25, 22), ANY_FLOOR)?,
         Some(vec![1])
     );
     assert_eq!(
-        ground.pushes(&[(22, 24), (22, 23), (22, 22)])?,
-        IndexSet::from([2])
+        ground.named(
+            &ground.follow(&[(22, 24), (22, 23), (22, 22)], None)?,
+            &|_| Ok(String::new())
+        )?,
+        IndexMap::from([(2, "push".to_string())])
     );
     Ok(())
 }
@@ -3912,7 +4094,7 @@ fn test_flat_ground_is_listed_under_riding_a_patch_at_a_time() -> Result<()> {
             Given::default(),
             Game {
                 hidden: Some(dex_nav),
-                rides: Some(route_9(&[])),
+                landforms: [gen6(), vec![Arc::new(route_9(&[])) as Arc<dyn Landform>]].concat(),
                 ..game()
             },
         );
@@ -3985,7 +4167,7 @@ fn test_climbing_walls_are_listed_a_run_of_blue_spots_or_a_ledge_at_a_time() -> 
             ..Given::default()
         },
         Game {
-            climbing: Some(xy::climbing()),
+            landforms: [gen6(), vec![Arc::new(xy::climbing()) as Arc<dyn Landform>]].concat(),
             ..game()
         },
     );
@@ -4004,6 +4186,42 @@ fn test_climbing_walls_are_listed_a_run_of_blue_spots_or_a_ledge_at_a_time() -> 
     );
     let sources: HashSet<i64> = climbing.iter().map(|item| item.source).collect();
     assert_eq!(sources.len(), 2);
+    Ok(())
+}
+
+/// Spike 259: in X's Poké Ball Factory the cell beside a ramp is `0x51` to `0x54`, a climbing
+/// wall's sideways kinds, and the player could not step east from (14, 22), `0x51`, onto the ramp
+/// at (15, 22), nor west back off it, and P's way to a belt went that way. The step its kind
+/// names is closed both ways, and only that one.
+#[test]
+fn test_a_ramps_side_is_never_stepped_across_on_foot() -> Result<()> {
+    let mut town = Town::with(false, 5, 7);
+    let mut files = vec![NO_CHUNK_FILE; 64];
+    files[4 * 8 + 2] = 7;
+    town.memory.write(MAP + MAP_CHUNK_FILES, &le16(&files));
+    let words = mapblock::cells(&chunk_file_with(
+        (80, 160),
+        &[],
+        &[((94, 175), 0x51000020)],
+        7,
+    ))?
+    .unwrap();
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given {
+            far: Some(Rc::new(move |file| {
+                Ok(if file == 7 { Some(words.clone()) } else { None })
+            })),
+            ..Given::default()
+        },
+        Game {
+            landforms: [gen6(), vec![Arc::new(xy::climbing()) as Arc<dyn Landform>]].concat(),
+            ..game()
+        },
+    );
+    let ground = town.reader.ground(&town.r#where()?)?;
+    assert!(!ground.joined((94, 175), (95, 175)) && !ground.joined((95, 175), (94, 175)));
+    assert!(ground.joined((94, 175), (93, 175)) && ground.joined((94, 175), (94, 176)));
     Ok(())
 }
 
@@ -4052,7 +4270,7 @@ fn test_a_slide_is_found_where_the_cells_past_its_top_fall_to_a_lower_landing() 
             ..Given::default()
         },
         Game {
-            climbing: Some(xy::climbing()),
+            landforms: [gen6(), vec![Arc::new(xy::climbing()) as Arc<dyn Landform>]].concat(),
             ..game()
         },
     );
@@ -4117,7 +4335,7 @@ fn test_grind_rails_are_found_on_every_floor_and_never_past_a_blocked_cell() -> 
             ..Given::default()
         },
         Game {
-            grinding: Some(xy::GRINDING),
+            landforms: [gen6(), vec![Arc::new(xy::GRINDING) as Arc<dyn Landform>]].concat(),
             ..game()
         },
     );
@@ -4171,7 +4389,7 @@ fn test_vines_are_listed_under_climbing_each_end_by_what_its_ride_does() -> Resu
             ..Given::default()
         },
         Game {
-            vining: Some(xy::VINING),
+            landforms: [gen6(), vec![Arc::new(xy::VINING) as Arc<dyn Landform>]].concat(),
             ..game()
         },
     );
@@ -4223,7 +4441,11 @@ fn test_a_rock_the_rhyhorn_smashes_is_an_obstacle_and_the_ridden_rhyhorn_is_not_
         Given::default(),
         Game {
             hidden: Some(dex_nav),
-            rides: Some(route_9(&[0x200D])),
+            landforms: [
+                gen6(),
+                vec![Arc::new(route_9(&[0x200D])) as Arc<dyn Landform>],
+            ]
+            .concat(),
             ..game()
         },
     );
@@ -4280,6 +4502,61 @@ fn test_currents_that_let_the_player_go_round_one_place_are_one_listed_where_the
           5 east 5 north"
             .to_string()
     ));
+    Ok(())
+}
+
+/// Spike 265: Lysandre Labs' arrow tiles push the player their way until the way is shut, an arrow
+/// crossed turning the push its own way. Each is listed under arrows by its way, with where its
+/// push stops, and the ground there pushes.
+#[test]
+fn test_each_arrow_is_listed_by_its_way_with_where_its_push_sets_the_player_down() -> Result<()> {
+    let mut town = Town::new();
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given::default(),
+        Game {
+            landforms: [
+                gen6(),
+                vec![Arc::new(ArrowTiles {
+                    ways: IndexMap::from(xy::ARROWS),
+                }) as Arc<dyn Landform>],
+            ]
+            .concat(),
+            ..game()
+        },
+    );
+    let mut blocked = border(160);
+    blocked.extend([(104, 165), (107, 175)]);
+    town.block_tiles(
+        TOWN_BLOCK,
+        TOWN_CHUNK,
+        (80, 160),
+        &blocked,
+        &[
+            ((100, 170), 0x76000020),
+            ((104, 170), 0x78000020),
+            ((110, 175), 0x77000020),
+        ],
+    );
+    let r#where = town.r#where()?;
+    let mut seen: Vec<(String, (i64, i64), Option<(i64, i64)>)> = r#where
+        .of("arrows")
+        .iter()
+        .map(|item| (item.kind.clone(), item.cell, item.arrival))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            ("arrow east".to_string(), (100, 170), Some((104, 166))),
+            ("arrow north".to_string(), (104, 170), Some((104, 166))),
+            ("arrow west".to_string(), (110, 175), Some((108, 175))),
+        ]
+    );
+    assert_eq!(
+        town.reader.ground(&r#where)?.arrow((110, 175))?,
+        Some(pathfind::WEST)
+    );
     Ok(())
 }
 
@@ -5281,7 +5558,7 @@ fn test_a_diagonal_street_is_one_leg_said_by_the_key_that_walks_it() -> Result<(
         false,
         None,
     )?;
-    let path = path.expect("a way along the street");
+    let path = pathfind::cells(&path.expect("a way along the street"));
     assert_eq!(
         pathfind::spoken(&pathfind::legs(&path, None)?),
         "4 north-west"
@@ -5904,7 +6181,13 @@ impl Tracked for Bases {
 
 impl Feature for Bases {
     fn listed(&self, zone: i64, _zone_at: ZoneAt) -> Result<Vec<Interactable>> {
-        secret_base::spots_in(&self.spots, self.own, secret_base::INSIDE, zone)
+        secret_base::spots_in(
+            &self.spots,
+            self.own,
+            &HashMap::new(),
+            secret_base::INSIDE,
+            zone,
+        )
     }
 }
 
@@ -6438,7 +6721,7 @@ fn test_a_bases_decorations_and_cursor_are_read_from_its_modules_objects() -> Re
     memory.u32(cursor, &[0x0084A3A4, 0, 1]);
     memory.write(cursor + secret_base::CURSOR_CELL, &le16(&[14, 13]));
     memory.u32(image, &[0x0084A3A4, 0xE59F1018, 0xE92D4010]);
-    let bases = secret_base::SecretBases::new(memory.clone(), b"");
+    let bases = secret_base::SecretBases::new(memory.clone(), b"", &GameText::default());
     bases.track(&Found {
         pages: pages(&memory),
         heap: IndexMap::from([
@@ -6496,7 +6779,7 @@ fn test_the_players_own_spot_is_the_saves() -> Result<()> {
     for n in 0..40 {
         rows.extend(secret_base::SPOT.pack([n, 0, 0, n, 1, 0, 0x24, 0x218])?);
     }
-    let bases = secret_base::SecretBases::new(memory.clone(), &rows);
+    let bases = secret_base::SecretBases::new(memory.clone(), &rows, &GameText::default());
     memory.write(save + secret_base::OWN_SPOT, &8i16.to_le_bytes());
     assert_eq!(bases.own()?, None);
     bases.track(&Found {
@@ -6507,6 +6790,64 @@ fn test_the_players_own_spot_is_the_saves() -> Result<()> {
     assert_eq!(bases.own()?, Some(8));
     memory.write(save + secret_base::OWN_SPOT, &0i16.to_le_bytes());
     assert_eq!(bases.own()?, None);
+    Ok(())
+}
+
+/// A base loaded from a QR Code was listed as "secret base spot", where the game, going in, says
+/// "Team Tarin's Base" (or_secret_base_qr): the save's slot for it names its team, and a base
+/// whose team has no name is called by its owner's.
+#[test]
+fn test_another_players_base_is_named_as_the_game_names_it() -> Result<()> {
+    let memory = FakeMemory::new();
+    let save = 0x08C8ADA8;
+    let mut rows: Vec<u8> = Vec::new();
+    for n in 0..60 {
+        rows.extend(secret_base::SPOT.pack([n, 0, 0, n, 1, 0, 0x24, 0x218])?);
+    }
+    let text = GameText {
+        base_names: vec![
+            (String::new(), "\u{2019}s Base".to_string()),
+            ("Team ".to_string(), "\u{2019}s Base".to_string()),
+        ],
+        ..GameText::default()
+    };
+    let bases = secret_base::SecretBases::new(memory.clone(), &rows, &text);
+    for slot in 0..secret_base::SHARED_COUNT {
+        memory.write(
+            save + secret_base::SHARED + slot * secret_base::SHARED_SIZE + secret_base::SHARED_SPOT,
+            &(-1i16).to_le_bytes(),
+        );
+    }
+    let shared = |slot: i64, spot: i16, owner: &str, team: &str| {
+        let at = save + secret_base::SHARED + slot * secret_base::SHARED_SIZE;
+        let utf16 =
+            |text: String| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        memory.write(at + secret_base::SHARED_SPOT, &spot.to_le_bytes());
+        memory.write(at + secret_base::OWNER, &utf16(format!("{owner}\0")));
+        memory.write(at + secret_base::TEAM, &utf16(format!("{team}\0Secret")));
+    };
+    shared(0, 53, "Crimz", "Tarin");
+    shared(1, 9, "Leos", "");
+    bases.track(&Found {
+        pages: pages(&memory),
+        heap: IndexMap::from([(save, secret_base::SAVE_CLASS.to_string())]),
+        partial: false,
+    })?;
+    let kinds: Vec<String> = bases
+        .listed(0x24, &|_cell| Ok(None))?
+        .into_iter()
+        .filter(|item| [8, 9, 10, 53].contains(&item.cell.0))
+        .map(|item| item.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "secret base spot",
+            "Leos\u{2019}s Base",
+            "secret base spot",
+            "Team Tarin\u{2019}s Base"
+        ]
+    );
     Ok(())
 }
 

@@ -14,15 +14,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::core::clips::Clips;
-use crate::core::config::{Extras, Navigation, Ui};
+use crate::core::config::Tables;
 use crate::core::discovery::{Discovery, Found, Walk};
 use crate::core::heaps::{Block, Heaps};
 use crate::core::memory::{Cache, PageCache};
 use crate::core::rom::Rom;
 use crate::core::rpc::Process;
 use crate::core::tones::Tones;
+use crate::core::touch::TouchScreen;
 use crate::core::{keyfile, rom};
-use crate::games::common::field::keys::{Bindings, DEFAULT_BINDINGS};
+use crate::games::common::field::keys::{Bindings, Contexts, DEFAULT_BINDINGS, DEFAULT_CONTEXTS};
 use crate::py::{self, Error, Kind, Log, Result};
 
 /// What the schedule asks of a game's readers, poll by poll (`gen6.profile`, `sm.profile`).
@@ -55,6 +56,10 @@ pub trait Profile {
     fn poll_renames(&self) -> Result<()>;
 
     fn press(&self, key: &str) -> Result<()>;
+
+    /// The screen running now that has keys of its own (`field.keys.DEFAULT_CONTEXTS`), or None:
+    /// the keys the hook takes besides the modes'.
+    fn context(&self) -> Option<&'static str>;
 
     fn sweep_wanted(&self) -> Result<bool>;
 }
@@ -93,10 +98,14 @@ pub struct Session {
     pub language: Rc<dyn Fn() -> Option<String>>,
 }
 
+/// `Callable[[], AbstractContextManager[None]]`: what is read inside it is run as the closure
+/// handed it, `with ways(): ...` (`app.Settings.ways`).
+pub type Ways = Rc<dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()>>;
+
 /// What a game is started with, besides the emulator and speech: the process running, the log,
 /// and the settings its readers read by (`app.Settings`).
 ///
-/// Python's defaults are `DEFAULT_BINDINGS`, `Ui()`, `Navigation()`, `Extras()`, `"en"`, no
+/// Python's defaults are `DEFAULT_BINDINGS`, `Tables()`, `"en"`, no
 /// `names_home`, no `census`, no `rom`, no `emulator`, a `sweep_chunk` of 512, and no `tap`,
 /// `tones` or `clips`:
 /// [`Setup::new`] has them, and the rest is set with `Setup { language, ..Setup::new(process, log) }`.
@@ -105,28 +114,36 @@ pub struct Setup {
     pub process: Process,
     pub log: Log,
     pub keys: Bindings,
-    pub ui: Ui,
-    pub navigation: Navigation,
-    pub extras: Extras,
+    /// The settings file's tables, each reader taking its own (`config.Tables`).
+    pub tables: Tables,
     pub language: String,
     pub names_home: Option<PathBuf>,
     /// Log touch mode's targets as they change (`app.Settings.census`).
     pub census: bool,
+    /// Log P's ways at each listing, read inside this (`app.Settings.ways`).
+    pub ways: Option<Ways>,
     pub rom: Option<PathBuf>,
     /// Azahar's `qt-config.ini`, where `rom_path` finds the ROMs it opened; None is AppData's.
     pub emulator: Option<PathBuf>,
     pub sweep_chunk: i64,
-    /// Tap the touch screen at a pixel, saying why not where it cannot (`pa3ds.core.touch`); None
-    /// where pa3ds takes no keys, as in a replay.
-    pub tap: Option<Rc<dyn Fn(i64, i64) -> Option<String>>>,
-    /// A press dragged along a path over so many seconds (`TouchServer.slide`).
-    pub slide: Option<Rc<dyn Fn(&[(i64, i64)], f64) -> Option<String>>>,
+    /// The touch screen touch mode taps, slides and drags on, saying why not where it cannot
+    /// (`pa3ds.core.touch`); None where pa3ds takes no keys, as in a replay.
+    pub touch_screen: Option<Rc<dyn TouchScreen>>,
     /// The tones that say where a cursor is (`pa3ds.core.tones`); None where pa3ds takes no keys,
     /// so a replay makes no sound, or where `[pa3ds.audio] tones` is 0.
     pub tones: Option<Rc<Tones>>,
+    /// The tone at each tick of a game's clock (`ScreenAnnouncer`); None as `tones` is, or where
+    /// `[pa3ds.audio] ticks` is 0, as it ships.
+    pub ticks: Option<Rc<Tones>>,
     /// Where the game's own sounds pa3ds plays go, its footsteps (`pa3ds.core.clips`); None where
     /// pa3ds takes no keys, as in a replay, or where `[pa3ds.audio] footsteps` is 0.
     pub clips: Option<Rc<Clips>>,
+    /// Where the game's own sounds for what a key has done go, a drag picked up and let go of and
+    /// a key with nothing to do; None as `clips` is, or where `[pa3ds.audio] feedback_sounds` is
+    /// 0, and they are said in words.
+    pub feedback_sounds: Option<Rc<Clips>>,
+    /// A screen's own keys, which win over the modes' while it runs (`Profile.context`).
+    pub contexts: Contexts,
 }
 
 impl Setup {
@@ -135,19 +152,20 @@ impl Setup {
             process,
             log,
             keys: DEFAULT_BINDINGS.clone(),
-            ui: Ui::default(),
-            navigation: Navigation::default(),
-            extras: Extras::default(),
+            tables: Tables::default(),
             language: "en".to_string(),
             names_home: None,
             census: false,
+            ways: None,
             rom: None,
             emulator: None,
             sweep_chunk: 512,
-            tap: None,
-            slide: None,
+            touch_screen: None,
             tones: None,
+            ticks: None,
             clips: None,
+            feedback_sounds: None,
+            contexts: DEFAULT_CONTEXTS.clone(),
         }
     }
 

@@ -34,7 +34,12 @@ the Game Boy games. Nothing here is taken from its code.
 
 - **Dialogue**, a page at a time, with who is speaking where pa3ds knows.
 - **Menus**: the item under the cursor, then its details, such as a description or a count.
-- **Screen text**: labels, options and questions as they appear and when they change.
+- **Screen text**: labels, options and questions as they appear and when they change. In
+  Pokémon-Amie's games the clock is said each half minute, and a countdown at 10 seconds and
+  each of its last 5; at the end, your rank and the stars it earned, and Berry Picker's count of
+  berries. Berry Picker says which berry each Pokémon wants as it comes. Tile Puzzle's difficulties
+  say the best stars earned on each, and while you play its points are said only as a puzzle
+  starts and once it is solved.
 - **Name entry**: the key under the cursor.
 - **Battles**: the battle text, and each side's Pokémon with its name, gender, level and HP. Your
   HP is said exactly, the enemy's as a percentage, because a bar is all the game shows. A move's
@@ -48,18 +53,20 @@ the Game Boy games. Nothing here is taken from its code.
 - **Where you are**: the place name when you arrive somewhere new.
 - **The map**: exits, interactables (signs and the like), people, items, berry spots, obstacles
   and more, each with its direction and distance, and the way to any of them on foot.
-- **The touch screen**: the buttons on the bottom screen, which touch mode can tap for you, the
-  PokéNav's and PlayNav's apps and the AreaNav's places among them.
+- **The touch screen**: the buttons on the bottom screen where the game needs a touch, which
+  touch mode can tap for you: the PokéNav's and PlayNav's apps, the AreaNav's places,
+  Pokémon-Amie and Super Training.
 - **The AreaNav**: each place, and the Pokémon seen there, as the DexNav says them.
 - **The DexNav**: the area's Pokémon, which are met on the water or by fishing, and which you
   have caught, searching, and a hidden Pokémon's details.
 - **The Dowsing Machine**, **soaring** on Latios or Latias, and **Secret Bases**, decorating
-  them included.
+  them included, and other players' bases named as the game names them.
 - **Pictures the game never names**: the boy and the girl to choose from as a game begins, and
   the Trainer Passport's photos in Sun and Moon, described in pa3ds's own words.
 - **Scenes without words**, described when the `descriptions` setting is on: many in Omega Ruby
   and Alpha Sapphire, each one's intro and title screen among them, X's and Y's intro and title
-  screen, and one in Sun so far.
+  screen, AZ's story in X's Lysandre Labs, and one in Sun so far. Pokémon-Amie's Tile Puzzle says which of your Pokémon stand
+  where in each picture it draws, Play Again's too, and where the picture is set.
 - **Footsteps** where Omega Ruby, Alpha Sapphire, X and Y play none, as on streets, floors and in
   caves: the game's own step sound, as loud as the game and Azahar would play it.
 

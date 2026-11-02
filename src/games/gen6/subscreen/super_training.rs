@@ -1,10 +1,11 @@
-//! Super Training: the PlayNav's page names its party slots, a round offers its goals to tap, and
-//! the field offers the training bags in the page's list (omega_ruby_bottom-screen5).
+//! Super Training: its page, the PlayNav's in ORAS and the bottom screen's own in X, names its
+//! party slots, a round offers its goals to tap, and the field offers the training bags in the
+//! page's list (omega_ruby_bottom-screen5).
 //!
 //! The page shows the party as six pictures, each a 40 by 30 button with a touch area, and the game
 //! names none: touch mode said "mapnews icon 02" and "pmn 1pix org" by the address of the image, or
 //! left them out. They are the icons of a `common::resource::PokeIcon` (`screens.distribution`,
-//! `screens.amie`), in the party's order. The page's object is a class of its module, Game Freak's
+//! `subscreen.amie`), in the party's order. The page's object is a class of its module, Game Freak's
 //! "training" (Super Training), `field::subscreen::training::FM_Training`, which holds the party's
 //! `pml::pokepara::PokemonParam`s a record of 0x20 bytes each:
 //!
@@ -74,6 +75,16 @@
 //! One of the Bot's flew three times in 15 s, and the score fell 177, 167, 157 as they hit. The
 //! player blocks a ball with L in the second before it lands. A shot of the player's own with
 //! +0x110 set would warn as well; not seen.
+//!
+//! Super Training's welcome, "Welcome to S.T.!" over its page, is a message the field shows on the
+//! bottom screen, waiting for a tap to go on (as_play_nav, spike 253). The page switches every
+//! button of its own off under it (spike 228), and the frame round the PlayNav's pages keeps its
+//! arrows and the X menu's icons on: touch mode offered those alone, and "next", the frame's ▶, went
+//! on with the message and turned the PlayNav to the page after, leaving Super Training behind.
+//! While a message waits, the game draws its ▼ in the message's corner, `f_msg_win_c01.bclim`, at
+//! (305, 63) for the welcome, on no touch area. Touch mode offers the ▼ as "continue", where a tap
+//! lands on no button (`Waiting`): any message of the field's bottom screen that draws one, the
+//! welcome the only one met so far.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -89,15 +100,18 @@ use crate::core::speech::Category;
 use crate::core::words::own;
 use crate::games::common::layout::Layouts;
 use crate::games::common::pictures::words as picture_words;
-use crate::games::common::touch::{HEIGHT, Idle, ImageOf, Off, Target, WIDTH};
+use crate::games::common::touch::{ImageOf, Target};
 use crate::games::common::{lyt, pokemon};
 use crate::games::gen6::apps::FIELD;
 use crate::games::gen6::screens::distribution as d;
+use crate::games::gen6::subscreen::amie::PAGE_APPS;
 use crate::py::{self, Result};
 
 pub const CLASS: &str = "N5field9subscreen8training11FM_TrainingE";
 /// A round of Super Training, the app the goals are offered in.
 pub const SPARRING: &str = "N3app8sparring4ProcE";
+/// Super Training's list of regimens, an app of its own (or_super_training_practice).
+pub const MENU: &str = "N3app13sparring_menu4ProcE";
 /// Where ORAS's page keeps its PokeIcon; X's keeps it at 0xC8 (`Game.training`).
 pub const ICONS: i64 = 0xF0;
 /// How far after the PokeIcon the records start, in ORAS and X alike (spike 228).
@@ -122,6 +136,9 @@ pub static GOAL_FRAME: LazyLock<Regex> = LazyLock::new(|| {
 /// What the texture's name of a training bag's picture starts with, in the list and beside the
 /// Pokémon alike; the one beside it has no word in the game's text and is not offered.
 pub const BAG_IMAGE: &str = "sand_bag";
+/// The ▼ a bottom-screen message draws while it waits for a tap (`Waiting`).
+pub const ARROW: &str = "f_msg_win_c01.bclim";
+pub const CONTINUE: &str = "touch-continue";
 pub const TOP_WIDTH: i64 = 400;
 /// The top screen in pixels, as a layout places its panes from its middle.
 pub const TOP_HEIGHT: i64 = 240;
@@ -145,6 +162,8 @@ pub const CLOCK_MARKS: [i64; 6] = [150, 120, 90, 60, 30, 10];
 pub const BANNERS: [&str; 4] = ["start", "clear", "cleared", "gameover"];
 /// pa3ds's words for a ball of the Balloon Bot's in flight; the game says nothing.
 pub const SHOT: &str = "training-shot-coming";
+/// What the log calls what a round says.
+pub const ROUND_LOG: &str = "round";
 pub const MISSILE: &str = "N5actor20SparringMissileActorE";
 pub const MISSILE_STATE: i64 = 0x04;
 /// A ball's state in flight; 2 once landed, 0 unused.
@@ -183,6 +202,9 @@ pub struct TrainingPage {
 }
 
 impl TrainingPage {
+    /// What the heap is swept for: the page, which says whose each party slot's icon is.
+    pub const CLASSES: [&'static str; 1] = [CLASS];
+
     pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>, species: Vec<String>) -> Self {
         TrainingPage::with_icons(memory, names, species, ICONS)
     }
@@ -219,8 +241,8 @@ impl TrainingPage {
     }
 
     /// The species of the party member whose icon a picture draws, or None.
-    pub fn name(&self, picture: i64) -> Result<Option<String>> {
-        if self.pages.is_empty() || self.species.is_empty() {
+    pub fn name(&self, picture: i64, running: Option<&str>) -> Result<Option<String>> {
+        if !PAGE_APPS.contains(&running) || self.pages.is_empty() || self.species.is_empty() {
             return Ok(None);
         }
         let memory = &self.memory;
@@ -390,100 +412,75 @@ impl Goals {
     }
 }
 
-/// The training bags the page's list shows, as touch targets named by the game's own words.
+/// The training bags the page's list shows, pictures with no touch area of their own, offered
+/// by the game's own words.
 pub struct Bags {
     layouts: Rc<Layouts>,
     image_of: ImageOf,
     /// An image -> the game's word for it (`touch_words`).
     words: IndexMap<String, String>,
-    /// The works of the layouts whose buttons take no tap now (`Buttons.idle`).
-    idle: Option<Idle>,
-    /// (work, pane name) of the buttons switched off now (`Buttons.off`): each bag is one, by
-    /// its picture, off under the page's Yes and No (spike 228).
-    off: Option<Off>,
 }
 
 impl Bags {
-    pub fn new(
-        layouts: Rc<Layouts>,
-        image_of: ImageOf,
-        words: IndexMap<String, String>,
-        idle: Option<Idle>,
-        off: Option<Off>,
-    ) -> Self {
+    pub fn new(layouts: Rc<Layouts>, image_of: ImageOf, words: IndexMap<String, String>) -> Self {
         Bags {
             layouts,
             image_of,
             words,
-            idle,
-            off,
         }
     }
 
-    /// The bags on the touch screen while the field runs, each where it is drawn.
-    pub fn targets(&self, running: Option<&str>) -> Result<Vec<Target>> {
+    /// The bags shown on the bottom screen while the field runs, by pane, with their words.
+    /// Touch mode places each and leaves it out as it does a touch area: under a menu, under the
+    /// page's Yes and No, which switch each bag's picture off (spike 228), and off the screen.
+    pub fn offer(&self, running: Option<&str>) -> Result<IndexMap<i64, String>> {
         if running != Some(FIELD) {
-            return Ok(Vec::new());
+            return Ok(IndexMap::new());
         }
-        let layouts = &self.layouts;
-        let mut found: Vec<Target> = Vec::new();
-        let idle = match &self.idle {
-            Some(idle) => idle()?,
-            None => Default::default(),
-        };
-        let off = match &self.off {
-            Some(off) => off()?,
-            None => Default::default(),
-        };
-        let works: IndexMap<i64, i64> = layouts
-            .works()
-            .into_iter()
-            .map(|(work, root)| (root, work))
-            .collect();
-        for (pane, root, image, across, up) in pictures(layouts, &self.image_of, false, &|image| {
-            image.starts_with(BAG_IMAGE)
-        })? {
-            // The list is a layout like any other: under a menu it takes no tap (`TouchTargets`).
-            let work = works.get(&root).copied();
-            let raw = layouts.name(pane)?;
-            let end = raw.iter().position(|&byte| byte == 0).unwrap_or(raw.len());
-            let name = py::decode_ascii(&raw[..end]);
-            if layouts.taken_off(root)?
-                || work.is_some_and(|work| idle.contains(&work))
-                || work.is_some_and(|work| off.contains(&(work, name)))
-            {
-                continue;
-            }
-            let word = self.words.get(&image).filter(|word| !word.is_empty());
-            let (x, y) = (
-                py::round(WIDTH as f64 / 2.0 + across)?,
-                py::round(HEIGHT as f64 / 2.0 - up)?,
-            );
-            if let Some(word) = word
-                && (0..WIDTH).contains(&x)
-                && (0..HEIGHT).contains(&y)
-            {
-                found.push(Target {
-                    layer: layouts.layer(root)?,
-                    root,
-                    ..Target::new(
-                        pane,
-                        word,
-                        x,
-                        y,
-                        up,
-                        f32(&layouts.pane(pane)?, layouts.shape.height)?,
-                    )
-                });
+        let mut out: IndexMap<i64, String> = IndexMap::new();
+        for (pane, _root, image, _across, _up) in
+            pictures(&self.layouts, &self.image_of, false, &|image| {
+                image.starts_with(BAG_IMAGE)
+            })?
+        {
+            if let Some(word) = self.words.get(&image).filter(|word| !word.is_empty()) {
+                out.insert(pane, word.clone());
             }
         }
-        Ok(found)
+        Ok(out)
     }
 }
 
 /// `sorted((x, what) ...)`: Python's tuple order, x first and then the words.
 fn by_place(items: Vec<(f64, String)>) -> Vec<(f64, String)> {
     py::sorted_by_lt(items, |a, b| if a.0 != b.0 { a.0 < b.0 } else { a.1 < b.1 })
+}
+
+/// The bottom screen's message waiting for a tap, offered at its ▼: Super Training's
+/// welcome.
+pub struct Waiting {
+    layouts: Rc<Layouts>,
+    image_of: ImageOf,
+}
+
+impl Waiting {
+    pub fn new(layouts: Rc<Layouts>, image_of: ImageOf) -> Self {
+        Waiting { layouts, image_of }
+    }
+
+    /// The ▼ of each message waiting on the field's bottom screen, "continue".
+    pub fn offer(&self, running: Option<&str>) -> Result<IndexMap<i64, String>> {
+        if running != Some(FIELD) {
+            return Ok(IndexMap::new());
+        }
+        let mut out: IndexMap<i64, String> = IndexMap::new();
+        for (pane, ..) in pictures(&self.layouts, &self.image_of, false, &|image| {
+            image == ARROW
+        })? {
+            out.insert(pane, own(CONTINUE, &[]));
+        }
+        Ok(out)
+    }
 }
 
 /// The score and the target of the row of digits around the shown slash, or None: the digits
@@ -603,6 +600,9 @@ pub struct Round {
 }
 
 impl Round {
+    /// What the heap is swept for: the Balloon Bots' balls, which say when a shot is coming.
+    pub const CLASSES: [&'static str; 1] = [MISSILE];
+
     /// `now` None is `time.monotonic`.
     pub fn new(
         layouts: Rc<Layouts>,
@@ -653,8 +653,9 @@ impl Round {
         Ok(())
     }
 
-    /// What to say now, with its category, while a round runs: nothing otherwise.
-    pub fn poll(&mut self, running: Option<&str>) -> Result<Vec<(String, Category)>> {
+    /// What to say now, with what the log calls it and its category, while a round runs:
+    /// nothing otherwise.
+    pub fn poll(&mut self, running: Option<&str>) -> Result<Vec<(String, String, Category)>> {
         if running != Some(SPARRING) {
             self.forget();
             return Ok(Vec::new());
@@ -672,12 +673,15 @@ impl Round {
         })
         .collect();
         // The warning first: it interrupts, and the lines after it queue behind it.
-        let mut out = Vec::new();
+        let mut lines = Vec::new();
         if self.launched()? {
-            out.push((own(SHOT, &[]), Category::Warning));
+            lines.push((own(SHOT, &[]), Category::Warning));
         }
-        out.extend(self.hear(&seen)?);
-        Ok(out)
+        lines.extend(self.hear(&seen)?);
+        Ok(lines
+            .into_iter()
+            .map(|(line, category)| (ROUND_LOG.to_string(), line, category))
+            .collect())
     }
 
     /// The lines for the pictures shown now, said as the screen's words.

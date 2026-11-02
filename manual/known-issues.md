@@ -7,7 +7,15 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 
 - **Some touch-screen apps are only partly read**: the DexNav, Pokémon-Amie, Super Training and
   the PSS. Super Training's regimen descriptions read their two columns run together, and
-  turning a PlayNav page with its arrows says nothing of the new page.
+  turning a PlayNav page with its arrows says nothing of the new page. Pokémon-Amie's Switch
+  screen calls each party member "button pokémon" and says no hearts, puffs or notes after
+  Affection, Fullness and Enjoyment. Of its games, Berry Picker's Unlimited says the misses you
+  have left as a number alone, "2", and Berry Picker does not say when a Pokémon has eaten a
+  berry or gone away; Head It offers nothing
+  to tap, and its results are read out of order, the total last; in Tile Puzzle "Yes" is said as a puzzle begins, the last
+  swap's points are said as it is solved, and a tile says where its piece of the picture belongs,
+  not what is on it. pa3ds does not say when your Pokémon has eaten a Poké Puff, and only the five
+  puffs the bar shows at once are offered.
 - **X, Y, Sun and Moon** are read less completely than Omega Ruby and Alpha Sapphire.
 
 ## The map
@@ -24,7 +32,7 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 
 - **An empty Battle Box** reads as the box behind it.
 - **Carrying a Pokémon**, the slot it is over says who is in it, except in a box that has the
-  same name as another box. Touch mode says only where each slot is.
+  same name as another box.
 - **Opening the Box** sometimes says "Normal Pokérus Paralysis".
 
 ## Omega Ruby and Alpha Sapphire
@@ -35,6 +43,8 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
   Pokédex, because the game itself shows it that way.
 - **Shoal Cave's ice** has been tried in Omega Ruby only, and `P`'s way across it has not been
   heard in play yet.
+- **Team Magma's and Team Aqua's Hideouts**: `P` now leads you through a teleporter pad into the
+  same hideout as one step of the way, as in Lysandre Labs, and nobody has tried it there.
 
 ## X and Y
 
@@ -48,9 +58,10 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
   entrance, never back up it. Skating onto a rail with the D-pad has not been tried.
 - **The Tower of Mastery's ramp**: the camera turns as you climb, and `P` says the way in the
   keys of the camera you are under, so the steps past the next turn of the camera change once
-  you reach it. Listen for the next step at each landing. One place each
-  in Coumarine City and Anistar City has ways high over the ground like it, walked the same way,
-  and nobody has tried them.
+  you reach it. Listen for the next step at each landing. One place in Coumarine City has ways
+  high over the ground like it, walked the same way, and nobody has tried it.
+- **Anistar Gym** has been tried from the entrance up to the first Psychic and through the first
+  teleporter and back. The rest of the way to Olympia has not been walked with `P`.
 - **Coumarine Gym's vines**: `P` never reaches the vine on the west platforms from the fourth
   level up to the fifth, and goes round it. The way down from the top level is listed, but `P`
   does not take it on the way to anything, so `P` to the way out from the top climbs back down
@@ -58,6 +69,12 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 - **Lumiose City's plazas**: walking off a street onto a plaza at its "open ground" has not been
   tried, nor has `P` across a plaza into the next street. Round Prism Tower the directions have
   been tried on the tower's west side only.
+- **The Poké Ball Factory's conveyor belts** were tried while Team Flare holds the factory. Of the
+  belts the switch could turn, two have not been ridden turned; `P` takes them to run as before.
+- **Lysandre Labs** has been tried from the entrance west over the first arrow tile. Riding a
+  round pad, a push that crosses a second arrow, and the rooms behind the doors have not been
+  tried; the doors are said as "passage", and the books and the report in the room with the
+  bookshelves are not named yet.
 - **Rails outside Shalour Gym**, on Routes 5, 13 and 18 and in Dendemille and Couriway Towns, are
   found the same way and nobody has tried them. A rail broken in the middle, as Route 5's over the
   water is, is not taken by `P`.
