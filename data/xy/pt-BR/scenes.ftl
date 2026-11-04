@@ -82,3 +82,89 @@ az-beam = Vista do alto, a terra se curva sob um céu vermelho-escuro repleto de
 az-leaves = Folhas secas caem lentamente através do branco.
 az-alone = De perto, o pequeno Pokémon segura a haste de sua flor, sozinho, com a cabeça baixa e os olhos voltados para o chão.
 az-stones = A imagem se dissolve em branco. Através da névoa, grandes pedras cinzentas em forma de Pokémon agachados ficam dos dois lados de um portal baixo de pedra. Feixes de luz pálida descem, e folhas secas flutuam. Escuridão.
+
+# A arma suprema é ativada, vista primeiro pelo monitor e depois na própria cidade.
+weapon-monitor = No monitor, em uma imagem verde e granulada, aparece { PLACE(52) } vista bem do alto: um círculo de casas em torno de um caminho circular e três pedras verticais no centro.
+weapon-stones = Em seguida aparece a própria cidade, sob pesadas nuvens cinzentas de tempestade. A visão gira ao redor das três pedras altas e cobertas de musgo.
+weapon-sink = As pedras desapareceram, afundadas no chão. Restam apenas buracos escuros, dos quais sobe poeira.
+weapon-dust = O chão explode. Uma enorme nuvem de poeira marrom se ergue e avança sobre a cidade.
+weapon-spike = As casas se inclinam quando a terra se levanta, e a ponta de um imenso espinho de cristal dispara para o céu, lançando pedras.
+weapon-rocks = Pedras chovem sobre a cidade, atingindo os caminhos e caindo junto às cercas.
+weapon-bud = Entre as casas surge um enorme botão de cristal transparente, cintilando como uma bolha de sabão, sobre uma haste vermelho-escura. Ele continua subindo além dos telhados e entra nas nuvens.
+weapon-above = Visto do alto, o botão ergue sua ponta muito acima da cidade.
+weapon-beam = Escuridão. Um feixe de luz azul desce para dentro do botão, e suas pétalas de cristal brilham.
+weapon-bloom = Sob uma luz roxa, anéis luminosos se espalham ao redor dele, e o botão se abre: suas pétalas se desdobram em uma enorme flor de cristal em forma de estrela, com uma esfera azul brilhando no centro.
+weapon-canopy = Vista de baixo, a flor se estende amplamente sobre a cidade como uma cobertura, sustentada por sua fina haste vermelha.
+weapon-heart = Perto das pétalas, sobre as pedras quebradas e as casas, a esfera azul no centro da flor brilha e solta fumaça.
+weapon-over-town = Vista do alto, a flor de cristal está aberta sobre toda a cidade. A imagem se dissolve na escuridão.
+
+y-weapon-monitor = { weapon-monitor }
+y-weapon-stones = { weapon-stones }
+y-weapon-sink = { weapon-sink }
+y-weapon-dust = { weapon-dust }
+y-weapon-spike = { weapon-spike }
+y-weapon-rocks = { weapon-rocks }
+y-weapon-bud = { weapon-bud }
+y-weapon-above = { weapon-above }
+y-weapon-canopy = { weapon-canopy }
+y-weapon-beam = Escuridão. Um feixe de luz rosa desce para dentro do botão, e suas pétalas de cristal brilham.
+y-weapon-bloom = Sob uma luz rosa, anéis luminosos se espalham ao redor dele, e o botão se abre: suas pétalas se desdobram em uma enorme flor de cristal em forma de estrela, brilhando no centro.
+y-weapon-heart = Perto das pétalas, sobre as pedras quebradas e as casas, um alto espinho vermelho e brilhante se ergue no centro da flor, afinando até a ponta e envolto em fumaça.
+y-weapon-over-town = Vista do alto, a flor de cristal está aberta sobre toda a cidade, com o espinho vermelho no centro. A imagem se dissolve na escuridão.
+
+# Xerneas desperta no quartel-general secreto da Equipe Flare.
+xerneas-walk = Um clarão branco. Perto de suas botas, você caminha lentamente até a máquina.
+xerneas-look = Você olha para cima, com os olhos arregalados.
+xerneas-light = Uma luz roxa se acende ao redor da árvore branca dentro da jaula de tubos vermelhos brilhantes.
+xerneas-sphere = Feixes de luz azul percorrem a árvore, e uma esfera luminosa se forma ao redor dela enquanto faíscas circulam.
+xerneas-white = A árvore brilha em rosa e branco, cada vez mais intensamente, até tudo ficar branco. Uma enorme joia rosa reluz dentro da jaula.
+xerneas-stands = No lugar da árvore está { POKEMON(716) }: um cervo alto, com corpo azul, longas pernas escuras e galhadas claras e sem cor.
+xerneas-eye = De perto, seu olho azul se abre, e faíscas de luz circulam sua cabeça.
+xerneas-descends = Envolvido por uma esfera de luz azul, ele desce flutuando para fora da jaula em uma explosão branca, e suas longas pernas alcançam o chão.
+xerneas-you = Você recua na escuridão, assustado.
+xerneas-colours = Em um clarão de luz rosa, suas galhadas se enchem de cor: amarelo, rosa, azul e roxo, todas as cores do arco-íris.
+xerneas-turns = Ele ergue a cabeça entre luzes roxas flutuantes e se vira para olhar você do outro lado da sala.
+xerneas-gaze = De perto, seus olhos azuis olham para você de cima, com as galhadas coloridas bem abertas.
+
+# Yveltal desperta no lugar do casulo escuro.
+yveltal-walk = Escuridão. Depois, perto de suas botas, você caminha lentamente até a máquina.
+yveltal-look = { xerneas-look }
+yveltal-light = Uma luz roxa se acende ao redor do casulo escuro dentro da jaula de tubos vermelhos brilhantes: cinza e preto, com marcas claras em forma de losango.
+yveltal-sphere = Feixes de luz azul percorrem o casulo, e uma esfera luminosa se forma ao redor dele enquanto faíscas circulam.
+yveltal-white = O casulo brilha em branco, cada vez mais intensamente, até tudo ficar branco. Uma enorme joia dourada reluz dentro da jaula.
+yveltal-stands = No lugar do casulo está { POKEMON(717) }, encolhido com as asas enroladas ao redor do corpo: uma enorme ave vermelha e preta, com um colar claro no pescoço.
+yveltal-eye = { xerneas-eye }
+yveltal-descends = Envolvido por uma esfera de luz vermelha, ele desce flutuando para fora da jaula em uma explosão branca, com as asas bem abertas, e suas garras alcançam o chão.
+yveltal-you = { xerneas-you }
+yveltal-colours = Em um clarão de luz rosa, suas asas e cauda brilham em rosa intenso.
+yveltal-turns = { xerneas-turns }
+yveltal-gaze = De perto, seus olhos azuis olham para você de cima, com as enormes asas vermelhas bem abertas.
+
+# A arma suprema faz seu último disparo depois da derrota de Lysandre.
+weapon-fires-flower = { PLACE(52) }, sob nuvens cinzentas de tempestade. A flor de cristal está aberta sobre as casas, e uma coluna de luz azul se ergue de seu centro.
+weapon-fires-above = Vista do alto, anéis de luz se espalham ao redor da esfera azul no centro da flor, enquanto feixes luminosos sobem ao redor dela.
+weapon-fires-beam = Suas pétalas se fecham ao redor da esfera brilhante, e um enorme feixe de luz azul é lançado dela para o céu.
+weapon-fires-world = Muito acima, o mundo se curva lá embaixo, com nuvens brancas e terras verdes. O feixe irrompe para fora dele e entra no espaço.
+weapon-fires-spark = Entre estrelas rosas e roxas, a luz segue adiante e diminui até se tornar uma pequena faísca.
+weapon-fires-falls = A faísca se vira e cai como um cometa, deixando um rastro de luz azul, atravessando as nuvens em direção à flor.
+weapon-fires-blast = Uma explosão de luz dourada se espalha por toda a cidade.
+weapon-fires-arch = Vistos através de um arco de pedra, chamas e luz dourada rugem do outro lado.
+weapon-fires-smoke = O cristal permanece brilhando entre o fogo e a fumaça que avança.
+weapon-fires-sinks = Quando a poeira baixa, o cristal afunda em um poço circular no centro da cidade, até restar apenas o poço.
+weapon-fires-column = Uma alta coluna de fumaça escura sobe do poço.
+weapon-fires-pit = Visto do alto, o poço vazio entre as casas fica coberto por uma fumaça que se dissipa. Escuridão.
+weapon-fires-arrive = Você olha para dentro do poço. Um anel de máquinas escuras cobre suas paredes, e pedras quebradas enchem o fundo. Depois, a visão recua até o caminho na borda, onde você está com todos.
+
+y-weapon-fires-flower = { PLACE(52) }, sob nuvens cinzentas de tempestade. A flor de cristal está aberta sobre as casas, e uma coluna de luz vermelha se ergue do espinho vermelho em seu centro.
+y-weapon-fires-above = Vista do alto, anéis de luz vermelha se espalham ao redor do espinho brilhante no centro da flor, enquanto feixes luminosos sobem ao redor dele.
+y-weapon-fires-beam = Suas pétalas se fecham ao redor do espinho, e um enorme feixe de luz rosa é lançado dele para o céu.
+y-weapon-fires-world = { weapon-fires-world }
+y-weapon-fires-spark = { weapon-fires-spark }
+y-weapon-fires-falls = A faísca se vira e cai como um cometa, deixando um rastro de luz rosa, atravessando as nuvens em direção à flor.
+y-weapon-fires-blast = Uma explosão de luz vermelha se espalha por toda a cidade.
+y-weapon-fires-arch = { weapon-fires-arch }
+y-weapon-fires-smoke = { weapon-fires-smoke }
+y-weapon-fires-sinks = { weapon-fires-sinks }
+y-weapon-fires-column = { weapon-fires-column }
+y-weapon-fires-pit = { weapon-fires-pit }
+y-weapon-fires-arrive = { weapon-fires-arrive }
