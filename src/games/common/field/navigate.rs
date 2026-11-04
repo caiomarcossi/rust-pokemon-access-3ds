@@ -44,14 +44,16 @@
 //! the guiding, since the path's cells belong to the map the player has left.
 //!
 //! Bound by:
-//! - ADR-0009: Shift alone drags in touch mode only on the screens that drag, held or tapped as
-//!   `drag` says; elsewhere touch mode keeps its keys with Shift, and nothing drags.
+//! - ADR-0009: the drag key, Shift alone as it ships, drags in touch mode only on the screens that
+//!   drag, held or tapped as `drag` says; elsewhere touch mode keeps its keys with Shift, and
+//!   nothing drags. Shift alone drags only while it is drag's key.
 //! - ADR-0024: nearest first by category unless `sort_by_distance` is off, all a category, and
 //!   direction mode a half-box 10 cells deep, nearest first always.
 //! - ADR-0037: a search's find is guided to, and the detector's only with the DexNav open in touch
 //!   mode.
 //! - ADR-0041: a tape replay's census of P's ways says what P and Shift and P would, and touches
 //!   nothing the player hears or walks (`ways`).
+//! - ADR-0042: a thing of another part of the player's place says its part after its bearing.
 
 use std::rc::Rc;
 
@@ -149,6 +151,9 @@ pub type Sides = Rc<dyn Fn(bool) -> Result<Option<String>>>;
 /// `Callable[[int, int], bool]`: whether a slot on a map is a sign that says only the name of a
 /// door there.
 pub type DoorSign = Rc<dyn Fn(i64, i64) -> bool>;
+/// `Callable[[Interactable, int], str | None]`: the part of the player's place in parts a thing
+/// stands in, from the player's zone. It reads the zone table, so it can raise.
+pub type Part = Rc<dyn Fn(&Interactable, i64) -> Result<Option<String>>>;
 
 /// `Navigator.__init__`'s arguments after `field`, `speech` and `log`, each as the Python
 /// defaults it: set what differs with `..Options::default()`.
@@ -182,6 +187,9 @@ pub struct Options {
     /// Whether a drag is picked up by one press and let go by the next, rather than held
     /// (`[pa3ds.touch] drag` "toggle").
     pub toggle: bool,
+    /// The part of the player's place in parts a thing stands in, from the player's zone, where
+    /// it is another part's (ADR-0042).
+    pub part: Option<Part>,
 }
 
 impl Default for Options {
@@ -207,6 +215,7 @@ impl Default for Options {
             place: None,
             drags: None,
             toggle: false,
+            part: None,
         }
     }
 }
@@ -315,6 +324,7 @@ pub struct Navigator {
     /// The player's side of the battle as last said, or the enemy's, or None out of one.
     sides: Sides,
     door_sign: DoorSign,
+    part: Part,
     /// What the open dialog is renaming, the one alone where its checkbox may say so, and
     /// what it was called, since the player may have walked on by the time they press OK.
     renaming: Option<(Named, Option<Named>, String)>,
@@ -339,6 +349,8 @@ impl Navigator {
     /// `door_sign` says whether a slot on a map is a sign that says only the name of a door
     /// there, which the list leaves out with `[pa3ds.navigation] hide_door_signs`. `place` is
     /// what the game calls the place a zone is in, which a leg of P's way into another says.
+    /// `part` is the part of the player's place in parts a thing stands in, from the player's
+    /// zone, where it is another part's (ADR-0042).
     pub fn new(field: Rc<dyn FieldSource>, speech: Rc<Speech>, log: Log, options: Options) -> Self {
         let Options {
             bindings,
@@ -361,6 +373,7 @@ impl Navigator {
             place,
             drags,
             toggle,
+            part,
         } = options;
         let wording = navigation.unwrap_or_default();
         let names = names.unwrap_or_else(|| Rc::new(Names::default()));
@@ -417,6 +430,7 @@ impl Navigator {
             speaker: speaker.unwrap_or_else(|| Rc::new(|| None)),
             sides: sides.unwrap_or_else(|| Rc::new(|_player| Ok(None))),
             door_sign: door_sign.unwrap_or_else(|| Rc::new(|_zone, _slot| false)),
+            part: part.unwrap_or_else(|| Rc::new(|_item, _zone| Ok(None))),
             renaming: None,
             mode: LIST,
             hiding: false,
@@ -442,13 +456,23 @@ impl Navigator {
     ///
     /// While touch mode holds a press, Shift is held all the while (`SHIFT_UP` lets it go), so
     /// a key with Shift means what it means without: Shift and J walks back as J does, where
-    /// Shift and J would rename the speaker (ADR-0009). A key the player binds to drag does as
-    /// Shift alone does, and comes up as `UP` after its name.
+    /// Shift and J would rename the speaker (ADR-0009). Shift alone drags where it is bound to
+    /// drag, as it ships; another key bound to drag does as Shift alone did, and comes up as `UP`
+    /// after its name (Orion, 2026-11-01).
     pub fn press_key(&mut self, key: &str) -> Result<()> {
         let holding = self.touch.as_ref().is_some_and(TouchMode::holding);
         let toggle = self.toggle;
         if key == SHIFT_DOWN || key == SHIFT_UP {
-            return self.drag(key == SHIFT_DOWN, holding, toggle, false);
+            if self
+                .bindings
+                .get(self.mode)
+                .and_then(|keys| keys.get(SHIFT))
+                .map(String::as_str)
+                == Some(DRAG)
+            {
+                self.drag(key == SHIFT_DOWN, holding, toggle, false)?;
+            }
+            return Ok(());
         }
         let up = key.ends_with(UP);
         let key = key.strip_suffix(UP).unwrap_or(key).to_lowercase();
@@ -812,6 +836,11 @@ impl Navigator {
     fn said(&self, r#where: &Field, items: &[Interactable], at: i64) -> Result<()> {
         let item = &items[at as usize];
         let mut way = item.bearing(r#where.cell, r#where.heading)?;
+        // After the bearing, so the part's compass word is not taken for the way: "item ball, 12
+        // west 30 north, Safari Zone Northwest" (ADR-0042; Orion, 2026-10-31).
+        if let Some(part) = (self.part)(item, r#where.zone)? {
+            way += &format!(", {part}");
+        }
         if let Some(rise) = rise(r#where, item.height)? {
             way += &format!(", {rise}");
         }

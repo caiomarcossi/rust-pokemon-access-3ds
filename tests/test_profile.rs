@@ -7,23 +7,31 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 
 use super::fake_memory::{CODE, FakeMemory};
+use super::fake_rom::TmpDir;
 use super::fake_speech::Recorder;
+use super::fake_words::words_in;
 use super::test_field::{
-    HOUSE, PC_TILE, POOCHYENA, ROUTE_BLOCK, TOWN, TOWN_BLOCK, TOWN_CHUNK, Town, border,
+    Given, HOUSE, PC_TILE, POOCHYENA, ROUTE, ROUTE_BLOCK, TABLE, TOWN, TOWN_BLOCK, TOWN_CHUNK,
+    Town, border, dex_nav, field_reader, game,
 };
+use crate::core::bcsar::Sound;
+use crate::core::clips::Clips;
+use crate::core::config::{Amie, Tables};
+use crate::core::loudness::Loudness;
 use crate::core::memory::{Cache, Memory};
 use crate::core::names::Names;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
 use crate::games::common::field::keys::{ITEM_NEXT, MODE_TOGGLE, PATHFIND};
-use crate::games::common::field::things::WARP_SOURCE;
+use crate::games::common::field::things::{Interactable, WARP_SOURCE};
 use crate::games::common::session::Ways;
 use crate::games::common::touch::Target;
 use crate::games::gen6::apps::{BATTLE, DEMO, FIELD};
 use crate::games::gen6::field::mapblock;
 use crate::games::gen6::field::mmodel::PLAYER_INDEX;
+use crate::games::gen6::field::zonetable::{INFO_NAME, INFO_SIZE};
 use crate::games::gen6::game::{Game, OwnApp};
-use crate::games::gen6::profile::{Gen6Profile, Options};
+use crate::games::gen6::profile::{CUE_SOUND, Gen6Profile, Options};
 use crate::games::gen6::rom::archives::{GameText, no_text};
 use crate::games::oras::field::hidden::PLAYER_WORK_CLASS;
 use crate::games::{gen6::gflheap, oras::field::sky};
@@ -144,6 +152,120 @@ fn test_the_place_is_said_on_arriving_and_not_on_walking_into_a_building() {
     town.model(0, TOWN, PLAYER_INDEX, 0xAC, (99, 150));
     made.poll_field().unwrap();
     assert_eq!(backend.spoken(), ["Littleroot Town", "Route 101"]);
+}
+
+/// ADR-0042: a part of a place in parts is said as the player walks into it, from another
+/// place or the next part, and not on walking out of a house back into it; and an exit into a
+/// part says the part, the way out of a house of the place too (Orion, 2026-10-31: "way out to
+/// South Side" said nothing of where). Here the town's two zones are given parts of their own.
+#[test]
+fn test_a_part_of_a_place_is_said_walking_into_it_and_by_the_exits_into_it() {
+    let tmp_path = TmpDir::new();
+    words_in(
+        tmp_path.path(),
+        &format!(
+            "part-{TOWN:#x} = Northern {{ $place }}\npart-{ROUTE:#x} = Southern {{ $place }}\n"
+        ),
+        "oras",
+        "en",
+        "zones.ftl",
+    );
+    let town = Town::new();
+    let (made, backend) = profile(&town, GameText::new(places(), trainers()), None, no_log());
+    made.poll_field().unwrap();
+    assert_eq!(backend.spoken(), ["Northern Littleroot Town"]);
+    town.model(0, HOUSE, PLAYER_INDEX, 0xAC, (5, 5));
+    made.poll_field().unwrap();
+    let door = Interactable {
+        zone: Some(TOWN),
+        ..Interactable::new("exits", "door", (5, 6))
+    };
+    assert_eq!(
+        made.navigator
+            .borrow()
+            .destination(&door, HOUSE)
+            .unwrap()
+            .as_deref(),
+        Some("Northern Littleroot Town")
+    );
+    town.model(0, TOWN, PLAYER_INDEX, 0xAC, (94, 172));
+    made.poll_field().unwrap();
+    assert_eq!(backend.spoken(), ["Northern Littleroot Town"]);
+    let edge = Interactable {
+        zone: Some(ROUTE),
+        ..Interactable::new("exits", "edge", (95, 159))
+    };
+    assert_eq!(
+        made.navigator
+            .borrow()
+            .destination(&edge, TOWN)
+            .unwrap()
+            .as_deref(),
+        Some("Southern Route 101")
+    );
+    town.model(0, TOWN, PLAYER_INDEX, 0xAC, (99, 150));
+    made.poll_field().unwrap();
+    assert_eq!(
+        backend.spoken(),
+        ["Northern Littleroot Town", "Southern Route 101"]
+    );
+}
+
+/// ADR-0042: a thing standing in another part of the player's place says the part; one in the
+/// player's own part, an exit into that part, and a place of no parts say nothing more.
+#[test]
+fn test_a_thing_of_another_part_is_said_with_its_part() {
+    let tmp_path = TmpDir::new();
+    words_in(
+        tmp_path.path(),
+        &format!(
+            "part-{TOWN:#x} = Northern {{ $place }}\npart-{ROUTE:#x} = Southern {{ $place }}\n"
+        ),
+        "oras",
+        "en",
+        "zones.ftl",
+    );
+    let mut town = Town::new();
+    let both = vec![TOWN, ROUTE];
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given {
+            parts: IndexMap::from([(TOWN, both.clone()), (ROUTE, both.clone())]),
+            ..Given::default()
+        },
+        Game {
+            hidden: Some(dex_nav),
+            ..game()
+        },
+    );
+    town.memory.u16(TABLE + ROUTE * INFO_SIZE + INFO_NAME, 170);
+    let (made, _) = profile(&town, GameText::new(places(), trainers()), None, no_log());
+    made.poll_field().unwrap();
+    let ball = Interactable::new("items", "item ball", (95, 140));
+    assert_eq!(
+        made.part_of(&ball, TOWN).unwrap().as_deref(),
+        Some("Southern Littleroot Town")
+    );
+    let here = Interactable {
+        cell: (95, 170),
+        ..ball.clone()
+    };
+    assert_eq!(made.part_of(&here, TOWN).unwrap(), None);
+    let edge = Interactable {
+        zone: Some(ROUTE),
+        ..Interactable::new("exits", "edge", (99, 159))
+    };
+    assert_eq!(made.part_of(&edge, TOWN).unwrap(), None);
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given::default(),
+        Game {
+            hidden: Some(dex_nav),
+            ..game()
+        },
+    );
+    made.set_field(town.reader.clone());
+    assert_eq!(made.part_of(&ball, TOWN).unwrap(), None);
 }
 
 /// ADR-0041: what P says of each thing listed is logged where a tape replay asks for it, read
@@ -372,7 +494,7 @@ fn test_an_exit_into_another_place_is_said_with_it_and_a_door_of_the_town_is_not
         .iter()
         .map(|item| made.navigator.borrow().label(item, TOWN).unwrap())
         .collect();
-    assert_eq!(labels, ["door", "door", "edge to Route 101"]);
+    assert_eq!(labels, ["door", "door", "path to Route 101"]);
     made.poll_field().unwrap();
     assert!(logged.borrow().iter().any(|line| {
         line.starts_with("field exits: ") && line.contains("edge to zone 0x17 (Route 101) ")
@@ -390,7 +512,7 @@ fn test_without_the_rom_an_exit_is_only_what_it_is() {
         .iter()
         .map(|item| made.navigator.borrow().label(item, TOWN).unwrap())
         .collect();
-    assert_eq!(labels, ["door", "door", "edge"]);
+    assert_eq!(labels, ["door", "door", "path"]);
 }
 
 /// The profile hands the field the word the PC's own lines share (`archives.PC_LINES`).
@@ -582,4 +704,51 @@ fn test_soaring_the_way_the_player_faces_is_said_once_a_turn_stops() {
     heading(std::f64::consts::PI / 2.0);
     heading(std::f64::consts::PI / 2.0);
     assert_eq!(backend.spoken(), ["facing north", "facing east"]);
+}
+
+/// `[pa3ds.amie] head_it_cue` reaches Head It as the game's "!" (`CUE_SOUND`), in the left
+/// ear for the left Pokémon, both for the middle and the right for the right (ADR-0025 as
+/// amended 2026-11-01), and nothing is cued with the setting off: the spike that timed the cue
+/// turned it on itself, and so never went through the setting (Orion, 2026-11-01: "it didn't
+/// cue me at all").
+///
+/// Python's fakes the sounds and plays the cue toward each column; `Clips` here plays through
+/// this machine's sound device, so the cue is found and not played, and where each column's is
+/// heard is `stereo`'s, which test_footsteps checks.
+#[test]
+fn test_head_its_cue_is_the_games_exclamation_once_the_setting_is_on() {
+    let sounds = Clips::new(Loudness::full(), 1.0);
+    sounds.add(
+        CUE_SOUND,
+        Sound {
+            rate: 32728,
+            samples: Vec::new(),
+            volume: 1.0,
+            quietest: 1.0,
+        },
+    );
+    let sounds = Rc::new(sounds);
+    for on in [true, false] {
+        let memory = FakeMemory::new();
+        let made = Gen6Profile::new(
+            Phased::new(memory.clone()),
+            Rc::new(ClassNames::new(memory.clone(), CODE)),
+            Rc::new(Speech::plain(Recorder::new())),
+            no_log(),
+            oras::game(),
+            Options {
+                tables: Some(Tables {
+                    amie: Amie {
+                        head_it_cue: on,
+                        ..Amie::default()
+                    },
+                    ..Tables::default()
+                }),
+                feedback_sounds: Some(sounds.clone()),
+                ..Options::default()
+            },
+        );
+        let head_it = made.subscreens.ticked[0].clone();
+        assert_eq!(head_it.borrow().cue.is_some(), on, "on {on}");
+    }
 }

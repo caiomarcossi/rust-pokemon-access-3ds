@@ -236,6 +236,8 @@ pub const STEPS: Steps = Steps {
 };
 /// Every sound the game plays, named, its footsteps by Omega Ruby's names (spike 231).
 pub const SOUND_ARCHIVE: &str = "sound/xy_sound.bcsar";
+/// The Pokémon's cries, 3,751 sequences and then 797 waves (spike 275; X's, Y's not yet seen).
+pub const CRIES: &str = "a/1/0/1";
 
 /// Place names in file 72 ("Route 4" at the index Route 4's row holds), trainer classes 20 and
 /// names 21, the PC's lines 74 in the order ORAS has them; zone N's file is `a/0/1/2` file N and the
@@ -274,6 +276,7 @@ pub fn rom() -> &'static RomLayout {
         goods: Some(GOODS_NAMES),
         items: Some(ITEM_NAMES),
         sounds: Some(SOUND_ARCHIVE.to_string()),
+        cries: Some(CRIES.to_string()),
         touch_words: [
             training_bags(),
             training_regimens(),
@@ -384,7 +387,10 @@ pub const STRAND: i64 = 0x8;
 /// faced the Mamoswine, character `0x1007`, waiting on flat ground at (66, 54), pressed A and was
 /// moved into its cell with the bike's bits set, as on the Rhyhorn, then rode south onto the snow at
 /// (66, 58). Its ten rocks, sprite `0x2035` (`ISNOW01`), are "nothing against Mamoswine's
-/// strength!" (story 70:5) (spike 263).
+/// strength!" (story 70:5) (spike 263). Riding either, the player's model stands in 3 by 3 cells,
+/// +0x150 reading 3 and 3 from getting on, and every cell of both routes' spikes and snow lies in a
+/// square of 3 by 3 open to a rider; held east along the spikes beside the wall at row 62, the player
+/// stopped at (35, 61) (spike 272).
 ///
 /// Python's `RIDES` constant: a function, since a `HashSet` is no const.
 pub fn rides() -> Rides {
@@ -393,6 +399,7 @@ pub fn rides() -> Rides {
         stops: HashSet::from([0x31, 0x33]),
         mounts: HashSet::from([0x100F, 0x1007]),
         smashes: HashSet::from([0x200D, 0x2035]),
+        body: 1,
     }
 }
 
@@ -464,6 +471,13 @@ pub const SHALOUR_GYM: i64 = 0xAF;
 /// wide and 5 deep, work 0x40f7: where Korrina's scene starts, her model, sprite 0x11, loaded only
 /// then (spike 247).
 pub const KORRINA: i64 = 0x7;
+
+pub const LEGEND_ROOM: i64 = 0x155;
+/// The script of the Team Flare Secret HQ's deepest room's trigger, (37..41, 38), 5 wide and 1
+/// deep, work 0x40ca: where the Legendary Pokémon's scene starts as the player walks up to the
+/// machine. Its model at (39, 32) stands inside the machine's walls, so it is never listed
+/// (y_legend_wakening_boss, 2026-10-31).
+pub const LEGEND_MACHINE: i64 = 0x6;
 
 pub const COUMARINE_GYM: i64 = 0xBF;
 /// The script of Coumarine Gym's one trigger, on its top level's east street at 720 by (65,
@@ -627,6 +641,19 @@ pub const WEB_STAIRS: i64 = 0x4;
 /// Python's is a frozenset of the range; a `Range` here, collected where a set is wanted.
 pub const ELEVATORS: std::ops::Range<i64> = 0x27DA..0x280A;
 
+pub const FLARE_LIFT: i64 = 0x156;
+pub const LIFT_WORK: i64 = 0x4149;
+/// The Team Flare Secret HQ's lift, zone 0x156, its two warps on its doorway at (16, 18): warp 0
+/// into the HQ, zone 0x153, and warp 1 up to Geosenge Town. Its panel, furniture 0 at (16, 14),
+/// runs case 1 of the zone's script, which moves one warp onto the doorway and the other off to
+/// (30, 30) by native 8 and sets work `0x4149`, 1 going down and 0 going up. In
+/// x_team_flare_secret_hq the work held 0 from Geosenge Town, 1 from the panel's press on, and the
+/// doorway then led into the HQ; the zone data's records never moved (spike 266).
+pub const ARMED_WARPS: [((i64, i64), (i64, i64)); 2] = [
+    ((FLARE_LIFT, 0), (LIFT_WORK, 1)),
+    ((FLARE_LIFT, 1), (LIFT_WORK, 0)),
+];
+
 /// Lysandre Labs' arrow tiles (zone 0x60), cell kinds of the chunk's table, open (`0x7N000020`):
 /// 34 cells, all in chunk files 809 and 810 of `a/0/4/1`, the Labs' floor; no other chunk file of X
 /// has open cells of 0x74 to 0x7a. In the tape of x_lysandre_labs the player walked north onto (34,
@@ -665,8 +692,10 @@ pub const DOORS: [i64; 3] = [0x0201, 0x0F01, 0x3600];
 /// each arriving at a mat out. Entrances: ways in from outdoors to one building's mat or Gym, the
 /// Gyms of Santalune, Laverre, Anistar, Snowbelle, Shalour, Cyllage and Coumarine, Prism Tower's
 /// four, Shabboneau Castle, Ambrette Aquarium, Kiloude Station, the Battle Maison, the Battle Chateau
-/// and the Poké Ball Factory's inner building. Left "warp": `0x0202`, `0x0203`, `0x0300`, `0x0302`
-/// and `0x0303`, which lead into houses and between outdoor zones alike.
+/// and the Poké Ball Factory's inner building. Left out, and said by their high byte as every kind
+/// not here is (`FieldReader._warp`): `0x0202` and `0x0203` "way out", and `0x0300`, `0x0302` and
+/// `0x0303`, which lead into houses and between outdoor zones alike, "door", or "path" between two
+/// zones of the open air (ADR-0042).
 ///
 /// Python builds it with `dict.fromkeys` over each frozenset, so its order is each set's as
 /// CPython lays it out (`PySet`).
@@ -733,6 +762,7 @@ pub fn game() -> &'static Game {
         elevators: ELEVATORS.collect(),
         warps: warps().clone(),
         landings: HashSet::from(LANDINGS),
+        armed_warps: IndexMap::from(ARMED_WARPS),
         triggers: IndexMap::from([
             (
                 (HOUSE, 0x6),
@@ -753,6 +783,10 @@ pub fn game() -> &'static Game {
             (
                 (SHALOUR_GYM, KORRINA),
                 ("signs".to_string(), "gym leader spot".to_string(), None),
+            ),
+            (
+                (LEGEND_ROOM, LEGEND_MACHINE),
+                ("signs".to_string(), "machine".to_string(), None),
             ),
             (
                 (COUMARINE_GYM, WAY_DOWN),

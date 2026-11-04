@@ -9,8 +9,11 @@
 //! Bound by:
 //! - ADR-0009: touch mode offers targets only in the apps that need a touch (`TOUCHED`, and the
 //!   subscreens' among them), and Shift alone drags only where the subscreens say.
+//! - ADR-0025: the game's sounds play in both ears, but for Head It's cue, toward its Pokémon.
 //! - ADR-0041: a replay logs touch mode's targets as they change, so a tape holds them, and a tape
 //!   replay P's ways at each listing (`ways`).
+//! - ADR-0042: a part of a place in parts is said walking into it, every time, and an exit or a leg
+//!   into it says it (`part`, `arrive`, `leads_to`, `place_of`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -29,7 +32,7 @@ use crate::core::rtti::{ClassNames, demangle};
 use crate::core::speech::{Category, Speech};
 use crate::core::tones::{Tones, ticking};
 use crate::core::touch::TouchScreen;
-use crate::core::words::own;
+use crate::core::words::{current, own};
 use crate::games::common::announce::{Announcements, Speaker};
 use crate::games::common::cursors::reader::CursorReader;
 use crate::games::common::dialogue::{DialogueReader, Shown};
@@ -37,7 +40,7 @@ use crate::games::common::field::ground::Ground;
 use crate::games::common::field::guide::{FieldSource, Place};
 use crate::games::common::field::keys::{Bindings, Contexts, DEFAULT_CONTEXTS};
 use crate::games::common::field::navigate::{
-    DoorSign, LeadsTo, Navigator, Options as NavigatorOptions, Sides, Street,
+    DoorSign, LeadsTo, Navigator, Options as NavigatorOptions, Part, Sides, Street,
 };
 use crate::games::common::field::things::{
     FURNITURE_SOURCE, Field, Interactable, WARP_SOURCE, bearing, describe, source_kind,
@@ -69,6 +72,7 @@ use crate::games::gen6::field::{camera, mapblock, talk};
 use crate::games::gen6::game::MemoriesReader;
 use crate::games::gen6::game::{ConditionsReader, Game, OpeningReader, OwnApp, StandingsReader};
 use crate::games::gen6::rom::archives::GameText;
+use crate::games::gen6::rom::cries::Crier;
 use crate::games::gen6::rom::textures;
 use crate::games::gen6::rom::textures::Index;
 use crate::games::gen6::screens::battle::{BattleReader, Battlers, GAUGE_CLASSES, Gauges};
@@ -84,6 +88,7 @@ use crate::games::gen6::screens::partyicons::PartyIcons;
 use crate::games::gen6::screens::{
     boxes, buttons, distribution, partners, partyicons, summary, townmap,
 };
+use crate::games::gen6::subscreen::head_it::Cue;
 use crate::games::gen6::subscreen::{self, Subscreens};
 use crate::games::gen6::subscreen::{amie, puzzle};
 use crate::games::gen6::{frames, gflheap, mystatus};
@@ -172,6 +177,10 @@ pub const DROP_SOUND: &str = "SEQ_SE_RELEASE";
 /// `SEQ_SE_SYS_015` too, the same wave 271 samples longer; X's `SEQ_SE_BEEP` is that same wave at
 /// the same volume, where X's `SEQ_SE_SYS_015` is another sound, 0.93 s long.
 pub const WRONG_SOUND: &str = "SEQ_SE_BEEP";
+/// The "!" the field plays over someone's head, played as Head It's cue (Orion, 2026-11-01, in
+/// place of a tone): 0.3 s, the same wave and volume in Omega Ruby and X, where `SEQ_SE_FLD_277` is
+/// that wave too (spike 274).
+pub const CUE_SOUND: &str = "SEQ_SE_FLD_036";
 /// Where the tone of each quarter up walks sounds, across and down as `Tones.play` has them,
 /// north first and clockwise: north high, south low, east in the right ear and west in the left, as
 /// the Hoenn map's cursor sounds its place (`core.tones`).
@@ -202,6 +211,7 @@ pub struct Options {
     pub feedback_sounds: Option<Rc<Clips>>,
     /// None is `{}`.
     pub swims: Option<IndexMap<String, f64>>,
+    pub cry: Option<Crier>,
     pub title: Option<i64>,
     pub census: bool,
     pub ways: Option<Ways>,
@@ -209,6 +219,7 @@ pub struct Options {
     pub contexts: Option<Contexts>,
     /// None is `Tables()`.
     pub tables: Option<Tables>,
+    pub reads_beside_gpu: bool,
 }
 
 /// The gen 6 readers, and what each sweep and poll does with them, for ORAS or for X and Y.
@@ -229,6 +240,9 @@ pub struct Gen6Profile {
     text: Rc<GameText>,
     /// The place-name index of the zone the player was last polled in.
     place: Cell<Option<i64>>,
+    /// The part of a place in parts last said, or None since the player left one
+    /// (ADR-0042).
+    part: RefCell<Option<String>>,
     pub layouts: Rc<Layouts>,
     /// Which screen the game is running, and the moment another starts (spike 99).
     ///
@@ -385,11 +399,13 @@ impl Gen6Profile {
             clips,
             feedback_sounds,
             swims,
+            cry,
             title,
             census,
             ways,
             contexts,
             tables,
+            reads_beside_gpu,
         } = options;
         // The settings file's tables, each handed to the readers it is for (`config.Tables`).
         let tables = tables.unwrap_or_default();
@@ -710,13 +726,14 @@ impl Gen6Profile {
             Rc::new(move || buttons.borrow().off())
         };
         // A screen's own keys are heard as the drag's own sounds are and the game's error sound,
-        // or said where they are off.
+        // or said where they are off; logged either way, as a key's line is.
         let heard = {
-            let feedback_sounds = feedback_sounds.clone();
+            let (feedback_sounds, log) = (feedback_sounds.clone(), log.clone());
             Rc::new(move |sound: &str, said: String| -> String {
                 if let Some(sounds) = &feedback_sounds
                     && sounds.names().contains(sound)
                 {
+                    log(&format!("key: {said}, heard as {sound}"));
                     // The sound thread not starting, raised to the key's handler in Python.
                     let _ = sounds.play(sound);
                     return String::new();
@@ -724,6 +741,25 @@ impl Gen6Profile {
                 said
             })
         };
+        // Head It's cue, in the ear of the Pokémon's side, the middle's in both (Orion,
+        // 2026-11-01, ADR-0025 as amended); logged so a round's log shows each beside the key
+        // pressed for it.
+        let cue: Cue = {
+            let (feedback_sounds, log) = (feedback_sounds.clone(), log.clone());
+            Rc::new(move |column: i64| {
+                log(&format!(
+                    "head it: cue, {}",
+                    ["left", "middle", "right"][column as usize]
+                ));
+                if let Some(sounds) = &feedback_sounds {
+                    // The sound thread not starting, raised to the tick in Python.
+                    let _ = sounds.play_across(CUE_SOUND, column as f64 / 2.0);
+                }
+            })
+        };
+        // The input device managers `_frames` reads the game's count of frames through, made here
+        // where Python's are made below: Head It's cue is handed `_frames`, as the scenes are.
+        let managers = Rc::new(RefCell::new(PySet::new()));
         // The subscreens, Pokémon-Amie's and Super Training's and the apps they open, which name
         // what they draw, offer what no touch area does, and answer keys of their own, Berry
         // Picker's.
@@ -742,6 +778,13 @@ impl Gen6Profile {
             },
             Rc::new(move |why: &str| heard(WRONG_SOUND, why.to_string())),
             ui.descriptions,
+            feedback_sounds
+                .as_ref()
+                .is_some_and(|sounds| sounds.names().contains(CUE_SOUND))
+                .then_some(cue),
+            cry,
+            frames_of(memory.clone(), managers.clone()),
+            reads_beside_gpu,
         ));
         let classes: IndexSet<String> = HEAP_CLASSES
             .iter()
@@ -934,6 +977,7 @@ impl Gen6Profile {
                 }),
                 leads_to: Some(leads_to_of(text.clone(), field.clone())),
                 place: Some(place_of(text.clone(), field.clone())),
+                part: Some(part_of(text.clone(), field.clone())),
                 street: Some(street_of(text.clone())),
                 door_sign: Some(door_sign_of(text.clone())),
                 moves: Some(text.moves.clone()),
@@ -986,7 +1030,6 @@ impl Gen6Profile {
         );
         // The scenes the game shows without words, described where the player asks and the game
         // has descriptions in their language (ADR-0038), those of the other version left out.
-        let managers = Rc::new(RefCell::new(PySet::new()));
         let scenes = if ui.descriptions && text.loaded() {
             // Python raises out of `__init__` here; `new` returns no `Result`, and nothing the
             // file or the ROM holds raises in `load` but a line number in digits no int reads.
@@ -1067,6 +1110,7 @@ impl Gen6Profile {
             ways,
             text,
             place: Cell::new(None),
+            part: RefCell::new(None),
             layouts,
             apps,
             dialogue: RefCell::new(dialogue),
@@ -1133,6 +1177,12 @@ impl Gen6Profile {
     /// `profile.field = field`.
     pub fn set_field(&self, field: Rc<FieldReader>) {
         *self.field.borrow_mut() = field;
+    }
+
+    /// `profile._part_of(item, zone)`, the navigator's `part`, which a test asks.
+    #[cfg(test)]
+    pub(crate) fn part_of(&self, item: &Interactable, zone: i64) -> Result<Option<String>> {
+        part_of(self.text.clone(), self.field.clone())(item, zone)
     }
 
     /// Hand each reader what a sweep found of its classes.
@@ -1254,6 +1304,13 @@ impl Gen6Profile {
             (self.log)("speaker: no talk object shows the page, sweeping for it");
         }
         Ok(battle || field.is_some() || speaker || app)
+    }
+
+    /// Whether the heap's whole sweep waits: while a subscreen's round would lose a ball to
+    /// the second it takes (`Subscreens.holding`).
+    pub fn sweep_held(&self) -> bool {
+        self.subscreens
+            .holding(self.apps.borrow().running.as_deref())
     }
 
     /// Whether another app has started since the last poll: the field, the Bag, the Pokédex, a
@@ -1465,7 +1522,9 @@ impl Gen6Profile {
         })?;
         for (logged, line, category) in &played {
             (self.log)(&format!("{logged}: {line}"));
-            self.speech.say(line, *category);
+            if let Some(category) = category {
+                self.speech.say(line, *category);
+            }
         }
         let mut labels = self.lists.borrow().labels();
         labels.extend(self.announcements.borrow_mut().recent_labels());
@@ -1639,13 +1698,20 @@ impl Gen6Profile {
 
     /// Sample where each named cursor on screen stands, every tick while there is one, so the
     /// screen poll can tell one at rest from one gliding past (spike 129). One small read each.
+    /// And what a subscreen follows every tick: Head It's balls, while its cue is on.
     pub fn poll_pointers(&self) -> Result<()> {
-        if !self.cursors.borrow().sampling() {
-            return Ok(());
+        if self.cursors.borrow().sampling() {
+            phase(&*self.memory, "pointers", || {
+                self.cursors.borrow_mut().sample(&*self.memory)
+            })?;
         }
-        phase(&*self.memory, "pointers", || {
-            self.cursors.borrow_mut().sample(&*self.memory)
-        })
+        let running = self.apps.borrow().running.clone();
+        if self.subscreens.ticking(running.as_deref()) {
+            phase(&*self.memory, "ticked", || {
+                self.subscreens.tick(running.as_deref())
+            })?;
+        }
+        Ok(())
     }
 
     /// Keep any name the player has just given. Costs one empty queue read a poll, and the
@@ -1894,6 +1960,11 @@ impl Gen6Profile {
     /// Say where the player is when the place changes, not the zone: a town and every
     /// building in it share a place, so walking out of a house arrives nowhere, as the game has
     /// it (spike 87). The name comes from RAM's index and the ROM's words, ahead of AreaNav's.
+    ///
+    /// A part of a place in parts is said too as the player walks into it, every time, from the
+    /// next part or from another place, "Safari Zone Northwest": the confirmation they have
+    /// moved that the game, its zones all one place, never gives (ADR-0042). Into a house of the
+    /// place and back out into the part it stands in, nothing is said.
     fn arrive(&self, zone: i64) -> Result<()> {
         let text = &self.text;
         if !text.loaded() {
@@ -1903,12 +1974,23 @@ impl Gen6Profile {
         let Some(index) = index else {
             return Ok(());
         };
+        let name = text.place(index);
+        let part = name.as_deref().and_then(|name| part(zone, name));
+        if part.is_some() && part != *self.part.borrow() {
+            self.place.set(Some(index));
+            *self.part.borrow_mut() = part.clone();
+            self.screen_announcer
+                .borrow_mut()
+                .place(part.as_deref().unwrap_or_default(), name.as_deref());
+            return Ok(());
+        }
         if Some(index) == self.place.get() {
             return Ok(());
         }
         self.place.set(Some(index));
-        if let Some(name) = text.place(index) {
-            self.screen_announcer.borrow_mut().place(&name);
+        *self.part.borrow_mut() = part;
+        if let Some(name) = name {
+            self.screen_announcer.borrow_mut().place(&name, None);
         }
         Ok(())
     }
@@ -2188,7 +2270,9 @@ fn door_sign_of(text: Rc<GameText>) -> DoorSign {
 ///
 /// The other zone of the player's own matrix is said all the same: Route 119 is two zones
 /// the game calls by one name, and the edge between them was the only exit said bare, "edge"
-/// (the user, 2026-10-03, spike 159).
+/// (the user, 2026-10-03, spike 159). And an exit into a part of a place in parts says the
+/// part, from anywhere: the way out of the Weather Institute, "way out to Northern Route 119"
+/// (ADR-0042).
 fn leads_to_of(text: Rc<GameText>, field: Rc<RefCell<Rc<FieldReader>>>) -> LeadsTo {
     Rc::new(move |here, there| {
         if !text.loaded() {
@@ -2202,23 +2286,65 @@ fn leads_to_of(text: Rc<GameText>, field: Rc<RefCell<Rc<FieldReader>>>) -> Leads
         let (Some(ours), Some(theirs)) = (ours, theirs) else {
             return Ok(None);
         };
+        let place = text.place(theirs);
+        if let Some(name) = &place
+            && there != here
+            && let Some(part) = part(there, name)
+        {
+            return Ok(Some(part));
+        }
         if ours == theirs && !field.zones.one_matrix(here, there)? {
             return Ok(None);
         }
-        Ok(text.place(theirs))
+        Ok(place)
     })
 }
 
-/// What the game calls the place `zone` is in, or None.
+/// What the game calls the place `zone` is in, or the part of it where it is a place in
+/// parts, "Southern Route 119" (ADR-0042); None where not known.
 fn place_of(text: Rc<GameText>, field: Rc<RefCell<Rc<FieldReader>>>) -> Place {
     Rc::new(move |zone| {
         let field = field.borrow().clone();
         let index = field.zones.place_index(zone)?;
-        match index {
-            Some(index) if text.loaded() => Ok(text.place(index)),
-            _ => Ok(None),
-        }
+        let place = match index {
+            Some(index) if text.loaded() => text.place(index),
+            _ => None,
+        };
+        Ok(place.map(|place| {
+            part(zone, &place)
+                .filter(|part| !part.is_empty())
+                .unwrap_or(place)
+        }))
     })
+}
+
+/// The part of the player's place in parts `item` stands in, where it is another part than the
+/// player's `zone` and has a name: said after its bearing (ADR-0042). None for an exit into that
+/// part, which says it already, and for anything of the player's own part.
+fn part_of(text: Rc<GameText>, field: Rc<RefCell<Rc<FieldReader>>>) -> Part {
+    Rc::new(move |item: &Interactable, zone: i64| {
+        let field = field.borrow().clone();
+        let there = field.zone_at(item.cell)?;
+        let Some(there) = there else {
+            return Ok(None);
+        };
+        if there == zone
+            || item.zone == Some(there)
+            || !field.parts(zone).contains(&there)
+            || !text.loaded()
+        {
+            return Ok(None);
+        }
+        let index = field.zones.place_of(there)?;
+        let place = index.and_then(|index| text.place(index));
+        Ok(place.and_then(|place| part(there, &place)))
+    })
+}
+
+/// What pa3ds calls `zone` as a part of a place in parts, the game's `place` in it, "Southern
+/// Route 119"; None for a zone that is no part (ADR-0042, the game's `zones.ftl`).
+fn part(zone: i64, place: &str) -> Option<String> {
+    current().get(&format!("part-{zone:#x}"), &[("place", &place)])
 }
 
 /// The street of Lumiose's a warp between two of its zones comes out on, in the game's
@@ -2306,5 +2432,9 @@ impl Profile for Gen6Profile {
 
     fn sweep_wanted(&self) -> Result<bool> {
         Gen6Profile::sweep_wanted(self)
+    }
+
+    fn sweep_held(&self) -> bool {
+        Gen6Profile::sweep_held(self)
     }
 }

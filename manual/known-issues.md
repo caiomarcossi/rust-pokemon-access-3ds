@@ -11,11 +11,14 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
   screen calls each party member "button pokémon" and says no hearts, puffs or notes after
   Affection, Fullness and Enjoyment. Of its games, Berry Picker's Unlimited says the misses you
   have left as a number alone, "2", and Berry Picker does not say when a Pokémon has eaten a
-  berry or gone away; Head It offers nothing
-  to tap, and its results are read out of order, the total last; in Tile Puzzle "Yes" is said as a puzzle begins, the last
+  berry or gone away; Head It says when a ball reaches its Pokémon only with `head_it_cue` on,
+  and reads its results out of order, the total last; in Tile Puzzle "Yes" is said as a puzzle
+  begins, the last
   swap's points are said as it is solved, and a tile says where its piece of the picture belongs,
   not what is on it. pa3ds does not say when your Pokémon has eaten a Poké Puff, and only the five
-  puffs the bar shows at once are offered.
+  puffs the bar shows at once are offered. It does not say when your Pokémon in Amie has its back
+  to you, or when it turns round. With an Azahar older than 2126.2, Amie's stroke goes across the
+  middle of the screen, and can miss a Pokémon standing to one side.
 - **X, Y, Sun and Moon** are read less completely than Omega Ruby and Alpha Sapphire.
 
 ## The map
@@ -45,6 +48,17 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
   heard in play yet.
 - **Team Magma's and Team Aqua's Hideouts**: `P` now leads you through a teleporter pad into the
   same hideout as one step of the way, as in Lysandre Labs, and nobody has tried it there.
+- **The Acro Bike's rails** work with `P` on Route 119's top. In the Safari Zone `P` led you to
+  the end of a rail standing over low ground, where no way goes on; that is fixed, and the
+  Safari Zone's rails have not been tried with `P` since. The rail at Route 119's foot has not
+  been tried.
+- **The moves `P` says a way needs** are those of `Shift+P`'s shortest way, so one of them may only
+  be a shortcut, such as a slope the Mach Bike rides up where a longer way goes round on foot.
+- **The Safari Zone's other quarters**: someone in another quarter is listed where they start,
+  and may have wandered off until you walk into their quarter. Until you have been in a quarter
+  since starting pa3ds, it may also list someone the game has taken away.
+- **Parts of a place**: Mauville City's floors, a cave's floors and a hideout's rooms are not
+  named as parts yet, so their exits still say only what they are.
 
 ## X and Y
 
@@ -75,6 +89,7 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
   round pad, a push that crosses a second arrow, and the rooms behind the doors have not been
   tried; the doors are said as "passage", and the books and the report in the room with the
   bookshelves are not named yet.
+- **Riding on Routes 9 and 17**: getting off and smashing a rock have not been tried with `P`.
 - **Rails outside Shalour Gym**, on Routes 5, 13 and 18 and in Dendemille and Couriway Towns, are
   found the same way and nobody has tried them. A rail broken in the middle, as Route 5's over the
   water is, is not taken by `P`.

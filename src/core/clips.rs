@@ -4,13 +4,19 @@
 //! A clip is one or more sounds played together, mixed into one as a game starts (`mix`): the
 //! game's own, decoded out of the player's ROM (`bcsar`), and WAV files of pa3ds's own (`wave`). It
 //! plays through Windows' waveOut on the default output, where Azahar's sound goes while its output
-//! device is Auto; a clip cuts off the one before it. How loud is what the game would make it: the
-//! sound's own volume and its sequence's random one; times how loud Azahar plays the game
-//! (`loudness`); times `[pa3ds.audio] footsteps`, above 1 louder than the game would.
+//! device is Auto, which mixes it with the game's. A clip cuts off the one before it on the same
+//! voice, an output of its own: a footstep the last, a key's sound the last. The Pokémon's cries
+//! have a voice a side, so each cuts off only its own Pokémon's, and the three can be heard over
+//! each other as the game's sounds are (Orion, 2026-11-02: waiting their turn, a cry would come
+//! too late, and cut off, the Pokémon before went unheard). How loud is what the game would make
+//! it: the sound's own volume and its sequence's random one; times how loud Azahar plays the game
+//! (`loudness`); times `[pa3ds.audio] footsteps`, above 1 louder than the game would. A clip plays
+//! in both ears, as the game plays it, but where it is asked toward one side: Head It's cue, and
+//! the Pokémon's cries in Amie's games.
 //!
 //! Bound by:
 //! - ADR-0025: the game's own sounds as loud as the game and Azahar would play them; nothing mutes
-//!   or skips the game's.
+//!   or skips the game's; none panned but Head It's cue and the cries in Amie's games.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -18,6 +24,7 @@ use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use indexmap::IndexMap;
 
@@ -32,22 +39,44 @@ pub fn sounds() -> Result<PathBuf> {
     Ok(data_path()?.join("sounds"))
 }
 
-/// The clips a game has, by name, and the one output they play on, opened at the first.
+/// What a voice plays on: Windows' waveOut, or a test's stand-in where Python's test patches
+/// `_WaveOut`.
+pub trait Output {
+    fn rate(&self) -> i64;
+    fn play(&mut self, data: &[u8]);
+}
+
+/// Opens an output at a rate: `_WaveOut(rate)`.
+pub type Opener = Rc<dyn Fn(i64) -> Result<Box<dyn Output>>>;
+
+/// The clips a game has, by name, and the outputs they play on, a voice each, each opened at
+/// its first clip.
 pub struct Clips {
     sounds: RefCell<IndexMap<String, Sound>>,
     loudness: Loudness,
     level: f64,
-    out: RefCell<Option<waveout::WaveOut>>,
+    outs: RefCell<IndexMap<i64, Box<dyn Output>>>,
+    open: Opener,
 }
 
 impl Clips {
     /// `Clips(loudness, level)`; Python's `level` defaults to 1.
     pub fn new(loudness: Loudness, level: f64) -> Self {
+        Clips::opening(
+            loudness,
+            level,
+            Rc::new(|rate| Ok(Box::new(waveout::WaveOut::new(rate)?) as Box<dyn Output>)),
+        )
+    }
+
+    /// `Clips(loudness, level)` playing on what `open` opens: a test's outputs.
+    pub fn opening(loudness: Loudness, level: f64, open: Opener) -> Self {
         Clips {
             sounds: RefCell::new(IndexMap::new()),
             loudness,
             level,
-            out: RefCell::new(None),
+            outs: RefCell::new(IndexMap::new()),
+            open,
         }
     }
 
@@ -59,8 +88,19 @@ impl Clips {
         self.sounds.borrow().keys().cloned().collect()
     }
 
-    /// Play the clip `name`, as loud as the game would play it.
+    /// `play(name)`, toward the middle, both ears at full, as Python's `across` defaults.
     pub fn play(&self, name: &str) -> Result<()> {
+        self.play_across(name, 0.5)
+    }
+
+    /// `play(name, across)`, on voice 0, as Python's `voice` defaults.
+    pub fn play_across(&self, name: &str, across: f64) -> Result<()> {
+        self.play_on(name, across, 0)
+    }
+
+    /// Play the clip `name`, as loud as the game would play it, toward `across` (`stereo`),
+    /// cutting off only what `voice` was playing.
+    pub fn play_on(&self, name: &str, across: f64, voice: i64) -> Result<()> {
         let Some(sound) = self.sounds.borrow().get(name).cloned() else {
             return Ok(());
         };
@@ -70,26 +110,55 @@ impl Clips {
         let level =
             sound.volume * uniform(sound.quietest, 1.0) * self.loudness.azahar() * self.level;
         // ponytail: the sequence's random pitch bend is left out; add it if steps sound alike.
-        let mut data: Vec<u8> = Vec::with_capacity(sound.samples.len() * 2);
-        for &sample in &sound.samples {
-            let value = py::round(sample as f64 * level)?.clamp(-32768, 32767) as i16;
-            data.extend_from_slice(&value.to_le_bytes());
-        }
-        let mut out = self.out.borrow_mut();
-        let opened = match out.take() {
-            Some(open) if open.rate == sound.rate => Ok(open),
-            _ => waveout::WaveOut::new(sound.rate),
-        };
-        match opened {
-            Ok(mut open) => {
-                open.play(&data);
-                *out = Some(open);
+        let samples = stereo(&sound.samples, level, across)?;
+        let data: Vec<u8> = samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
+        let mut outs = self.outs.borrow_mut();
+        if outs.get(&voice).is_none_or(|out| out.rate() != sound.rate) {
+            match (self.open)(sound.rate) {
+                Ok(out) => {
+                    outs.insert(voice, out);
+                }
+                // No sound device: nothing more to play.
+                Err(_) => {
+                    self.sounds.borrow_mut().clear();
+                    return Ok(());
+                }
             }
-            // No sound device: nothing more to play.
-            Err(_) => self.sounds.borrow_mut().clear(),
+        }
+        if let Some(out) = outs.get_mut(&voice) {
+            out.play(&data);
         }
         Ok(())
     }
+}
+
+impl Output for waveout::WaveOut {
+    fn rate(&self) -> i64 {
+        self.rate
+    }
+
+    fn play(&mut self, data: &[u8]) {
+        waveout::WaveOut::play(self, data);
+    }
+}
+
+/// Mono samples `level` times as loud, as left and right, in turn: `across` 0.5 both ears at
+/// full, as a mono sound plays, 0 the left alone and 1 the right, the far ear fading between.
+pub fn stereo(samples: &[i16], level: f64, across: f64) -> Result<Vec<i16>> {
+    // Python's `min(1.0, x)`: the first unless the second is strictly less.
+    let (left, right) = (2.0 - 2.0 * across, 2.0 * across);
+    let left = if left < 1.0 { left } else { 1.0 };
+    let right = if right < 1.0 { right } else { 1.0 };
+    let mut out: Vec<i16> = Vec::with_capacity(samples.len() * 2);
+    for &sample in samples {
+        let value = sample as f64 * level;
+        out.push(py::round(value * left)?.clamp(-32768, 32767) as i16);
+        out.push(py::round(value * right)?.clamp(-32768, 32767) as i16);
+    }
+    Ok(out)
 }
 
 /// `random.uniform(a, b)`: `a + (b - a) * random.random()`, the random number 53 random bits of
@@ -253,7 +322,7 @@ pub fn mix(layers: &[(Sound, f64)]) -> Result<Sound> {
 
 /// Python's `sum` of floats: the first added to the int 0 as it is, and the rest by Neumaier's
 /// compensated sum, as CPython has added floats since 3.12.
-fn sum(values: impl Iterator<Item = f64>) -> f64 {
+pub(crate) fn sum(values: impl Iterator<Item = f64>) -> f64 {
     let (mut total, mut compensation) = (0.0f64, 0.0f64);
     for (index, value) in values.enumerate() {
         if index == 0 {
@@ -304,7 +373,7 @@ mod waveout {
 
     use crate::py::{Error, Kind, Result};
 
-    /// Windows' waveOut, mono 16-bit at one rate, open for good: a clip resets it and plays.
+    /// Windows' waveOut, stereo 16-bit at one rate, open for good: a clip resets it and plays.
     pub struct WaveOut {
         pub rate: i64,
         handle: HWAVEOUT,
@@ -317,10 +386,10 @@ mod waveout {
             let mut handle: HWAVEOUT = null_mut();
             let format = WAVEFORMATEX {
                 wFormatTag: WAVE_FORMAT_PCM as u16,
-                nChannels: 1,
+                nChannels: 2,
                 nSamplesPerSec: rate as u32,
-                nAvgBytesPerSec: (rate * 2) as u32,
-                nBlockAlign: 2,
+                nAvgBytesPerSec: (rate * 4) as u32,
+                nBlockAlign: 4,
                 wBitsPerSample: 16,
                 cbSize: 0,
             };

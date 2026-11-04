@@ -20,6 +20,12 @@
 //! walked, which is how a zone's edge is narrowed to the gap in the trees, and what kind each cell
 //! is, which is how a **use tile** is found: a PC, and whatever else the game runs a script for
 //! when the player faces the cell and presses A, with no entity record behind it (spike 83).
+//!
+//! Bound by:
+//! - ADR-0042: the gaps into the next part of a place in parts are one exit (`edges`), and where
+//!   the game lists the place whole (`Game.whole`), the list holds it, the other parts' things out
+//!   of the ROM (`with_other_parts`), of a part the player has stood in only what the game built
+//!   there (`built`).
 
 use std::cell::{Cell as Slot, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -28,7 +34,7 @@ use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
-use crate::core::binary::{s16, u16, u32};
+use crate::core::binary::{f32, s16, u16, u32};
 use crate::core::config::{HIDDEN_ALL, HIDDEN_UNDERWATER};
 use crate::core::discovery::{Found, HEAP_SPAN, within};
 use crate::core::memory::Memory;
@@ -58,8 +64,8 @@ use crate::games::gen6::field::rail::{self, Rails, keep};
 use crate::games::gen6::field::terrain::{FarCells, FarFloors, FarHeights, FarMatrices, Terrain};
 use crate::games::gen6::field::works::Works;
 use crate::games::gen6::field::zonedata::{
-    FURNITURE, FURNITURE_SCRIPT, LZ11, NPC, NPC_INDEX, NPC_SCRIPT, NPC_SPRITE, NPC_X, NPC_Z,
-    TRIGGER_HEIGHT, TRIGGER_SCRIPT, TRIGGER_VALUE, TRIGGER_WIDTH, TRIGGER_WORK, TRIGGER_X,
+    Bytes, FURNITURE, FURNITURE_SCRIPT, LZ11, NPC, NPC_INDEX, NPC_SCRIPT, NPC_SPRITE, NPC_X, NPC_Y,
+    NPC_Z, TRIGGER_HEIGHT, TRIGGER_SCRIPT, TRIGGER_VALUE, TRIGGER_WIDTH, TRIGGER_WORK, TRIGGER_X,
     TRIGGER_Y, TRIGGER_Z, WARP, WARP_DOOR, WARP_KIND, WARP_OUT, WARP_STAIRS, WARP_STREET, WARP_TO,
     WARP_Y, ZoneData, arrives, on_rail, read_furniture, read_records, read_triggers, read_zone,
     trigger_placed, warp_box, zone_files,
@@ -241,6 +247,9 @@ type FoundKey = (i64, Rc<Vec<i64>>, Vec<(i64, i64)>, Option<Grid>);
 /// cells of the zone's warps, and the records' indices of its gates.
 type StandIns = (IndexMap<i64, i64>, HashSet<Cell>, HashSet<i64>);
 
+/// `_twins`: each NPC record of a place in parts an earlier part keeps too -> that part's.
+type Twins = HashMap<(i64, i64), (i64, i64)>;
+
 /// Tracks the player's model and the current zone's data, and lists what is on the map.
 ///
 /// Every holder shares the one reader, so it is made in an `Rc` (`FieldReader::new`) and its
@@ -295,6 +304,8 @@ pub struct FieldReader {
     secret_bases: Option<Rc<dyn SecretBaseReader>>,
     /// The save's works and flags, which arm triggers and say which hidden items are found.
     works: Rc<Works>,
+    /// (zone, a warp's slot) -> the work and value it is taken at (`Game.armed_warps`).
+    armed_warps: IndexMap<(i64, i64), (i64, i64)>,
     /// Whether each zone's belts are turned round by its switch (`landform.Conveyors`).
     switches: Option<Switches>,
     /// The hidden items still to be found, where the Extra lists them (spike 249).
@@ -331,6 +342,17 @@ pub struct FieldReader {
     /// Zones walked about in as outdoors that are not their own parent, out of the ROM
     /// (`plates.outdoors`): a warp off a street into one of them is not a door.
     outdoors: HashSet<i64>,
+    parts: IndexMap<i64, Vec<i64>>,
+    /// Each zone of a place in parts, with every zone of its place, and its zone data out of
+    /// the ROM, its things listed from the other parts where its place is listed whole, `whole`
+    /// (ADR-0042).
+    part_data: IndexMap<i64, Vec<u8>>,
+    whole: HashSet<i64>,
+    twins_of: RefCell<HashMap<Vec<i64>, Rc<Twins>>>,
+    /// Each part of a place in parts the player has stood in -> the indices of the NPC records
+    /// the game built models for there, when last seen: another part's records are listed only
+    /// where it built them (`part_records`).
+    built: RefCell<HashMap<i64, HashSet<i64>>>,
     /// Where the game keeps the sprite a move model is drawn with (`mmodel.drawn_as`).
     drawn: i64,
     /// Where the game's things' and Pokémon's models start (`Game.models`).
@@ -484,6 +506,7 @@ impl FieldReader {
             me: me.clone(),
             hidden_items: hidden_items(me),
             works,
+            armed_warps: game.armed_warps.clone(),
             switches: {
                 let states: IndexSet<(&'static str, i64)> = game
                     .landforms
@@ -537,6 +560,11 @@ impl FieldReader {
             ),
             crossed: game.crossed.clone(),
             outdoors: text.outdoors.clone(),
+            parts: text.parts.clone(),
+            part_data: text.part_data.clone(),
+            whole: game.whole.clone(),
+            twins_of: RefCell::new(HashMap::new()),
+            built: RefCell::new(HashMap::new()),
             drawn: game.drawn,
             model_starts: game.models,
             form: game.form,
@@ -705,7 +733,7 @@ impl FieldReader {
                     .ok_or_else(|| py::Error::index("index out of range"))? as i64,
             ),
         };
-        let bike = mmodel::on_bike(&head, form)?;
+        let (bike, acro) = (mmodel::on_bike(&head, form)?, mmodel::acro(&head, form)?);
         self.on_rail.set(mmodel::on_rail(&head)?);
         // One map's streets for the whole poll, the sweep's as the grid is (#18). Without the ROM
         // the sweep keeps no files, and only the field map's own let the last map's lines go.
@@ -724,6 +752,7 @@ impl FieldReader {
             self.behind.set(behind.is_some());
             return Ok(Some(Field {
                 on_bike: bike,
+                acro,
                 place: Some(mmodel::place(&head)?),
                 surfing: mmodel::surfing(&head, form)?,
                 height: self.height.get(),
@@ -880,7 +909,7 @@ impl FieldReader {
             ));
         }
         let ladders = self.ladders_here()?;
-        let cliffs = self.terrain.cliffs(level, &ladders)?;
+        let cliffs = self.terrain.cliffs(&ladders)?;
         let doors = match &self.doors {
             None => Vec::new(),
             Some(doors) => doors.doors(r#where.zone)?,
@@ -1248,6 +1277,14 @@ impl FieldReader {
                 {
                     continue;
                 }
+                // Both of a lift's warps stay listed until a sweep has found the works.
+                let armed = home.and_then(|home| self.armed_warps.get(&(home, i as i64)));
+                if let Some(&(work, value)) = armed
+                    && self.works.event.get().is_some()
+                    && !self.works.holds(work, value)?
+                {
+                    continue;
+                }
                 let at = match &shape {
                     None => None,
                     Some(shape) => Some(rail::spread(shape.iter().copied())?),
@@ -1276,7 +1313,7 @@ impl FieldReader {
             items.extend(exits(found, &|zone| self.zones.place_index(zone))?);
         }
         items.extend(self.boulders(people.clone(), r#where.zone, data.as_ref(), home)?);
-        items.extend(self.edges(r#where.zone, !r#where.on_rail)?);
+        items.extend(self.edges(r#where.zone, !r#where.on_rail, true)?);
         items.extend(self.use_tiles(r#where.zone)?);
         let here = self.here(r#where, Some(people.clone()));
         for (form, found) in self.landforms.iter().zip(self.found(r#where.zone)?.iter()) {
@@ -1300,6 +1337,14 @@ impl FieldReader {
         }
         if let Some(hidden_items) = &self.hidden_items {
             items.extend(hidden_items.listed(r#where.zone, &zone_at)?);
+        }
+        if self.whole.contains(&r#where.zone)
+            && let Some(parts) = self
+                .parts
+                .get(&r#where.zone)
+                .filter(|parts| !parts.is_empty())
+        {
+            items = self.with_other_parts(r#where, parts, items, &people)?;
         }
         // A boulder in a hole is floor now, and neither it nor the hole is anything to find.
         let holes = self.holes(r#where.zone)?;
@@ -2275,9 +2320,10 @@ impl FieldReader {
     /// model code, a person otherwise; `code` is the sprite it is called by, where that is not the
     /// one it is drawn with.
     ///
-    /// Told apart by its slot and the record it was built from: walking into the next zone fills
-    /// the slots of the zone left with the new zone's people, and the way to a Youngster on Route
-    /// 102 became a way to Norman in Petalburg City, in the same slot (spike 131).
+    /// Told apart by the record it was built from (`Interactable.key`): walking into the next
+    /// zone fills the slots of the zone left with the new zone's people, and the way to a
+    /// Youngster on Route 102 became a way to Norman in Petalburg City, in the same slot (spike
+    /// 131).
     fn model_item(
         &self,
         model: i64,
@@ -2291,26 +2337,7 @@ impl FieldReader {
             None => mmodel::drawn_as(&*self.memory, model, head, self.drawn, self.model_starts)?,
         };
         let source = u32(head, mmodel::ZONE)? << 32 | model;
-        let (category, kind) = if mmodel::ITEM_BALLS.contains(&code) {
-            ("items", "item ball")
-        } else if self.pickups.contains(&code) {
-            ("items", PROP)
-        } else if self.ambushes.contains(&code) || self.lurkers.contains(&code) {
-            (POKEMON, PROP)
-        } else if self.clears.contains_key(&code)
-            || self
-                .rides
-                .as_ref()
-                .is_some_and(|rides| rides.smashes.contains(&code))
-        {
-            (OBSTACLES, PROP)
-        } else if code >= mmodel::PROP_MODEL {
-            ("signs", PROP)
-        } else if self.barriers.contains(&(mmodel::zone_of(head)?, code)) {
-            (OBSTACLES, BARRIER)
-        } else {
-            ("people", "person")
-        };
+        let (category, kind) = self.kind_of(code, mmodel::zone_of(head)?);
         Ok(Interactable {
             size,
             code,
@@ -2320,6 +2347,35 @@ impl FieldReader {
             record: Some((mmodel::zone_of(head)?, mmodel::index_of(head)?)),
             ..Interactable::new(category, kind, cell)
         })
+    }
+
+    /// The category and kind of a model drawn as `code`, built from a record of `zone`: an
+    /// item ball or a thing by its code, a person otherwise.
+    fn kind_of(&self, code: i64, zone: i64) -> (&'static str, &'static str) {
+        if mmodel::ITEM_BALLS.contains(&code) {
+            return ("items", "item ball");
+        }
+        if self.pickups.contains(&code) {
+            return ("items", PROP);
+        }
+        if self.ambushes.contains(&code) || self.lurkers.contains(&code) {
+            return (POKEMON, PROP);
+        }
+        if self.clears.contains_key(&code)
+            || self
+                .rides
+                .as_ref()
+                .is_some_and(|rides| rides.smashes.contains(&code))
+        {
+            return (OBSTACLES, PROP);
+        }
+        if code >= mmodel::PROP_MODEL {
+            return ("signs", PROP);
+        }
+        if self.barriers.contains(&(zone, code)) {
+            return (OBSTACLES, BARRIER);
+        }
+        ("people", "person")
     }
 
     /// The grid, and each chunk's file where the ROM's chunks are read, as the matrix has them now:
@@ -2348,7 +2404,10 @@ impl FieldReader {
         }
     }
 
-    fn zone_at(&self, cell: (i64, i64)) -> Result<Option<i64>> {
+    /// The zone the field map puts a cell in, or None where it puts none or is not read.
+    ///
+    /// Python's `_zone_at` and the `zone_at` that returns it, one here, their names being one.
+    pub fn zone_at(&self, cell: (i64, i64)) -> Result<Option<i64>> {
         let grid = self.grid.borrow();
         let Some(grid) = grid.as_ref() else {
             return Ok(None);
@@ -2368,8 +2427,9 @@ impl FieldReader {
     /// in two as the chunk north of it unloaded, and P's way to the gap became a way to the new
     /// first run, "no path to edge" (x_route-8.ctm, spike 234). Without the ROM a side no loaded
     /// chunk holds is not known; a border with neither side known is listed whole, as it was before
-    /// the chunks were read.
-    fn edges(&self, zone: i64, narrow: bool) -> Result<Vec<Interactable>> {
+    /// the chunks were read. Asked of another part of the player's place, `track` off, it asks for
+    /// no sweep (`sweep_wanted`).
+    fn edges(&self, zone: i64, narrow: bool, track: bool) -> Result<Vec<Interactable>> {
         let Some(grid) = self.grid.borrow().clone() else {
             return Ok(Vec::new());
         };
@@ -2424,11 +2484,12 @@ impl FieldReader {
                 }
             }
         }
-        if wanted != self.wanted.get() {
+        if track && wanted != self.wanted.get() {
             self.wanted.set(wanted);
             self.asks.set(0);
         }
         let mut out: Vec<Interactable> = Vec::new();
+        let place = self.zones.place_of(zone)?;
         for (other, pairs) in &borders {
             let mut known = false;
             'any: for pair in pairs {
@@ -2451,6 +2512,25 @@ impl FieldReader {
             } else {
                 crossings.extend(pairs.iter().map(|&(_, theirs)| theirs));
             }
+            if !crossings.is_empty() && place.is_some() && self.zones.place_of(*other)? == place {
+                // The next part of a place in parts is one way in, at whichever gap is nearest:
+                // each quarter of the Safari Zone listed six or seven gaps into the next
+                // (ADR-0042).
+                let mut shape: Vec<Cell> = crossings
+                    .iter()
+                    .copied()
+                    .collect::<IndexSet<Cell>>()
+                    .into_iter()
+                    .collect();
+                shape.sort_by_key(|cell| (cell.1, cell.0));
+                out.push(Interactable {
+                    zone: Some(*other),
+                    shape: shape.clone(),
+                    source: place_source(EDGE_SOURCE, other << 16)?,
+                    ..Interactable::new("exits", "edge", shape[0])
+                });
+                continue;
+            }
             for (gap, (first, size)) in runs(crossings).into_iter().enumerate() {
                 out.push(Interactable {
                     size,
@@ -2461,6 +2541,256 @@ impl FieldReader {
             }
         }
         Ok(out)
+    }
+
+    /// Every zone of the place in parts `zone` is a part of, itself among them, or none for a
+    /// zone that is no part (`GameText.parts`, ADR-0042).
+    pub fn parts(&self, zone: i64) -> Vec<i64> {
+        self.parts.get(&zone).cloned().unwrap_or_default()
+    }
+
+    /// `items`, the player's own part's, with the rest of their place in parts (ADR-0042).
+    ///
+    /// The game builds only the zone the player is in, and the list held only that: two
+    /// quarters of the Safari Zone away the Mega Stone was nowhere, and the guide said it gone
+    /// once the player left the way in the next quarter (or_safari_zone_multizone_pathfinding).
+    /// Each other part's furniture, warps and NPC records out of the ROM (`part_records`), its
+    /// landforms, its features, and its edges into other places; and each part one way in, with
+    /// every gap into it from any part of the place, at the nearest of them. A record two parts
+    /// keep is one thing, told by the first part's (`twins`).
+    ///
+    /// Python's `people` is no longer read here.
+    fn with_other_parts(
+        &self,
+        r#where: &Field,
+        parts: &[i64],
+        items: Vec<Interactable>,
+        _people: &[Interactable],
+    ) -> Result<Vec<Interactable>> {
+        let built: HashSet<i64> = items
+            .iter()
+            .filter(|item| item.move_model)
+            .filter_map(|item| item.record)
+            .filter(|record| record.0 == r#where.zone)
+            .map(|record| record.1)
+            .collect();
+        self.built.borrow_mut().insert(r#where.zone, built);
+        let twins = self.twins(parts)?;
+        let items: Vec<Interactable> = items
+            .into_iter()
+            .map(
+                |item| match item.record.and_then(|record| twins.get(&record)) {
+                    Some(&one) if item.move_model => Interactable {
+                        record: Some(one),
+                        ..item
+                    },
+                    _ => item,
+                },
+            )
+            .collect();
+        let mut live: HashSet<(i64, i64)> = items
+            .iter()
+            .filter(|item| item.move_model)
+            .filter_map(|item| item.record)
+            .collect();
+        let mut gaps: IndexMap<i64, HashSet<Cell>> = IndexMap::new();
+        let mut out: Vec<Interactable> = items
+            .into_iter()
+            .filter(|item| {
+                !(item.kind == "edge" && item.zone.is_some_and(|zone| parts.contains(&zone)))
+            })
+            .collect();
+        for &part in parts {
+            for edge in self.edges(part, !r#where.on_rail, false)? {
+                if let Some(zone) = edge.zone.filter(|zone| parts.contains(zone)) {
+                    if zone != r#where.zone {
+                        gaps.entry(zone).or_default().extend(edge.cells());
+                    }
+                } else if part != r#where.zone {
+                    out.push(edge);
+                }
+            }
+            if part == r#where.zone {
+                continue;
+            }
+            out.extend(self.part_records(part, &mut live, &twins)?);
+            let there = Field {
+                zone: part,
+                ..r#where.clone()
+            };
+            let here = self.here(&there, Some(Vec::new()));
+            for (form, found) in self.landforms.iter().zip(self.found(part)?.iter()) {
+                out.extend(form.listed(found, &here)?);
+            }
+            let zone_at = |cell: Cell| self.zone_at(cell);
+            for feature in &self.features {
+                out.extend(feature.listed(part, &zone_at)?);
+            }
+            if let Some(bases) = &self.secret_bases {
+                out.extend(bases.listed(part, &zone_at)?);
+            }
+            if let Some(hidden_items) = &self.hidden_items {
+                out.extend(hidden_items.listed(part, &zone_at)?);
+            }
+        }
+        let mut gaps: Vec<(i64, HashSet<Cell>)> = gaps.into_iter().collect();
+        gaps.sort_by_key(|(part, _)| *part);
+        for (part, cells) in gaps {
+            let mut shape: Vec<Cell> = cells.into_iter().collect();
+            shape.sort_by_key(|cell| (cell.1, cell.0));
+            out.push(Interactable {
+                zone: Some(part),
+                shape: shape.clone(),
+                source: place_source(EDGE_SOURCE, part << 16)?,
+                ..Interactable::new("exits", "edge", shape[0])
+            });
+        }
+        Ok(out)
+    }
+
+    /// Another part's furniture, warps and NPC records out of its zone data in the ROM, each
+    /// as its zone's own are listed: an NPC record whose model is built already, or listed
+    /// already, `live`, which it adds to, is listed as that, and one another part keeps too as
+    /// that part's (`twins`). Of a part the player has stood in, only the records the game built
+    /// there when they were last in it (`built`): its zone's script keeps some unbuilt, by
+    /// works no record says. In Southern Route 119 the list held a Kecleon out of the northern
+    /// strip's records, whom the game had not built there, and P said "Kecleon in the way"; its
+    /// record's +0x0a and six others' unbuilt, 2 to 6 and 2000, are no flags the save sets, and
+    /// the same numbers in the southern strip's are built (or_no_path).
+    fn part_records(
+        &self,
+        zone: i64,
+        live: &mut HashSet<(i64, i64)>,
+        twins: &Twins,
+    ) -> Result<Vec<Interactable>> {
+        let built = self.built.borrow().get(&zone).cloned();
+        let Some(data) = self.part_data.get(&zone) else {
+            return Ok(Vec::new());
+        };
+        let memory = Bytes(data);
+        let Some(found) = read_zone(&memory, 0)? else {
+            return Ok(Vec::new());
+        };
+        let mut out: Vec<Interactable> = Vec::new();
+        for item in read_furniture(&memory, &found)? {
+            out.push(self.furniture_listed(Some(zone), item));
+        }
+        let warps = read_records(&memory, &found, WARP)?;
+        let mut found_exits: Vec<Interactable> = Vec::new();
+        for (i, record) in warps.iter().enumerate() {
+            if on_rail(record)? || self.landings.contains(&u16(record, WARP_KIND)?) {
+                continue;
+            }
+            let (warp, back) = (
+                self.warp(i as i64, record, None, Some(zone))?,
+                arrives(record, Some(zone), &warps)?,
+            );
+            let landing = match back {
+                Some(back) if warp.kind == TELEPORTER => Some(s16(back, WARP_Y)? as f64),
+                _ => None,
+            };
+            found_exits.push(Interactable {
+                home: Some(zone),
+                landing,
+                arrival: match back {
+                    None => None,
+                    Some(back) => Some(warp_box(back)?.0),
+                },
+                ..warp
+            });
+        }
+        out.extend(exits(found_exits, &|zone| self.zones.place_of(zone))?);
+        for record in read_records(&memory, &found, NPC)? {
+            let here = (zone, u16(&record, NPC_INDEX)?);
+            if built.as_ref().is_some_and(|built| !built.contains(&here.1)) {
+                continue;
+            }
+            let one = twins.get(&here).copied().unwrap_or(here);
+            if !live.contains(&one)
+                && let Some(item) = self.record_item(zone, &record)?
+            {
+                live.insert(one);
+                out.push(Interactable {
+                    record: Some(one),
+                    ..item
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Each NPC record of a place in parts that an earlier part keeps too, the same sprite and
+    /// script on the same cell, -> that part's: one thing. The Safari Zone's two southern
+    /// quarters both keep the item ball at (244, 217), its record 3 in each and the one flag,
+    /// so that whichever is loaded shows it, and it was listed twice.
+    fn twins(&self, parts: &[i64]) -> Result<Rc<Twins>> {
+        if let Some(known) = self.twins_of.borrow().get(parts) {
+            return Ok(known.clone());
+        }
+        let mut first: HashMap<(i64, i64, i64, i64), (i64, i64)> = HashMap::new();
+        let mut out: Twins = HashMap::new();
+        for &zone in parts {
+            let Some(data) = self.part_data.get(&zone) else {
+                continue;
+            };
+            let memory = Bytes(data);
+            let Some(found) = read_zone(&memory, 0)? else {
+                continue;
+            };
+            for record in read_records(&memory, &found, NPC)? {
+                let here = (zone, u16(&record, NPC_INDEX)?);
+                let same = (
+                    u16(&record, NPC_X)?,
+                    u16(&record, NPC_Z)?,
+                    u16(&record, NPC_SPRITE)?,
+                    u16(&record, NPC_SCRIPT)?,
+                );
+                let one = *first.entry(same).or_insert(here);
+                if one != here {
+                    out.insert(here, one);
+                }
+            }
+        }
+        let out = Rc::new(out);
+        self.twins_of
+            .borrow_mut()
+            .insert(parts.to_vec(), out.clone());
+        Ok(out)
+    }
+
+    /// An NPC record of another part as the list has the model built from it, which the game
+    /// has not built: by its sprite (`kind_of`), where its record starts it, told by its record
+    /// as the model is (`Interactable.key`). None for what is never listed (`role`'s looks,
+    /// blockers, work objects and models drawn as nothing), and for an item ball or a thing to
+    /// pick up whose flag says it is gone, or while the save's flags are not found: its record's
+    /// script number names the flag the game sets as it is picked up (spike 269).
+    fn record_item(&self, zone: i64, record: &[u8]) -> Result<Option<Interactable>> {
+        let code = u16(record, NPC_SPRITE)?;
+        if self.player_looks.contains(&code)
+            || self.blockers.contains(&code)
+            || mmodel::WORK_OBJECTS.contains(&code)
+            || code == mmodel::NONDRAW
+        {
+            return Ok(None);
+        }
+        let (category, kind) = self.kind_of(code, zone);
+        if category == "items" && self.works.flag(u16(record, NPC_SCRIPT)?)? != Some(false) {
+            return Ok(None);
+        }
+        let index = u16(record, NPC_INDEX)?;
+        let height = f32(record, NPC_Y)?;
+        Ok(Some(Interactable {
+            code,
+            source: (zone << 16 | index) << 32,
+            move_model: true,
+            height: if height.is_finite() {
+                Some(height)
+            } else {
+                None
+            },
+            record: Some((zone, index)),
+            ..Interactable::new(category, kind, (u16(record, NPC_X)?, u16(record, NPC_Z)?))
+        }))
     }
 
     /// The cells of the zone the player uses by facing them, each run of one kind a thing: a PC is

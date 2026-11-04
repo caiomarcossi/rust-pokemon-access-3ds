@@ -17,13 +17,16 @@
 //! - `offer(running)`, the pictures no touch area holds that it offers touch mode as targets, by
 //!   pane with their names, which touch mode places and checks as it does a touch area;
 //! - `poll(running)`, what it says as its screen changes: (what the log calls it, the line, its
-//!   category), read with the screen's words;
+//!   category), read with the screen's words, or of None only logged;
 //! - `describe(running)`, what it describes of a picture the game shows without words (ADR-0038),
 //!   after the screen's words: the narrator's line, `Category.SCENE`, or one only logged, None,
 //!   where descriptions are off;
 //! - `context(running)` and `press(action, running)`, a screen's own keys: the table of the keys
 //!   file they are in while it runs (`field.keys.DEFAULT_CONTEXTS`), and the line a key's action
-//!   says.
+//!   says;
+//! - `ticking(running)` and `tick()`, what it follows every tick rather than every screen poll:
+//!   Head It's balls, for its cue;
+//! - `holding(running)`, whether its round holds the heap's whole sweep off: Head It's.
 //!
 //! A new one is built here and put in the tuples of what it answers, in the order it is asked in:
 //! touch mode names a picture by the first reader with a name for it, and offers targets in order.
@@ -41,6 +44,7 @@
 
 pub mod amie;
 pub mod berry_picker;
+pub mod head_it;
 pub mod puzzle;
 pub mod super_training;
 
@@ -49,7 +53,7 @@ use std::rc::Rc;
 
 use indexmap::{IndexMap, IndexSet};
 
-use crate::core::config::Amie;
+use crate::core::config::{Amie, STYLE_CRY, STYLE_NAME};
 use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Category;
@@ -58,9 +62,11 @@ use crate::games::common::pokemon;
 use crate::games::common::touch::{ImageOf, Target};
 use crate::games::gen6::game::Game;
 use crate::games::gen6::rom::archives::GameText;
+use crate::games::gen6::rom::cries::Crier;
 use crate::py::{self, Result};
 use amie::{AmiePage, Goods, Puffs};
 use berry_picker::{BerryKeys, BerryPicker, Touching};
+use head_it::{Cue, Frames, HeadIt, HeadItKeys};
 use puzzle::TilePuzzle;
 use super_training::{Bags, Goals, Round, TrainingPage, Waiting};
 
@@ -103,7 +109,7 @@ pub trait Pictured {
 
 /// A reader saying what it has as its screen changes.
 pub trait Polled {
-    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Category)>>;
+    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>>;
 }
 
 /// A reader describing a picture the game shows without words.
@@ -138,6 +144,21 @@ impl Keyed for RefCell<BerryKeys> {
     }
 }
 
+impl Keyed for HeadItKeys {
+    fn context(&self, running: Option<&str>) -> Option<&'static str> {
+        HeadItKeys::context(self, running)
+    }
+
+    fn press(
+        &self,
+        action: &str,
+        running: Option<&str>,
+        touch: &mut dyn Touching,
+    ) -> Result<String> {
+        HeadItKeys::press(self, action, running, touch)
+    }
+}
+
 impl Described for RefCell<TilePuzzle> {
     fn describe(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>> {
         self.borrow().describe(running)
@@ -162,6 +183,7 @@ tracked!(
     Goods,
     TilePuzzle,
     BerryPicker,
+    HeadIt,
     TrainingPage,
     Round
 );
@@ -208,6 +230,12 @@ impl Offering for RefCell<BerryPicker> {
     }
 }
 
+impl Offering for RefCell<HeadIt> {
+    fn targets(&self, running: Option<&str>) -> Result<Vec<Target>> {
+        self.borrow().targets(running)
+    }
+}
+
 impl Offering for Goals {
     fn targets(&self, running: Option<&str>) -> Result<Vec<Target>> {
         Goals::targets(self, running)
@@ -226,14 +254,28 @@ impl Pictured for Bags {
     }
 }
 
+/// A reader whose every line is said: each with its category.
+fn said(lines: Vec<(String, String, Category)>) -> Vec<(String, String, Option<Category>)> {
+    lines
+        .into_iter()
+        .map(|(logged, line, category)| (logged, line, Some(category)))
+        .collect()
+}
+
 impl Polled for RefCell<Round> {
-    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Category)>> {
-        self.borrow_mut().poll(running)
+    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>> {
+        Ok(said(self.borrow_mut().poll(running)?))
     }
 }
 
 impl Polled for RefCell<BerryPicker> {
-    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Category)>> {
+    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>> {
+        Ok(said(self.borrow_mut().poll(running)?))
+    }
+}
+
+impl Polled for RefCell<HeadIt> {
+    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>> {
         self.borrow_mut().poll(running)
     }
 }
@@ -251,6 +293,10 @@ pub struct Subscreens {
     polled: Vec<Rc<dyn Polled>>,
     described: Vec<Rc<dyn Described>>,
     keyed: Vec<Rc<dyn Keyed>>,
+    /// Head It alone follows something every tick, so its readers are kept as they are, not
+    /// as a trait of one: a test reaches its cue through them, as Python's does.
+    pub(crate) ticked: Vec<Rc<RefCell<HeadIt>>>,
+    holding: Vec<Rc<RefCell<HeadIt>>>,
 }
 
 /// `yours`: a Pokémon of the player's by the nickname they gave it, or else as the game calls its
@@ -264,7 +310,7 @@ fn yours(text: &GameText, found: &pokemon::Pokemon) -> Option<String> {
 
 /// `short`: a Pokémon of the player's by its nickname, or else its species alone, with no form:
 /// Berry Picker's, where "Pikachu Rock Star wants Pinap Berry" took half a second against a
-/// Pokémon's two (Orion, 2026-10-29).
+/// Pokémon's two (Orion, 2026-10-29), and Head It's, against a ball's fall.
 fn short(text: &GameText, found: &pokemon::Pokemon) -> Option<String> {
     if found.nicknamed && !found.nickname.is_empty() {
         return Some(found.nickname.clone());
@@ -286,14 +332,20 @@ impl Subscreens {
         picked: Rc<dyn Fn(&str) -> String>,
         wrong: Rc<dyn Fn(&str) -> String>,
         describing: bool,
+        cue: Option<Cue>,
+        cry: Option<Crier>,
+        frames: Frames,
+        reads_beside_gpu: bool,
     ) -> Subscreens {
         // The Pokémon-Amie page draws its Pokémon's icon, and says nothing of whose; Amie itself is
-        // stroked by a slide over it.
-        let page = Rc::new(RefCell::new(AmiePage::with_number(
+        // stroked by a slide over it, aimed by a picture the GPU draws, where the emulator lets
+        // that be read (`Rpc.reads_beside_gpu`).
+        let page = Rc::new(RefCell::new(AmiePage::with_aim(
             memory.clone(),
             names.clone(),
             text.species.clone(),
             game.amie,
+            reads_beside_gpu,
         )));
         // Amie's decorate screen draws its Poké Puffs, and says nothing of which.
         let puffs = Rc::new(RefCell::new(Puffs::new(
@@ -332,18 +384,31 @@ impl Subscreens {
         let waiting = Rc::new(Waiting::new(layouts.clone(), image_of.clone()));
         // And the training bags in its page's list, pictures with no touch area of their own.
         let bags = Rc::new(Bags::new(layouts.clone(), image_of.clone(), images.clone()));
+        // Both of Amie's games below can say a Pokémon by its own cry, toward its side, in its
+        // name's place or with it (`[pa3ds.amie] feedback_style`, a player's request, Orion
+        // 2026-11-02).
+        let crying = if settings.feedback_style != STYLE_NAME {
+            cry
+        } else {
+            None
+        };
+        let instead = settings.feedback_style == STYLE_CRY;
         // Amie's Berry Picker draws the berry each Pokémon wants in a bubble, and says nothing of
         // who wants which.
+        let short: berry_picker::Name =
+            Rc::new(move |found: &pokemon::Pokemon| short(&text, found));
         let berry_picker = Rc::new(RefCell::new(BerryPicker::with_settings(
             memory.clone(),
-            names,
+            names.clone(),
             layouts.clone(),
             image_of.clone(),
             images.clone(),
-            Rc::new(move |found: &pokemon::Pokemon| short(&text, found)),
+            short.clone(),
             Rc::new(py::time::monotonic),
             settings.berry_first,
             settings.one_at_a_time,
+            crying.clone(),
+            instead,
         )));
         // Its own keys, a berry's and a Pokémon's, heard as the drag's own sounds are and the
         // game's error sound, or said where they are off.
@@ -351,8 +416,26 @@ impl Subscreens {
             berry_picker.clone(),
             images,
             picked,
-            wrong,
+            wrong.clone(),
         )));
+        // Its Head It drops balls of yarn at the party's Pokémon, and names neither the Pokémon nor
+        // which one each ball falls at; the game's "!" says when to tap, where the player asks.
+        let head_it = Rc::new(RefCell::new(HeadIt::new(
+            memory.clone(),
+            names,
+            layouts.clone(),
+            image_of.clone(),
+            short,
+            if settings.head_it_cue { cue } else { None },
+            settings.head_it_lead,
+            Rc::new(py::time::monotonic),
+            crying,
+            instead,
+            frames,
+            Rc::new(py::time::sleep),
+        )));
+        // And its own keys, a Pokémon's, which tap it.
+        let head_keys = Rc::new(HeadItKeys::new(head_it.clone(), wrong));
         // A round says its score, clock and banners, and warns of a Bot's shot.
         let sparring = Rc::new(RefCell::new(Round::new(layouts, image_of, memory, None)));
         let tracked: Vec<Rc<dyn Tracked>> = vec![
@@ -361,6 +444,7 @@ impl Subscreens {
             goods.clone(),
             puzzle.clone(),
             berry_picker.clone(),
+            head_it.clone(),
             training.clone(),
             sparring.clone(),
         ];
@@ -372,11 +456,13 @@ impl Subscreens {
             classes: classes.into_iter().collect(),
             tracked,
             named: vec![page.clone(), training, puffs, goods, puzzle.clone()],
-            offering: vec![page, goals, berry_picker.clone()],
+            offering: vec![page, goals, berry_picker.clone(), head_it.clone()],
             pictured: vec![waiting, bags],
-            polled: vec![sparring, berry_picker.clone()],
+            polled: vec![sparring, berry_picker.clone(), head_it.clone()],
             described: vec![puzzle.clone()],
-            keyed: vec![berry_keys],
+            keyed: vec![berry_keys, head_keys],
+            ticked: vec![head_it.clone()],
+            holding: vec![head_it],
             puzzle,
             berry_picker,
         }
@@ -456,13 +542,41 @@ impl Subscreens {
         }
     }
 
-    /// What each screen says now, as (what the log calls it, the line, its category).
-    pub fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Category)>> {
+    /// What each screen says now, as (what the log calls it, the line, its category), one
+    /// of None only logged.
+    pub fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>> {
         let mut said = Vec::new();
         for reader in &self.polled {
             said.extend(reader.poll(running)?);
         }
         Ok(said)
+    }
+
+    /// Whether a screen follows something every tick now (`tick`).
+    pub fn ticking(&self, running: Option<&str>) -> bool {
+        self.ticked
+            .iter()
+            .any(|reader| reader.borrow().ticking(running))
+    }
+
+    /// Follow what each screen follows every tick: Head It's balls, for its cue.
+    pub fn tick(&self, running: Option<&str>) -> Result<()> {
+        for reader in &self.ticked {
+            let ticking = reader.borrow().ticking(running);
+            if ticking {
+                reader.borrow_mut().tick()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a screen's round holds the heap's whole sweep off: a second of nothing else
+    /// read, every 30 s, left a ball of Head It's without its cue and a key pressed for one
+    /// tapping late (spike 273, live).
+    pub fn holding(&self, running: Option<&str>) -> bool {
+        self.holding
+            .iter()
+            .any(|reader| reader.borrow().holding(running))
     }
 
     /// Whether touch mode's drag is made only as it is let go, straight from where it was

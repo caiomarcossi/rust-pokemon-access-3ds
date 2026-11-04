@@ -5,6 +5,7 @@
 //! Bound by:
 //! - ADR-0024: a teleporter within its zone is walked onto and carries the player, a move of P's way
 //!   and of ctrl+P's walk out alike, and the partner it puts them on does nothing until stepped off.
+//! - ADR-0042: of ways as cheap, the one crossing fewest zones of the grid (`find`).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -20,7 +21,7 @@ use crate::games::common::field::chunk::{
 };
 use crate::games::common::field::climb::Walls;
 use crate::games::common::field::grind::GrindRails;
-use crate::games::common::field::ride::{Riding, riding};
+use crate::games::common::field::ride::{Riding, bumps, riding};
 use crate::games::common::field::rotating::{Doors, RotatingDoor};
 use crate::games::common::field::teleport::Teleporters;
 use crate::games::common::field::things::{
@@ -105,12 +106,13 @@ pub fn pushes(
 }
 
 /// The game's own words a step can be said with, which the guide has: its moves by number, the
-/// Mach Bike and the Acro Bike.
+/// Mach Bike and the Acro Bike, up a bumpy slope and along a rail.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepWords {
     pub moves: IndexMap<i64, String>,
     pub bike: String,
     pub acro: String,
+    pub rail: String,
 }
 
 /// What a landform calls a step from a cell to the next on a floor, of its own ground, or None
@@ -223,6 +225,11 @@ impl Grid {
             None => Err(Error::index("tuple index out of range")),
         }
     }
+
+    /// The zone id of the block `cell` is in.
+    pub fn of(&self, cell: Cell) -> Result<i64> {
+        self.at(py::floordiv(cell.0, BLOCK), py::floordiv(cell.1, BLOCK))
+    }
 }
 
 /// The chunk at a (column, row) of the matrix as the ROM has it, or None: read where no
@@ -307,6 +314,10 @@ pub struct Ground {
     /// Whether the player is riding the Mach Bike, which rides up a slope as well as down: P's
     /// ground goes up one only then (spike 158).
     pub bike: bool,
+    /// Whether the player is riding the Acro Bike, which rides along a rail and hops a bumpy
+    /// slope: P's ground takes them only then (spike 267). On the Acro Bike in the Safari Zone P
+    /// said to go north up a slope only the Mach Bike climbs (or_which_bike, Orion, 2026-11-01).
+    pub acro: bool,
     /// Cells side by side, each way, that can both be stood in and are not walked between: a
     /// platform in Fortree City's trees and the ground beside it, 108 below, but for its ladder
     /// (`joined`, spike 160).
@@ -318,8 +329,15 @@ pub struct Ground {
     /// stair from 324 down to her terrace, and is walked on as sand (spike 193).
     pub ladders: IndexMap<(Cell, Cell), (f64, f64)>,
     /// The bumpy slopes, each with the way it is hopped up on the Acro Bike, from the cell before
-    /// it to the cell after, as a ledge is jumped down: walls on foot (spike 159).
+    /// it to the cell after, as a ledge is jumped down: walls on foot (spike 159). Bunny hopped
+    /// down too: in the Safari Zone the player hopped down both of the entrance's, (268, 214) and
+    /// (266, 216), B held and down pressed (`over`; or_safari_zone, spike 267).
     pub hops: IndexMap<Cell, &'static str>,
+    /// The Acro Bike's rails, each cell with the way its beam runs, north or east (`BIKE_RAILS`):
+    /// walls on foot, and to a player on the Acro Bike or a ground with HMs ridden along, got onto
+    /// and off only in line with a beam, from and onto ground stood on as high as the rail, and
+    /// hopped across from one onto the next beside it (`joined`, `across`; spike 267).
+    pub rails: IndexMap<Cell, &'static str>,
     /// The waterfalls, each cell with the way it is climbed: jumped over either way as the shore
     /// is, where the ground is one with HMs, and a wall to any other (`over`, spike 170).
     pub falls: IndexMap<Cell, &'static str>,
@@ -391,6 +409,10 @@ pub struct Ground {
     /// and smashed first (`ride.after`, `toll`), and open from then on: Route 9's rocks, smashed on
     /// the Rhyhorn, needing no HM (spike 238). Nobody stands in them; on foot they are in the way.
     pub smashed: HashSet<Cell>,
+    /// How many cells the ridden Pokémon's body reaches past the player's own each way: the
+    /// square a step riding must find open, and smashes a thing as it first reaches (`ride.fits`,
+    /// `ride.bumps`, spike 272).
+    pub body: i64,
     /// The climbing walls: a face's line walked on foot or climbed, onto it only at a blue spot
     /// and off it sideways onto a ledge only climbing; and their slides, open though blocked, which
     /// carry the player down them as a current does (`carry`; `climb.Walls`, spike 245).
@@ -461,9 +483,11 @@ impl Default for Ground {
             hm: false,
             filled: HashSet::new(),
             bike: false,
+            acro: false,
             cliffs: IndexSet::new(),
             ladders: IndexMap::new(),
             hops: IndexMap::new(),
+            rails: IndexMap::new(),
             falls: IndexMap::new(),
             doors: Vec::new(),
             ice: Vec::new(),
@@ -481,6 +505,7 @@ impl Default for Ground {
             riding: false,
             mounts: HashSet::new(),
             smashed: HashSet::new(),
+            body: 0,
             walls: Rc::new(Walls::default()),
             grind_rails: Rc::new(GrindRails::default()),
             vines: Rc::new(Vines::default()),
@@ -512,6 +537,7 @@ impl fmt::Debug for Ground {
             .field("shoves", &self.shoves)
             .field("hm", &self.hm)
             .field("bike", &self.bike)
+            .field("acro", &self.acro)
             .field("cliffs", &self.cliffs)
             .field("ladders", &self.ladders)
             .field("hops", &self.hops)
@@ -531,6 +557,7 @@ impl fmt::Debug for Ground {
             .field("riding", &self.riding)
             .field("mounts", &self.mounts)
             .field("smashed", &self.smashed)
+            .field("body", &self.body)
             .field("walls", &self.walls)
             .field("grind_rails", &self.grind_rails)
             .field("vines", &self.vines)
@@ -686,10 +713,12 @@ impl Ground {
         stops: &HashSet<i64>,
         mounts: &HashSet<i64>,
         smashes: &HashSet<i64>,
+        body: i64,
     ) -> Result<Ground> {
         let mut ground = Ground {
             rides: rides.clone(),
             stops: stops.clone(),
+            body,
             ..self.clone()
         };
         let both: HashSet<i64> = rides.union(stops).copied().collect();
@@ -780,7 +809,8 @@ impl Ground {
             || self.rides.contains(&chunk.kind(cell)?)
             || self.walls.slides.contains_key(&cell)
             || self.grind_rails.cells.contains(&cell)
-            || (height.is_none() && self.vines.cells.contains(&cell)))
+            || (height.is_none() && self.vines.cells.contains(&cell))
+            || (self.rails.contains_key(&cell) && (self.acro || self.hm)))
             && (self.surf || !chunk.water(cell, ANY_FLOOR)?))
     }
 
@@ -918,8 +948,8 @@ impl Ground {
     /// The floor a step from `cell`, walked on `floor`, lands on at `step`: of its open floors
     /// nobody stands on, the nearest the height left, the same floor first; None where there is
     /// none and the step is not taken, and `ANY_FLOOR` where `step` has no floors to choose
-    /// between. Another floor is stepped onto only within `CLIMB`; along one floor a step is
-    /// taken as on any ground, rising no more than `RISE`, a drop being a cliff: the Poké Ball
+    /// between. Another floor is stepped onto only within `CLIMB`; along one floor a step rises or
+    /// falls no more than `RISE`, but off a climbing wall's face: the Poké Ball
     /// Factory's floor at (1, 20) is 36 under the switch's at (1, 21), whose stair steps from it
     /// onto another floor at 45 (spike 259). Each of Sootopolis Gym's two stairs climbs its lower
     /// floor 18 or 19 a cell to 189, and steps across onto the entrance's room at 198
@@ -958,13 +988,12 @@ impl Ground {
                 if away > CLIMB && k != floor {
                     continue;
                 }
-                // Along one floor too a step rises no more than `RISE`: a drop past `2 * CLIMB`
-                // is a cliff (`cliffs`), and a climber steps off a face onto its ledge.
-                if k == floor
-                    && RISE < away
-                    && away <= 2.0 * CLIMB
-                    && !self.walls.sideways(cell, step)
-                {
+                // Along one floor too a step rises or falls no more than `RISE`, however far:
+                // `cliffs` are found on every floor of a cell (`Terrain.cliffs`), and the bank
+                // under Route 119's north bridge at 126 is the first floor of its cells, as the
+                // ground beside them at 189 is of theirs (or_no_path). A climber steps off a
+                // face onto its ledge.
+                if k == floor && away > RISE && !self.walls.sideways(cell, step) {
                     continue;
                 }
             } else if k == floor || floor == ANY_FLOOR {
@@ -1121,10 +1150,14 @@ impl Ground {
     }
 
     /// Whether the cell is blocked but jumped over either way: the shore, a waterfall on a
-    /// ground with HMs, climbed with Waterfall and gone down with nothing, and a mud pit's mud
+    /// ground with HMs, climbed with Waterfall and gone down with nothing, a bumpy slope on the
+    /// Acro Bike or a ground with HMs, bunny hopped up or down (`hops`), and a mud pit's mud
     /// between two of its stones in a line, hopped over (`STONE`).
     pub fn over(&self, cell: Cell) -> Result<bool> {
-        Ok(self.shore(cell)? || (self.hm && self.falls.contains_key(&cell)) || self.mud(cell)?)
+        Ok(self.shore(cell)?
+            || (self.hm && self.falls.contains_key(&cell))
+            || ((self.acro || self.hm) && self.hops.contains_key(&cell))
+            || self.mud(cell)?)
     }
 
     fn mud(&self, cell: Cell) -> Result<bool> {
@@ -1167,8 +1200,9 @@ impl Ground {
     }
 
     /// What a move from `cell` to `step` costs on top of its steps: going onto water,
-    /// through what a move clears, up a waterfall, or up a slope from the foot of it on foot,
-    /// where the player gets on the bike first, or into a Pokémon waiting to be ridden, faced and
+    /// through what a move clears, up a waterfall, over a bumpy slope, bunny hopped, or up a
+    /// slope from the foot of it off the Mach Bike or onto a rail off the Acro Bike, where the
+    /// player gets on that bike first, or into a Pokémon waiting to be ridden, faced and
     /// got on with A (`mounts`), or into a thing it smashes, faced and smashed with A
     /// (`smashed`); through a big boulder or somebody of `crowd`, `SHOVE`; along a street a
     /// way it does not run, which the keys never walk and a way takes only where the cells laid
@@ -1194,11 +1228,16 @@ impl Ground {
         if self.cleared.contains_key(&step)
             || (self.water(step, None)? && !self.water(cell, None)?)
             || (self.mounts.contains(&step) && !self.mounts.contains(&cell))
-            || self.smashed.contains(&step)
+            || bumps(self, cell, step)
         {
             return Ok(BOARD);
         }
-        if (!self.bike && self.hopping(cell, step)) || self.climbing(cell, step) {
+        // A bunny hop costs as much on the bike: B held two seconds and the way pressed, where
+        // Jagged Pass's ways round its bumpy slopes are as long (or_jagged_pass_slopes).
+        if self.hopping(cell, step)
+            || self.climbing(cell, step)
+            || (!self.acro && self.rails.contains_key(&step) && !self.rails.contains_key(&cell))
+        {
             return Ok(BOARD);
         }
         Ok(
@@ -1225,15 +1264,6 @@ impl Ground {
         };
         if (self.bike || self.hm) && chunk.slope(cell)?.is_some() {
             return Ok(None);
-        }
-        if let Some(&way) = self.hops.get(&cell) {
-            // Hopped over on the Acro Bike as a ledge is jumped, but up: from (49, 31) through
-            // (49, 30) to (49, 29) in Jagged Pass (omega_ruby_bike-jagged2.ctm, spike 159).
-            return Ok(if self.bike || self.hm {
-                Some(way)
-            } else {
-                None
-            });
         }
         chunk.ledge(cell)
     }
@@ -1493,12 +1523,74 @@ impl Ground {
     }
 
     /// Whether a step from `cell` to the cell beside it can be taken: not off a drop but
-    /// off a climbing wall's face onto its ledge, which only a climber takes (`Walls.hold`), and
-    /// into a big boulder only a way it moves (`shoves`).
-    pub fn joined(&self, cell: Cell, step: Cell) -> bool {
+    /// off a climbing wall's face onto its ledge, which only a climber takes (`Walls.hold`), into
+    /// a big boulder only a way it moves (`shoves`), and onto or off a rail only in line with its
+    /// beam, from or onto ground that is no water (`rails`).
+    pub fn joined(&self, cell: Cell, step: Cell) -> Result<bool> {
         let ways = self.shoves.get(&step);
-        (!self.cliffs.contains(&(cell, step)) || self.walls.sideways(cell, step))
-            && ways.is_none_or(|ways| ways.contains(pathfind::towards(cell, step)))
+        Ok(
+            (!self.cliffs.contains(&(cell, step)) || self.walls.sideways(cell, step))
+                && ways.is_none_or(|ways| ways.contains(pathfind::towards(cell, step)))
+                && (self.rails.is_empty() || self.railed(cell, step)?),
+        )
+    }
+
+    /// Whether a step between a rail and a cell beside it can be taken: between two rails
+    /// any way, along a beam or hopped across; onto or off one only along its beam, never from
+    /// or onto the water, where the river runs under Route 119's, and only from or onto ground
+    /// within `RISE` of the rail's height. Route 119's ends are as high as their rails, but the
+    /// Safari Zone's rails stand 36 over its ground, joining its terraces at 36, and P rode the
+    /// player to a rail's end over the low ground, where nothing took them off it
+    /// (or_safari_zone, spike 267).
+    ///
+    /// ponytail: off a stacked ground only, the floors having no height in a rail's cell; Route
+    /// 119's top is one, and its ends are level with its rails.
+    fn railed(&self, cell: Cell, step: Cell) -> Result<bool> {
+        let (on, to) = (
+            self.rails.contains_key(&cell),
+            self.rails.contains_key(&step),
+        );
+        if on == to {
+            return Ok(true);
+        }
+        let (rail, other) = if on { (cell, step) } else { (step, cell) };
+        let (high, low) = (
+            self.height(rail, ANY_FLOOR)?,
+            self.height(other, ANY_FLOOR)?,
+        );
+        Ok(self.along(rail, other)?
+            && !self.water(other, None)?
+            && match (high, low) {
+                (Some(high), Some(low)) => (high - low).abs() <= RISE,
+                _ => true,
+            })
+    }
+
+    /// Whether `other`, beside `rail`, lies along the way its beam runs, not across it.
+    fn along(&self, rail: Cell, other: Cell) -> Result<bool> {
+        let way = self
+            .rails
+            .get(&rail)
+            .ok_or_else(|| Error::key(format!("{rail:?}")))?;
+        Ok(if *way == pathfind::EAST {
+            rail.1 == other.1
+        } else {
+            rail.0 == other.0
+        })
+    }
+
+    /// Whether the move from `cell` to `step` is onto, along, across or off a rail.
+    pub fn on_rails(&self, cell: Cell, step: Cell) -> bool {
+        self.rails.contains_key(&cell) || self.rails.contains_key(&step)
+    }
+
+    /// Whether the move from `cell` to `step` hops sideways off one rail onto the next beside
+    /// it, B and the way pressed together: off the end of Route 119's beam at (107, 116) onto
+    /// each bar south of it, where down alone did nothing (spike 267).
+    pub fn across(&self, cell: Cell, step: Cell) -> Result<bool> {
+        Ok(self.rails.contains_key(&cell)
+            && self.rails.contains_key(&step)
+            && !self.along(cell, step)?)
     }
 
     /// The cell's kind, as far as a loaded chunk or the ROM's says.
@@ -1646,7 +1738,7 @@ impl Ground {
     /// no measure of the way left, a teleport crossing Laverre Gym in one move, so the search
     /// goes by cost alone; on ground with diagonal steps a step can close two of the distance
     /// (`diagonal`). A way to a teleporter or an arrow ends on it, though it carries the
-    /// player on.
+    /// player on. Of ways as cheap, the one crossing fewest zones of the grid (`part`).
     ///
     /// Python's `heading`, `item`, `closest` and `walkable` default to "", None, False and None.
     pub fn find(
@@ -1663,7 +1755,7 @@ impl Ground {
         let r#box = self.r#box(start, goals.keys().copied())?;
         let ledge = |cell: Cell| self.ledge(cell);
         let toll = |cell: Cell, step: Cell| self.toll(cell, step);
-        let joined = |cell: Cell, step: Cell| Ok(self.joined(cell, step));
+        let joined = |cell: Cell, step: Cell| self.joined(cell, step);
         let over = |cell: Cell| self.over(cell);
         let ends: HashSet<Cell> =
             if item.is_some_and(|item| item.landing.is_some() || item.category == ARROWS) {
@@ -1683,6 +1775,10 @@ impl Ground {
         let slide = |cell: Cell| self.slide(cell);
         let stops = |cell: Cell, state: &[i64]| walk.stops(cell, state);
         let leap = |state: &[i64], cell: Cell| walk.leap(state, cell);
+        let part = |cell: Cell| match &self.grid {
+            Some(grid) => grid.of(cell),
+            None => Ok(NO_ZONE),
+        };
         pathfind::find(
             start,
             goals,
@@ -1705,6 +1801,11 @@ impl Ground {
                 leap: if walk.carries { Some(&leap) } else { None },
                 straight: !self.traversals().iter().any(|way| way.far()),
                 diagonal: self.diagonal(),
+                part: if self.grid.is_some() {
+                    Some(&part)
+                } else {
+                    None
+                },
             },
         )
     }
@@ -1743,7 +1844,7 @@ impl Ground {
             self.r#box(start, aims.iter().copied())?
         };
         let ledge = |cell: Cell| self.ledge(cell);
-        let joined = |cell: Cell, step: Cell| Ok(self.joined(cell, step));
+        let joined = |cell: Cell, step: Cell| self.joined(cell, step);
         let over = |cell: Cell| self.over(cell);
         let open = |cell: Cell| self.open(cell);
         // shortcut: an arrow among `aims` is an end for whatever it is an aim of, a thing beside

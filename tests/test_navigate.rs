@@ -26,7 +26,9 @@ use crate::games::common::field::keys::{
     ITEM_READ, LIST, MODE_TOGGLE, NORTH, OUR_SIDE, PATH_NEXT, PATH_PREVIOUS, PATHFIND, PATHFIND_HM,
     PATHFIND_OFF, POKEMON, RENAME, RENAME_SPEAKER, SOUTH, TOUCH, WEST, bound_keys, context_keys,
 };
-use crate::games::common::field::navigate::{DoorSign, LeadsTo, Navigator, Options, Sides, Street};
+use crate::games::common::field::navigate::{
+    DoorSign, LeadsTo, Navigator, Options, Part, Sides, Street,
+};
 use crate::games::common::field::rotating::RotatingDoor;
 use crate::games::common::field::things::{
     FURNITURE_SOURCE, Field, Interactable, TRIGGER_SOURCE, WARP_SOURCE, place_source,
@@ -58,6 +60,8 @@ const SOUTH_LEDGE: i64 = 0x75020021;
 /// Jagged Pass's bumpy slopes, hopped up on the Acro Bike (omega_ruby_bike-jagged2.ctm,
 /// spike 159).
 const BUMPY: i64 = 0x6F000021;
+/// Route 119's rails by the way each beam runs, walled (spikes 159 and 267).
+const RAILS: [(&str, i64); 2] = [(pathfind::EAST, 0x6E000021), (pathfind::NORTH, 0x6D000021)];
 /// Route 109's sea (omega_ruby_surf.ctm, spike 136).
 const SEA: i64 = 0x3D1A0006;
 /// Route 122's strip of shore, jumped over getting on the water and off (spike 162).
@@ -133,6 +137,8 @@ struct FakeField {
     slopes: HashSet<Cell>,
     /// Cells of the Acro Bike's bumpy slopes, each hopped up north.
     bumpy: RefCell<HashSet<Cell>>,
+    /// Cells of the Acro Bike's rails, each with the way its beam runs, north or east.
+    rails: RefCell<IndexMap<Cell, &'static str>>,
     shore: RefCell<HashSet<Cell>>,
     /// Cells of a waterfall, each climbed north.
     falls: RefCell<HashSet<Cell>>,
@@ -171,6 +177,8 @@ struct FakeField {
     vines: RefCell<Rc<Vines>>,
     /// Steps between open cells a drop apart, as the reader finds them off the ROM's heights.
     cliffs: RefCell<HashSet<(Cell, Cell)>>,
+    /// The ROM's ground heights, 0 where none is given; none at all, and none are known.
+    heights: RefCell<IndexMap<Cell, f64>>,
     visit: Slot<Option<(i64, i64)>>,
     edit: RefCell<Option<Edit>>,
     /// The matrix's zones, a block at a time, or none.
@@ -192,6 +200,7 @@ impl FakeField {
             sea: sea.iter().copied().collect(),
             slopes: slopes.iter().copied().collect(),
             bumpy: RefCell::new(HashSet::new()),
+            rails: RefCell::new(IndexMap::new()),
             shore: RefCell::new(HashSet::new()),
             falls: RefCell::new(HashSet::new()),
             currents: RefCell::new(HashSet::new()),
@@ -216,6 +225,7 @@ impl FakeField {
             grinds: RefCell::new(Rc::new(GrindRails::default())),
             vines: RefCell::new(Rc::new(Vines::default())),
             cliffs: RefCell::new(HashSet::new()),
+            heights: RefCell::new(IndexMap::new()),
             visit: Slot::new(Some((0x08D209B8, 0x6))),
             edit: RefCell::new(None),
             grid: RefCell::new(None),
@@ -255,6 +265,7 @@ impl FieldSource for FakeField {
             .collect();
         let blocked = self.blocked.borrow();
         let bumpy = self.bumpy.borrow();
+        let rails = self.rails.borrow();
         let shore = self.shore.borrow();
         let falls = self.falls.borrow();
         let arrows = self.arrows.borrow();
@@ -278,6 +289,12 @@ impl FieldSource for FakeField {
                     SOUTH_SLOPE
                 } else if bumpy.contains(cell) {
                     BUMPY
+                } else if let Some(way) = rails.get(cell) {
+                    RAILS
+                        .iter()
+                        .find(|(runs, _)| runs == way)
+                        .map(|&(_, word)| word)
+                        .expect("a beam runs north or east")
                 } else if shore.contains(cell) {
                     SHORE
                 } else if falls.contains(cell) {
@@ -366,6 +383,7 @@ impl FieldSource for FakeField {
             .iter()
             .map(|&cell| (cell, pathfind::NORTH))
             .collect::<IndexMap<_, _>>();
+        ground.rails = rails.clone();
         ground.falls = falls
             .iter()
             .map(|&cell| (cell, pathfind::NORTH))
@@ -378,6 +396,14 @@ impl FieldSource for FakeField {
             .iter()
             .copied()
             .collect::<IndexSet<_>>();
+        let heights = self.heights.borrow().clone();
+        ground.ground_height = if heights.is_empty() {
+            None
+        } else {
+            Some(Rc::new(move |cell: Cell| {
+                Ok(Some(heights.get(&cell).copied().unwrap_or(0.0)))
+            }))
+        };
         ground.level = self.level.get();
         ground.grind_rails = self.grinds.borrow().clone();
         ground.conveyors = self.conveyors.borrow().clone();
@@ -397,6 +423,7 @@ impl FieldSource for FakeField {
                 &rides.stops,
                 &rides.mounts,
                 &rides.smashes,
+                rides.body,
             )?;
         }
         let edit = self.edit.borrow().clone();
@@ -455,6 +482,7 @@ struct Want {
     navigation: Option<Navigation>,
     door_sign: Option<DoorSign>,
     place: Option<Place>,
+    part: Option<Part>,
 }
 
 impl Default for Want {
@@ -474,6 +502,7 @@ impl Default for Want {
             navigation: None,
             door_sign: None,
             place: None,
+            part: None,
         }
     }
 }
@@ -530,6 +559,7 @@ fn navigator(want: Want) -> Rig {
             navigation: want.navigation,
             door_sign: want.door_sign,
             place: want.place,
+            part: want.part,
             moves: Some(IndexMap::from([
                 (SURF, "Surf".to_string()),
                 (CUT, "Cut".to_string()),
@@ -657,7 +687,7 @@ fn test_unsorted_the_list_keeps_the_tables_order_as_the_player_walks() {
         heard,
         [
             "door, 1 of 5, 4 east 10 south",
-            "edge, 2 of 5, 2 north",
+            "path, 2 of 5, 2 north",
             "person, 1 of 2, 1 north"
         ]
     );
@@ -874,9 +904,37 @@ fn test_items_are_said_with_their_place_nearest_first_and_wrap() {
     assert_eq!(
         said(&rig.backend),
         [
-            "edge, 2 of 2, 13 north",
+            "path, 2 of 2, 13 north",
             "door, 1 of 2, 1 north",
-            "edge, 2 of 2, 13 north"
+            "path, 2 of 2, 13 north"
+        ]
+    );
+}
+
+/// ADR-0042: a thing of another part of the player's place says which, after the way to it,
+/// so its compass word is not taken for the way (Orion, 2026-10-31): the door here stands in
+/// "the next part", and the edge says nothing more.
+#[test]
+fn test_a_thing_in_another_part_says_the_part_after_its_bearing() {
+    let part: Part = Rc::new(|item: &Interactable, _zone: i64| {
+        Ok(if item.kind == "door" {
+            Some("the next part".to_string())
+        } else {
+            None
+        })
+    });
+    let mut rig = navigator(Want {
+        exits: true,
+        part: Some(part),
+        ..Want::default()
+    });
+    rig.press(ITEM_NEXT);
+    rig.press(ITEM_NEXT);
+    assert_eq!(
+        said(&rig.backend),
+        [
+            "path, 2 of 2, 13 north",
+            "door, 1 of 2, 1 north, the next part"
         ]
     );
 }
@@ -954,7 +1012,7 @@ fn test_shift_c_says_where_the_chosen_thing_is_by_the_cells_it_spans() {
         said(&rig.backend),
         [
             "x 94, z 171",
-            "edge, 2 of 2, 13 north",
+            "path, 2 of 2, 13 north",
             "x 80 to 119, z 159"
         ]
     );
@@ -1127,7 +1185,7 @@ fn test_an_exit_into_another_place_says_the_place() {
         said(&rig.backend),
         [
             "door, 1 of 2, 1 north",
-            "edge to Route 101, 2 of 2, 13 north"
+            "path to Route 101, 2 of 2, 13 north"
         ]
     );
 }
@@ -1181,7 +1239,7 @@ fn test_an_exit_within_one_place_says_the_street_it_comes_out_on() {
         said(&rig.backend),
         [
             "door to Vernal Avenue, 1 of 2, 1 north",
-            "edge, 2 of 2, 13 north"
+            "path, 2 of 2, 13 north"
         ]
     );
 }
@@ -1278,7 +1336,7 @@ fn test_without_the_games_words_an_exit_is_what_it_is() {
         ..Want::default()
     });
     rig.press(ITEM_PREVIOUS);
-    assert_eq!(said(&rig.backend), ["edge, 2 of 2, 13 north"]);
+    assert_eq!(said(&rig.backend), ["path, 2 of 2, 13 north"]);
 }
 
 // Direction mode.
@@ -1329,9 +1387,9 @@ fn test_a_direction_looks_ten_cells_each_way_and_no_further() {
     assert_eq!(
         said(&rig.backend),
         [
-            "edge, 1 of 2, 10 north",
+            "path, 1 of 2, 10 north",
             "person, 2 of 2, 4 west 9 north",
-            "edge, 1 of 2, 10 north"
+            "path, 1 of 2, 10 north"
         ]
     );
 }
@@ -1758,6 +1816,82 @@ fn test_where_only_shift_p_reaches_a_thing_p_goes_to_where_the_hm_is_needed() {
     assert_eq!(way.last(), Some(&(100, 176)));
 }
 
+/// `UP_THE_PASS`: water across Jagged Pass's chunk past the top of its slope, the one way on
+/// across it Surf.
+fn up_the_pass() -> Vec<Cell> {
+    (80..120)
+        .flat_map(|x| [164, 165].into_iter().map(move |z| (x, z)))
+        .collect()
+}
+
+/// Make the matrix the one chunk, so that nothing leads round its cliffs and water.
+fn one_chunk(rig: &Rig) {
+    *rig.field.grid.borrow_mut() = Some(Grid {
+        width: 12,
+        height: 20,
+        zones: (0..12 * 20)
+            .map(|i| if i % 12 >= 8 { 0x54 } else { NO_ZONE })
+            .collect(),
+    });
+}
+
+/// The Safari Zone: P said the Acro Bike alone where Surf was needed further on, and a player
+/// who went for the bike would have passed it before learning they needed Surf too (Orion,
+/// 2026-11-01). P names every move or bike the way needs, in the order it needs them.
+#[test]
+fn test_p_says_every_move_shift_p_s_whole_way_needs_before_the_player_sets_out() {
+    let mut rig = navigator(Want {
+        blocked: cliff(),
+        slopes: slope(),
+        sea: up_the_pass(),
+        ..on(pass())
+    });
+    one_chunk(&rig);
+    rig.press(PATHFIND);
+    assert_eq!(
+        last(&rig.backend),
+        "2 north, then can't continue, requires Mach Bike and Surf"
+    );
+}
+
+/// Orion, 2026-11-01: where the way needs moves and somebody stands in it as well, P says both,
+/// "requires Acro Bike and Surf, Team Magma Grunt in the way", going as far as the first.
+#[test]
+fn test_p_says_what_the_way_needs_and_who_stands_in_it_where_both_stop_it() {
+    let corridor: Vec<Cell> = (80..120)
+        .filter(|&x| x != 95)
+        .flat_map(|x| (161..164).map(move |z| (x, z)))
+        .collect();
+    let mut pass_ = pass();
+    pass_.interactables.push(Interactable {
+        source: 0x08D1F458,
+        move_model: true,
+        ..Interactable::new("people", "person", (95, 162))
+    });
+    let mut blocked = cliff();
+    blocked.extend(corridor);
+    let mut rig = navigator(Want {
+        blocked,
+        slopes: slope(),
+        sea: up_the_pass(),
+        ..on(pass_)
+    });
+    one_chunk(&rig);
+    // The Hiker, past the one standing in the corridor, the second listed.
+    rig.press(ITEM_PREVIOUS);
+    rig.press(PATHFIND);
+    let stopped = "2 north, then can't continue, requires Mach Bike and Surf, person in the way";
+    assert_eq!(last(&rig.backend), stopped);
+    // P again keeps the way, and still says why it stops; Shift and P says its own.
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), stopped);
+    rig.press_key("shift+p");
+    assert_eq!(
+        last(&rig.backend),
+        "2 north, Mach Bike 5 north, 2 north, Surf 2 north, 1 north, then can't continue, person in the way"
+    );
+}
+
 /// ADR-0041: a replay presses no key of pa3ds's, so what P and Shift and P say of the way to
 /// each thing listed is logged for a tape's diff to show, Shift and P's only where it differs:
 /// Route 120's bridges taken for the pond under them went unheard 23 days (801d7b8). Nothing is
@@ -2003,6 +2137,91 @@ fn test_p_on_foot_gets_on_the_mamoswine_waiting_on_flat_ground_to_cross_the_snow
     );
 }
 
+/// Route 9 (spike 272): riding, the player's model stands in 3 by 3 cells round their own, and
+/// held east along spikes beside a wall it stopped at (35, 61), the spikes going on east. P said
+/// "20 north" along them, and riding through a gap two cells wide is no way at all.
+#[test]
+fn test_p_riding_keeps_the_ridden_pokemons_body_off_the_walls() {
+    let wall: HashSet<Cell> = (160..200)
+        .filter(|z| ![170, 171, 180, 181, 182].contains(z))
+        .map(|z| (95, z))
+        .collect();
+    let riding = Field {
+        interactables: vec![person_at((102, 171))],
+        on_bike: true,
+        ..Field::new(street().zone, (91, 171))
+    };
+    let mut blocked: Vec<Cell> = vec![(102, 171)];
+    blocked.extend(wall.iter().copied());
+    let mut rig = navigator(Want {
+        blocked,
+        ..on(riding)
+    });
+    *rig.field.spiky.borrow_mut() = spikes().difference(&wall).copied().collect();
+    *rig.field.flat.borrow_mut() = flats();
+    rig.press(PATHFIND);
+    let way = guidance(&rig);
+    assert!(
+        way.is_some() && path_of(&way).contains(&(95, 181)) && !path_of(&way).contains(&(95, 171))
+    );
+}
+
+/// Route 9 (spike 272): flat ground runs on into corners the ridden Pokémon's body does not
+/// fit, as round the item ball at (58, 55); the player gets off on the flat ground and walks on.
+#[test]
+fn test_p_riding_gets_off_where_the_ridden_pokemon_no_longer_fits_on_flat_ground() {
+    let nook: Vec<Cell> = [100, 101]
+        .into_iter()
+        .flat_map(|x| (160..200).filter(|&z| z != 175).map(move |z| (x, z)))
+        .collect();
+    let riding = Field {
+        interactables: vec![person_at((103, 175))],
+        on_bike: true,
+        ..Field::new(street().zone, (95, 175))
+    };
+    let mut blocked: Vec<Cell> = vec![(103, 175)];
+    blocked.extend(nook.iter().copied());
+    let mut rig = navigator(Want {
+        blocked,
+        ..on(riding)
+    });
+    *rig.field.spiky.borrow_mut() = spikes();
+    let mut flat = flats();
+    flat.extend([(100, 175), (101, 175)]);
+    *rig.field.flat.borrow_mut() = flat;
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "3 east, get off 4 east");
+}
+
+/// Route 17 (spike 272): a rock stands at the foot of the flat ground at (82, 92), across the
+/// only way on; the Mamoswine smashes it, the player gets off beside it and walks on where it
+/// stood. P said "get off 1 south, then can't continue".
+#[test]
+fn test_p_riding_walks_on_over_the_rock_it_smashed_before_getting_off() {
+    let nook: Vec<Cell> = [100, 101]
+        .into_iter()
+        .flat_map(|x| (160..200).filter(|&z| z != 175).map(move |z| (x, z)))
+        .collect();
+    let riding = Field {
+        interactables: vec![person_at((103, 175)), rock_at((99, 175))],
+        on_bike: true,
+        ..Field::new(street().zone, (95, 175))
+    };
+    let mut blocked: Vec<Cell> = vec![(103, 175)];
+    blocked.extend(nook.iter().copied());
+    let mut rig = navigator(Want {
+        blocked,
+        ..on(riding)
+    });
+    *rig.field.spiky.borrow_mut() = spikes();
+    let mut flat = flats();
+    flat.extend([(100, 175), (101, 175)]);
+    *rig.field.flat.borrow_mut() = flat;
+    rig.press(CATEGORY_PREVIOUS);
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "2 east, smash 1 east, get off 4 east");
+}
+
 /// Route 9 (spike 238): only a player riding crosses the spikes, so with nothing to ride the way
 /// goes round them, here past the chunk, never across.
 #[test]
@@ -2025,10 +2244,14 @@ fn test_p_on_foot_with_no_rhyhorn_takes_spiky_ground_for_a_wall() {
 
 /// Route 9 (spike 238): two rocks close the only way east across the spikes at x 51, and the
 /// player smashed them riding, pressing A at each: they were gone from the list after 103 s, and
-/// the player at (58, 59) by 130 s. P riding stopped at them, "then can't continue".
+/// the player at (58, 59) by 130 s. P riding stopped at them, "then can't continue". The smash
+/// is said where the ridden Pokémon's body first reaches the rock (spike 272).
 #[test]
 fn test_p_riding_smashes_a_rock_standing_in_the_only_way_across_the_spikes() {
-    let wall: HashSet<Cell> = (160..200).filter(|&z| z != 175).map(|z| (94, z)).collect();
+    let wall: HashSet<Cell> = (160..200)
+        .filter(|z| ![174, 175, 176].contains(z))
+        .map(|z| (94, z))
+        .collect();
     let riding = Field {
         interactables: vec![person_at((102, 175)), rock_at((94, 175))],
         on_bike: true,
@@ -2046,16 +2269,17 @@ fn test_p_riding_smashes_a_rock_standing_in_the_only_way_across_the_spikes() {
     rig.press(PATHFIND);
     assert_eq!(
         last(&rig.backend),
-        "2 east, smash 1 east, 5 east, get off 2 east"
+        "1 east, smash 1 east, 6 east, get off 2 east"
     );
 }
 
 /// Route 9 (spike 238): a rock is faced and smashed with A, so a way round it a step or two longer
-/// is taken, as P goes round a cracked boulder.
+/// is taken, as P goes round a cracked boulder, the ridden Pokémon's body kept clear of it
+/// (spike 272).
 #[test]
 fn test_p_riding_goes_round_a_rock_where_that_costs_less_than_smashing_it() {
     let riding = Field {
-        interactables: vec![person_at((102, 175)), rock_at((94, 175))],
+        interactables: vec![person_at((102, 175)), rock_at((94, 176))],
         on_bike: true,
         ..Field::new(street().zone, (91, 175))
     };
@@ -2068,7 +2292,12 @@ fn test_p_riding_goes_round_a_rock_where_that_costs_less_than_smashing_it() {
     rig.press(CATEGORY_PREVIOUS);
     rig.press(PATHFIND);
     let way = guidance(&rig);
-    assert!(way.is_some() && !path_of(&way).contains(&(94, 175)));
+    assert!(
+        way.is_some()
+            && !path_of(&way)
+                .iter()
+                .any(|&(x, z)| (93..=95).contains(&x) && (175..=177).contains(&z))
+    );
     assert!(!last(&rig.backend).contains("smash"));
 }
 
@@ -3607,10 +3836,48 @@ fn test_p_rides_up_a_slope_only_on_the_bike_and_shift_p_says_the_bike_on_foot() 
     assert_eq!(last(&rig.backend), "14 north");
 }
 
-/// Jagged Pass: the player hopped north up the bumpy slope at (49, 30) on the Acro Bike, from
-/// (49, 31) to (49, 29) (the user, 2026-10-03). On foot P goes round it; Shift and P hops it.
+/// The Safari Zone: on the Acro Bike P said to go north up a slope only the Mach Bike climbs
+/// (Orion, 2026-11-01). The model says which bike is ridden (or_which_bike, spike 271), and P
+/// takes only that bike's ground; both where it is not known.
 #[test]
-fn test_shift_p_hops_up_a_bumpy_slope_and_says_the_bike() {
+fn test_p_on_the_acro_bike_rides_up_no_slope_and_on_the_mach_bike_along_no_rail() {
+    let mut rig = navigator(Want {
+        blocked: cliff(),
+        slopes: slope(),
+        ..on(Field {
+            on_bike: true,
+            acro: Some(true),
+            ..pass()
+        })
+    });
+    rig.press(PATHFIND);
+    let way = path_of(&guidance(&rig));
+    assert!(!way.iter().any(|cell| slope().contains(cell)));
+    *rig.field.r#where.borrow_mut() = Some(Field {
+        on_bike: true,
+        acro: Some(false),
+        ..pass()
+    });
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "14 north");
+    let mut rig = railed((95, 175), true);
+    let r#where = rig.field.r#where.borrow().clone().expect("the field");
+    *rig.field.r#where.borrow_mut() = Some(Field {
+        acro: Some(false),
+        ..r#where
+    });
+    rig.press(PATHFIND);
+    assert_eq!(
+        last(&rig.backend),
+        "2 east, then can't continue, requires rail"
+    );
+}
+
+/// Jagged Pass: the player hopped north up the bumpy slope at (49, 30) on the Acro Bike, from
+/// (49, 31) to (49, 29) (the user, 2026-10-03). On foot P goes round it; Shift and P hops it,
+/// said as the bunny hop it takes (or_safari_zone, spike 267).
+#[test]
+fn test_shift_p_hops_up_a_bumpy_slope_and_says_a_bunny_hop() {
     let mut rig = navigator(Want {
         blocked: cliff(),
         ..on(pass())
@@ -3620,7 +3887,186 @@ fn test_shift_p_hops_up_a_bumpy_slope_and_says_the_bike() {
     let way = path_of(&guidance(&rig));
     assert!(!way.contains(&(95, 170)));
     rig.press_key("shift+p");
-    assert_eq!(last(&rig.backend), "4 north, bumpy slope 2 north, 8 north");
+    assert_eq!(last(&rig.backend), "4 north, bunny hop 2 north, 8 north");
+}
+
+/// The Safari Zone: the player bunny hopped down both of the entrance's bumpy slopes, B held
+/// and down pressed, which P took for walls from above (or_safari_zone, spike 267).
+#[test]
+fn test_p_on_the_bike_hops_down_a_bumpy_slope() {
+    let mut rig = navigator(Want {
+        blocked: cliff(),
+        ..on(Field {
+            interactables: vec![Interactable {
+                source: 0x08D1E9A8,
+                move_model: true,
+                ..Interactable::new("people", "person", (95, 178))
+            }],
+            on_bike: true,
+            ..Field::new(0x54, (95, 162))
+        })
+    });
+    *rig.field.bumpy.borrow_mut() = HashSet::from([(95, 170)]);
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "7 south, bunny hop 2 south, 6 south");
+}
+
+/// Jagged Pass: with bumpy slopes hopped down, P on the bike hopped one where the way round
+/// was as long, and a bunny hop is B held two seconds and the way (or_jagged_pass_slopes).
+#[test]
+fn test_p_on_the_bike_walks_round_a_bumpy_slope_a_hop_saves_little_on() {
+    let mut rig = navigator(Want {
+        blocked: (80..97).map(|x| (x, 170)).collect(),
+        ..on(Field {
+            interactables: vec![Interactable {
+                source: 0x08D1E9A8,
+                move_model: true,
+                ..Interactable::new("people", "person", (97, 173))
+            }],
+            on_bike: true,
+            ..Field::new(0x54, (97, 168))
+        })
+    });
+    *rig.field.bumpy.borrow_mut() = HashSet::from([(97, 170)]);
+    rig.press(PATHFIND);
+    assert_eq!(last(&rig.backend), "1 east, 5 south");
+}
+
+/// Route 119's top (or_acro_bike_pathfinding, spike 267): a beam running east, two bars lying east
+/// and west stepping south from its end, and another beam running on east, river either side.
+///
+/// Python's `RAILED`; `railed` is the navigator on them.
+fn railed_beams() -> IndexMap<Cell, &'static str> {
+    let mut out: IndexMap<Cell, &'static str> =
+        (98..107).map(|x| ((x, 175), pathfind::EAST)).collect();
+    out.insert((106, 176), pathfind::EAST);
+    out.insert((106, 177), pathfind::EAST);
+    out.extend((106..112).map(|x| ((x, 178), pathfind::EAST)));
+    out
+}
+
+fn river() -> HashSet<Cell> {
+    (99..106)
+        .chain(107..111)
+        .flat_map(|x| [176, 177].map(|z| (x, z)))
+        .collect()
+}
+
+fn banks() -> HashSet<Cell> {
+    (90..98)
+        .map(|x| (x, 175))
+        .chain((112..119).map(|x| (x, 178)))
+        .collect()
+}
+
+fn keeper() -> Interactable {
+    Interactable {
+        source: 0x08D1E9A8,
+        ..Interactable::new("people", "person", (117, 178))
+    }
+}
+
+/// A navigator on the rails of `RAILED`, the player at `cell`, the Bird Keeper past them.
+fn railed(cell: Cell, on_bike: bool) -> Rig {
+    let banks = banks();
+    let chunk: Vec<Cell> = (80..120)
+        .flat_map(|x| (160..200).map(move |z| (x, z)))
+        .filter(|cell| !banks.contains(cell))
+        .collect();
+    let rig = navigator(Want {
+        blocked: chunk,
+        sea: river().into_iter().collect(),
+        ..on(Field {
+            interactables: vec![keeper()],
+            on_bike,
+            ..Field::new(street().zone, cell)
+        })
+    });
+    *rig.field.rails.borrow_mut() = railed_beams();
+    rig
+}
+
+/// Spike 267: on Route 119's top the player rode east along a beam, and at its end down alone
+/// did nothing; B and down together hopped them across each bar south of it onto the next beam,
+/// which they rode east and off. Walled in the cell table, the rails were no way at all.
+#[test]
+fn test_p_on_the_acro_bike_rides_a_rail_and_hops_across_its_bars() {
+    let mut rig = railed((95, 175), true);
+    rig.press(PATHFIND);
+    assert_eq!(
+        last(&rig.backend),
+        "2 east, rail 9 east, hop 3 south, rail 6 east, 5 east"
+    );
+}
+
+/// Spike 267: stopped on a rail, P said "no path to" everything listed, the rail's cells being
+/// walls, and the player on one boxed in by them.
+#[test]
+fn test_p_from_a_rail_finds_the_way_on() {
+    let mut rig = railed((102, 175), true);
+    rig.press(PATHFIND);
+    assert_eq!(
+        last(&rig.backend),
+        "rail 4 east, hop 3 south, rail 6 east, 5 east"
+    );
+}
+
+/// Spike 267: P to the Bird Keeper on Route 119's top said "then can't continue" with nothing of
+/// what it needed. Shift and P takes the rails as it takes a bumpy slope, never off a bar into the
+/// river either side of it.
+#[test]
+fn test_on_foot_p_says_the_rail_needs_the_acro_bike_and_shift_p_rides_it() {
+    let mut rig = railed((95, 175), false);
+    rig.press(PATHFIND);
+    rig.press_key("shift+p");
+    assert_eq!(
+        tail(&rig.backend, 2),
+        [
+            "2 east, then can't continue, requires rail",
+            "2 east, rail 9 east, hop 3 south, rail 6 east, 5 east"
+        ]
+    );
+}
+
+/// The Safari Zone (or_safari_zone): a rail 36 over the ground runs east from a terrace at 36
+/// to an end over the low ground, where the player stopped, P saying "Acro Bike 1 east" off it
+/// onto the ground below, and the rail went nowhere. Off the terrace a ledge drops south.
+#[test]
+fn test_p_gets_off_a_raised_rail_only_onto_ground_as_high() {
+    let terrace: HashSet<Cell> = (90..98).flat_map(|x| [175, 176].map(|z| (x, z))).collect();
+    let beam: IndexMap<Cell, &'static str> =
+        (98..107).map(|x| ((x, 175), pathfind::EAST)).collect();
+    let low: HashSet<Cell> = (90..119)
+        .flat_map(|x| (178..181).map(move |z| (x, z)))
+        .chain((107..119).flat_map(|x| (175..178).map(move |z| (x, z))))
+        .collect();
+    let blocked: Vec<Cell> = (80..120)
+        .flat_map(|x| (160..200).map(move |z| (x, z)))
+        .filter(|cell| !terrace.contains(cell) && !low.contains(cell))
+        .collect();
+    let mut rig = navigator(Want {
+        blocked,
+        ledges: vec![(92, 177)],
+        ..on(Field {
+            interactables: vec![Interactable {
+                source: 0x08D1E9A8,
+                ..Interactable::new("people", "person", (112, 175))
+            }],
+            on_bike: true,
+            ..Field::new(street().zone, (106, 175))
+        })
+    });
+    *rig.field.rails.borrow_mut() = beam.clone();
+    *rig.field.heights.borrow_mut() = terrace
+        .iter()
+        .chain(beam.keys())
+        .map(|&cell| (cell, 36.0))
+        .collect();
+    rig.press(PATHFIND);
+    assert_eq!(
+        last(&rig.backend),
+        "rail 9 west, 5 west, 3 south, 20 east, 3 north"
+    );
 }
 
 /// A wall across the chunk, its one gap at (95, 177) with a bush or a rock in it.
@@ -4539,6 +4985,42 @@ fn test_a_bridge_over_water_is_walked_on_foot_and_never_surfed() {
     assert_eq!(said(&rig.backend), ["12 east", "12 east", "6 east"]);
 }
 
+/// or_acro_bike_pathfinding (Orion, 2026-10-31): on Route 119 Shift and P's way crossed a
+/// bridge's deck and later surfed back under it, and the deck's cell it crossed again on the
+/// river said "8 east, Surf 1 east, 15 east": water was looked for by cell, not by the floor.
+#[test]
+fn test_a_bridge_crossed_and_surfed_under_says_surf_only_on_the_water() {
+    let ball = Interactable {
+        source: 0x08D269E8,
+        move_model: true,
+        height: Some(-63.0),
+        ..Interactable::new("items", "item ball", (100, 173))
+    };
+    let mut rig = navigator(on(Field {
+        interactables: vec![ball],
+        ..Field::new(0x31, (94, 175))
+    }));
+    pond_under_a_bridge(&rig);
+    // A bank at the pond's level, a stair down from the bridge's end: no step along one floor
+    // drops 63 onto the water.
+    rig.field
+        .floors
+        .borrow_mut()
+        .insert((104, 176), (Some(-63.0), None));
+    *rig.field.ladders.borrow_mut() = IndexMap::from([
+        (((104, 175), (104, 176)), (0.0, -63.0)),
+        (((104, 176), (104, 175)), (-63.0, 0.0)),
+    ]);
+    rig.field.level.set(Some(0.0));
+    rig.press(CATEGORY_NEXT);
+    rig.backend.spoken.borrow_mut().clear();
+    rig.press(PATHFIND_HM);
+    assert_eq!(
+        said(&rig.backend),
+        ["10 east, 1 south, Surf 4 west, Surf 2 north"]
+    );
+}
+
 /// Under Route 120's bridges the pond runs on at -63, and a player surfing there keeps to it,
 /// under the deck at 0 (or_route-120).
 #[test]
@@ -5044,16 +5526,12 @@ fn test_the_users_keys_map_to_the_actions() {
         .collect();
     expected.extend(
         [
-            "shift+k", "shift+j", "shift+p", "alt+p", "ctrl+p", "shift+r", "shift+c",
+            "shift+k", "shift+j", "shift+p", "alt+p", "ctrl+p", "shift+r", "shift+c", "shift",
         ]
         .map(str::to_string),
     );
     assert_eq!(bound_keys(&DEFAULT_BINDINGS), expected);
-    assert!(
-        !DEFAULT_BINDINGS[TOUCH]
-            .values()
-            .any(|action| action == DRAG)
-    );
+    assert_eq!(DEFAULT_BINDINGS[TOUCH]["shift"], DRAG);
     for mode in [LIST, DIRECTION, TOUCH] {
         assert_eq!(
             [",", "."].map(|key| bound(mode, key)),
@@ -5427,11 +5905,12 @@ fn test_shift_alone_drags_on_the_screens_that_drag_held_or_tapped() {
     }
 }
 
-/// ADR-0009 as amended 2026-10-29 (Orion): a player may bind drag to a key of their own, held or
-/// tapped as `drag` says, with Shift or without; where nothing drags it says so, a key the player
-/// chose that would otherwise be heard doing nothing.
+/// ADR-0009 as amended 2026-10-29 and 2026-11-01 (Orion): drag is bound as any action is,
+/// Shift alone as it ships; bound to a key of the player's, held or tapped as `drag` says, with
+/// Shift or without, Shift alone drags nothing. Where nothing drags the key says so, a key the
+/// player chose that would otherwise be heard doing nothing.
 #[test]
-fn test_a_key_bound_to_drag_drags_as_shift_alone_does() {
+fn test_a_key_bound_to_drag_drags_as_shift_alone_did_and_shift_no_longer_does() {
     for (drag, key, keys) in [
         ("hold", "d", vec!["d", "l", "d up"]),
         ("toggle", "d", vec!["d", "d up", "l", "d", "d up"]),
@@ -5448,12 +5927,14 @@ fn test_a_key_bound_to_drag_drags_as_shift_alone_does() {
             Rc::new(move || amie.get())
         };
         let mut bindings = DEFAULT_BINDINGS.clone();
-        bindings
-            .get_mut(TOUCH)
-            .unwrap()
-            .insert(key.to_string(), DRAG.to_string());
+        let touch = bindings.get_mut(TOUCH).unwrap();
+        touch.retain(|_, action| action != DRAG);
+        touch.insert(key.to_string(), DRAG.to_string());
         let (mut nav, held, backend) =
             holding_navigator(drag == "toggle", Some(drags), Some(bindings));
+        nav.press_key(SHIFT_DOWN).unwrap();
+        nav.press_key(SHIFT_UP).unwrap();
+        assert!(held.touches.borrow().is_empty(), "{keys:?}");
         for each in &keys {
             nav.press_key(each).unwrap();
         }

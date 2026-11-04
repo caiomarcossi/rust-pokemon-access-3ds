@@ -85,3 +85,91 @@ az-beam = Seen from high above, the land curves away under a dark red sky full o
 az-leaves = Dry leaves drift down through the white.
 az-alone = Close up, the small Pokémon holds the stem of its flower, alone, its head bowed and its eyes cast down.
 az-stones = The picture fades to white. Through the mist, great grey stones shaped like crouching Pokémon stand on either side of a low stone gateway. Shafts of pale light fall, and dry leaves drift down. Darkness.
+
+# The ultimate weapon activated, from Lysandre Labs (x_activate_weapon): the monitor's picture of
+# the town, then the town itself.
+weapon-monitor = On the monitor, in grainy green, { PLACE(52) } from high above: a ring of houses round a round path, and three standing stones at its middle.
+weapon-stones = Then the town itself, under heavy grey storm clouds. The view circles the three tall, mossy standing stones.
+weapon-sink = The stones are gone, sunk into the ground. Only dark holes are left, and dust rises from them.
+weapon-dust = The ground bursts. A great cloud of brown dust rolls up across the town.
+weapon-spike = Houses tilt as the earth heaves, and the tip of a huge crystal spike shoots up into the sky, flinging rocks.
+weapon-rocks = Rocks rain down on the town, crashing onto its paths and by its fences.
+weapon-bud = Up between the houses rises a vast bud of clear crystal, shimmering like a soap bubble, on a dark red stalk. It climbs on past the rooftops into the clouds.
+weapon-above = Seen from above, the bud's pointed tip stands high over the town.
+weapon-beam = Darkness. A beam of blue light pours down into the bud, and its crystal petals glow.
+weapon-bloom = In purple light, rings of light spread round it, and the bud opens: its petals unfold into a huge star-shaped flower of crystal, a blue orb glowing at its heart.
+weapon-canopy = Seen from below, the flower spreads wide over the town like a canopy, on its thin red stalk.
+weapon-heart = Close by its petals, over the broken rocks and houses, the blue orb at the flower's heart glows and smokes.
+weapon-over-town = Seen from above, the crystal flower lies open over the whole town. It fades into darkness.
+# Y's, the same until the beam: its light pink and red, and a red spike at the flower's heart.
+y-weapon-monitor = { weapon-monitor }
+y-weapon-stones = { weapon-stones }
+y-weapon-sink = { weapon-sink }
+y-weapon-dust = { weapon-dust }
+y-weapon-spike = { weapon-spike }
+y-weapon-rocks = { weapon-rocks }
+y-weapon-bud = { weapon-bud }
+y-weapon-above = { weapon-above }
+y-weapon-canopy = { weapon-canopy }
+y-weapon-beam = Darkness. A beam of pink light pours down into the bud, and its crystal petals glow.
+y-weapon-bloom = In pink light, rings of light spread round it, and the bud opens: its petals unfold into a huge star-shaped flower of crystal, glowing at its heart.
+y-weapon-heart = Close by its petals, over the broken rocks and houses, a tall spike of glowing red stands at the flower's heart, narrowing to a point, wrapped in smoke.
+y-weapon-over-town = Seen from above, the crystal flower lies open over the whole town, its red spike at its heart. It fades into darkness.
+
+# Xerneas waking in the Team Flare Secret HQ (x_legend_wakening_boss): the tree in its cage of
+# red pipes, until its battle.
+xerneas-walk = A flash of white. Close by your boots, you walk slowly up to the machine.
+xerneas-look = You look up, wide-eyed.
+xerneas-light = Purple light flares round the white tree inside its cage of glowing red pipes.
+xerneas-sphere = Beams of blue light sweep round the tree, and a sphere of light forms round it, sparks circling.
+xerneas-white = The tree glows pink and white, brighter and brighter, until all is white. A great pink jewel shines in the cage.
+xerneas-stands = In the tree's place stands { POKEMON(716) }: a tall deer, its body blue, its long legs dark, its antlers pale and colourless.
+xerneas-eye = Close up, its blue eye opens, and sparks of light circle its head.
+xerneas-descends = Held in a sphere of blue light, it floats down out of the cage in a burst of white, and its long legs reach the floor.
+xerneas-you = You stand back in the dark, startled.
+xerneas-colours = In a blaze of pink light, its antlers fill with colour: yellow, pink, blue and purple, every colour of the rainbow.
+xerneas-turns = It lifts its head among drifting purple lights and turns to look across the room at you.
+xerneas-gaze = Close up, its blue eyes look down at you, its rainbow antlers spread wide.
+# Y's: a dark cocoon for the tree, and Yveltal.
+yveltal-walk = Darkness. Then, close by your boots, you walk slowly up to the machine.
+yveltal-look = { xerneas-look }
+yveltal-light = Purple light flares round the dark cocoon inside its cage of glowing red pipes: grey and black, with pale diamond markings.
+yveltal-sphere = Beams of blue light sweep round the cocoon, and a sphere of light forms round it, sparks circling.
+yveltal-white = The cocoon glows white, brighter and brighter, until all is white. A great golden jewel shines in the cage.
+yveltal-stands = In the cocoon's place is { POKEMON(717) }, curled up with its wings wrapped round it: a great bird, red and black, with a pale ruff at its neck.
+yveltal-eye = { xerneas-eye }
+yveltal-descends = Held in a sphere of red light, it floats down out of the cage in a burst of white, its wings spread wide, and its claws reach the floor.
+yveltal-you = { xerneas-you }
+yveltal-colours = In a blaze of pink light, its wings and tail glow bright pink.
+yveltal-turns = { xerneas-turns }
+yveltal-gaze = Close up, its blue eyes look down at you, its great red wings spread wide.
+
+# The ultimate weapon fires its last, Lysandre beaten (x_legend_wakening_boss): the crystal flower
+# over the town, then the town as the player arrives.
+weapon-fires-flower = { PLACE(52) }, under grey storm clouds. The crystal flower lies open over the houses, and a column of blue light rises from its heart.
+weapon-fires-above = Seen from above, rings of light spread round the blue orb at the flower's heart, and beams of light rise round it.
+weapon-fires-beam = Its petals fold up round the glowing orb, and a great beam of blue light shoots out of it into the sky.
+weapon-fires-world = Far above, the world curves away below, white cloud and green land. The beam bursts up out of it into space.
+weapon-fires-spark = Among pink and purple stars, the light streaks on and dwindles to a tiny spark.
+weapon-fires-falls = The spark turns and falls back like a comet, trailing blue light, down through the clouds onto the flower.
+weapon-fires-blast = A blast of golden light bursts out across the town.
+weapon-fires-arch = Seen through a stone arch, flames and golden light roar beyond it.
+weapon-fires-smoke = The crystal stands glowing among fire and rolling smoke.
+weapon-fires-sinks = As the dust settles, the crystal sinks down into a round pit in the middle of the town, until only the pit is left.
+weapon-fires-column = A tall column of dark smoke rises out of the pit.
+weapon-fires-pit = Seen from above, the smoke thins over the empty pit among the houses. Darkness.
+weapon-fires-arrive = You look down into the pit. A ring of dark machinery lines its walls, and broken rocks fill its floor. Then the view pulls back to the path at its edge, where you stand with everyone.
+# Y's: a red spike at the flower's heart, pink light for the blue, and a red blast.
+y-weapon-fires-flower = { PLACE(52) }, under grey storm clouds. The crystal flower lies open over the houses, and a column of red light rises from the red spike at its heart.
+y-weapon-fires-above = Seen from above, red rings of light spread round the glowing spike at the flower's heart, and beams of light rise round it.
+y-weapon-fires-beam = Its petals fold up round the spike, and a great beam of pink light shoots out of it into the sky.
+y-weapon-fires-world = { weapon-fires-world }
+y-weapon-fires-spark = { weapon-fires-spark }
+y-weapon-fires-falls = The spark turns and falls back like a comet, trailing pink light, down through the clouds onto the flower.
+y-weapon-fires-blast = A blast of red light bursts out across the town.
+y-weapon-fires-arch = { weapon-fires-arch }
+y-weapon-fires-smoke = { weapon-fires-smoke }
+y-weapon-fires-sinks = { weapon-fires-sinks }
+y-weapon-fires-column = { weapon-fires-column }
+y-weapon-fires-pit = { weapon-fires-pit }
+y-weapon-fires-arrive = { weapon-fires-arrive }

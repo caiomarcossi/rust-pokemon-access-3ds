@@ -147,6 +147,13 @@ how-rock = rock
 how-waterfall = waterfall
 how-slope = slope
 how-bumpy-slope = bumpy slope
+how-rail = rail
+# A hop sideways from one of the Acro Bike's rails onto the next beside it, B and the way pressed
+# together, a press a hop: "Acro Bike 9 east, hop 3 south, Acro Bike 6 east" (spike 267).
+how-hop = hop
+# A hop up a bumpy slope, B held until the bike bounces in place, then the way with B still held:
+# "bunny hop 2 north" (the Safari Zone, spike 267).
+how-bunny-hop = bunny hop
 # A step into one of Fortree Gym's rotating doors, which turns it: "push 1 west" (spike 161).
 how-push = push
 # A leg a current carries the player along (spike 208), and a run of them, by where it leaves
@@ -215,8 +222,9 @@ p-lined-up = lined up
 p-then-cant-continue = then can't continue
 p-cant-continue = can't continue
 p-in-the-way = { $thing } in the way
-# Where P's way falls short and Shift and P's goes on, the move its first step P cannot
-# take needs: "10 south, then can't continue, requires Surf" (Orion, 2026-10-30).
+# Where P's way falls short and Shift and P's goes on, every move or bike its steps need, as
+# a list: "10 south, then can't continue, requires Acro Bike and Surf" (Orion, 2026-10-30 and
+# 2026-11-01).
 p-requires = requires { $move }
 # Under the sea, where the way goes on from another dive spot (spike 165).
 p-surface = surface and go to the dive spot { $bearing }
@@ -317,6 +325,21 @@ berry-picker-lineup = { $first }, { $second } and { $third }
 berry-picker-not-up = { $pokemon } is not up
 berry-picker-no-berry = no berry { $number }
 berry-picker-no-pokemon = no Pokémon { $number }
+# A ball of yarn of Pokémon-Amie's Head It, said as it comes by the Pokémon it falls at, the one a
+# tap heads it back: "Ralts". The game shows the ball and says nothing. Without the Pokémon, where
+# its record cannot be read: "ball of yarn".
+head-it-ball = { $pokemon }
+head-it-ball-nobody = ball of yarn
+# Head It's own keys, where the game's error sound is off: a Pokémon's key, by its number left to
+# right, while no Pokémon stands there or no ball falls, "no Pokémon 3".
+head-it-no-pokemon = no Pokémon { $number }
+# Head It's three Pokémon left to right, its keys' order, said as each round's opening starts:
+# "Metagross, Pikachu and Windsong".
+head-it-lineup = { $first }, { $second } and { $third }
+# At a round's results, with the cue on: pa3ds's own estimate of the player's lead, how long after
+# each "!" they pressed that Pokémon's key, for the head_it_lead setting. Said as pa3ds's, so no
+# one takes it for the game's.
+head-it-estimate = pa3ds estimates your cue lead at { $seconds } seconds, from { $taps } taps
 
 ## What pa3ds says of itself
 
@@ -376,7 +399,7 @@ setting-pa3ds-audio-footsteps-about = How loud pa3ds's own footsteps are on the 
 setting-pa3ds-audio-ticks = Relative volume for clock ticks
 setting-pa3ds-audio-ticks-about = How loud a short tone is at each second of a game's clock, as in Pokémon-Amie's games; the clock itself is said each half minute and in its last seconds: 1 as loud as the game, 0.5 half as loud, 1.5 louder, 0 none, as it ships; in the settings dialog, in percent, 100 as loud as the game.
 setting-pa3ds-audio-feedback_sounds = Relative volume for feedback sounds
-setting-pa3ds-audio-feedback_sounds-about = How loud the game's own short sounds are for what a key has done: the PC Box's sounds for picking up and putting down a Pokémon, as touch mode picks up a drag and lets go of it, and the game's error sound for a key with nothing to do, as a berry Berry Picker's round does not have. At 0 pa3ds says them instead, "holding", "let go on" and why: 1 as loud as the game, 0.5 half as loud, 1.5 louder; in the settings dialog, in percent, 100 as loud as the game.
+setting-pa3ds-audio-feedback_sounds-about = How loud the game's own short sounds are for what a key has done: the PC Box's sounds for picking up and putting down a Pokémon, as touch mode picks up a drag and lets go of it, and the game's error sound for a key with nothing to do, as a berry Berry Picker's round does not have; and Head It's cue. At 0 pa3ds says them instead, and plays no cue, "holding", "let go on" and why: 1 as loud as the game, 0.5 half as loud, 1.5 louder; in the settings dialog, in percent, 100 as loud as the game.
 setting-pa3ds-navigation-positions = Announce list position
 setting-pa3ds-navigation-positions-about = Say where a thing is in the list, as in "door, 1 of 3".
 setting-pa3ds-navigation-position_first = List position before directions
@@ -405,6 +428,15 @@ setting-pa3ds-amie-berry_first = Berry Picker says the berry first
 setting-pa3ds-amie-berry_first-about = Say each Pokémon wanting a berry in the order you give it, the berry and then the Pokémon, "Pinap Berry for Pikachu"; false says the Pokémon first, "Pikachu wants Pinap Berry".
 setting-pa3ds-amie-one_at_a_time = Berry Picker says one Pokémon at a time
 setting-pa3ds-amie-one_at_a_time-about = Say one Pokémon wanting a berry at a time, and the next once you have given a berry or the one said has gone; false says each as it comes.
+setting-pa3ds-amie-head_it_cue = Head It sounds when to tap
+setting-pa3ds-amie-head_it_cue-about = In Head It, play the game's own "!" sound as the moment to tap a ball comes, as long before the ball reaches its Pokémon as the lead below says, in the ear on that Pokémon's side and both ears for the middle; it needs feedback sounds on.
+setting-pa3ds-amie-head_it_lead = Head It's cue lead
+setting-pa3ds-amie-head_it_lead-about = How many seconds before a ball reaches its Pokémon the cue sounds: about how long you take from hearing it to pressing the Pokémon's key. At each round's results pa3ds says its estimate of yours, to put here. Raise it if your taps come too late, lower it if they come too early.
+setting-pa3ds-amie-feedback_style = How Pokémon are told apart
+setting-pa3ds-amie-feedback_style-about = In Berry Picker and Head It, say a Pokémon by its name ("name"), by its own cry ("cry"), or both ("both"). The cry comes from its place in the round's lineup, wherever it pops up: the first in the left ear, the second in both, the third in the right. The cry needs feedback sounds on; where it cannot play, the name is said.
+setting-pa3ds-amie-feedback_style-name = Name
+setting-pa3ds-amie-feedback_style-cry = Cry
+setting-pa3ds-amie-feedback_style-both = Name and cry
 setting-pa3ds-extras-conditions = Contest conditions as numbers
 setting-pa3ds-extras-conditions-about = Say a Pokémon's contest conditions as numbers where the game draws them as a star, on the summary and in the Pokéblock Case: the star is shown to everyone but pa3ds cannot read it, so its numbers are all it can give, and they are more exact than the star.
 setting-pa3ds-extras-hidden_items = Hidden items
@@ -472,7 +504,9 @@ kind-conveyor-belt = conveyor belt
 kind-switch = switch
 kind-warp = warp
 kind-path = path
-kind-edge = edge
+# An edge, where a zone's ground runs on into the next, is said as a path is: the player
+# walks on that way into somewhere else either way (ADR-0042).
+kind-edge = path
 kind-stairs = stairs
 kind-stairs-up = stairs up
 kind-stairs-down = stairs down
@@ -513,6 +547,9 @@ kind-vine-down = vine down
 kind-swinging-vine = swinging vine
 # Where Shalour Gym's leader comes out to meet the player, at the centre's edges (spike 247).
 kind-gym-leader-spot = gym leader's spot
+# The machine in the Team Flare Secret HQ's deepest room that holds the Legendary Pokémon,
+# listed where the player walks up to it.
+kind-machine = machine
 kind-slope = slope
 kind-bumpy-slope = bumpy slope
 kind-rail = rail

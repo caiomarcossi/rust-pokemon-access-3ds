@@ -169,10 +169,6 @@ sprite-0x20 = Aliana
 sprite-0x9e = Essentia
 # C02GIRL: Lumiose, Looker's story; "Looker, you, Emma, Mimi..." (story 347:9) (inferred)
 sprite-0x9d = Emma
-# MYSTERYW: Geosenge's masked heroes, "Who are these Sina and Dexio you speak of?" (story 35:25) (inferred)
-sprite-0x8 = Sina
-# MYSTERYM: likewise (inferred)
-sprite-0x9 = Dexio
 
 # Team Flare's admins and scientists: the admins by their trainers' class and name, as
 # the grunts are; the scientists as story 378:5 calls them, not yet told apart.
@@ -717,3 +713,6 @@ place-0x64-furniture-2 = bed
 place-0x64-furniture-3 = bed
 place-0x64-furniture-4 = bed
 place-0x64-furniture-5 = bed
+# story 145:11, the elevators' word: the Team Flare Secret HQ's lift, zone 0x156, its panel,
+# which shows no message and takes the car down or up (spike 266)
+place-0x156-furniture-0 = elevator

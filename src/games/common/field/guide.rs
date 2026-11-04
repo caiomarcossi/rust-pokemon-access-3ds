@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 
 use crate::core::config::Navigation;
 use crate::core::pathfind::{self, Cell, Leg, Step};
-use crate::core::words::own;
+use crate::core::words::{listed, own};
 use crate::games::common::field::arrow::ARROW;
 use crate::games::common::field::chunk::ANY_FLOOR;
 use crate::games::common::field::climb;
@@ -231,6 +231,21 @@ pub const OWN_SLOPE_WORD: &str = "slope";
 /// read.
 pub const OWN_HOP_WORD: &str = "bumpy slope";
 
+/// What a leg onto, along or off a rail is said with where the ROM's name for the Acro Bike cannot
+/// be read.
+pub const OWN_RAIL_WORD: &str = "rail";
+
+/// What a hop sideways from one of the Acro Bike's rails onto the next beside it is said with,
+/// "hop 3 south": B and the way pressed together, a press a hop (spike 267). The game names no such
+/// thing.
+pub const HOP: &str = "hop";
+
+/// What a hop up a bumpy slope is said with, "bunny hop 2 north": B held until the bike bounces in
+/// place, then the way with B still held. Said with the Acro Bike's name, as a ride along a rail
+/// is, it told the player nothing of B, and up alone rode them into the slope and no further
+/// (or_safari_zone, spike 267). The game names no such thing.
+pub const BUNNY_HOP: &str = "bunny hop";
+
 /// Degrees the camera may be turned off a way of Lumiose's streets and still be said to look
 /// along it. A tap of left or right leaves it 6 to 70 degrees round, and up then walks the player
 /// across the street at that angle; a hold settles it within a degree of the way the player was
@@ -302,8 +317,10 @@ pub struct Guidance {
     /// they can't continue. Python's default is False.
     pub short: bool,
     /// What stops it where it ends short, said after "can't continue": who stands in the way,
-    /// ", Team Magma Grunt in the way", or under the water where to dive again, ", surface and go
-    /// to the dive spot 29 east 16 south"; "" where it is neither. Python's default is "".
+    /// ", Team Magma Grunt in the way", what Shift and P's way needs, and who stands in that, ",
+    /// requires Acro Bike and Surf, Team Magma Grunt in the way", or under the water where to dive
+    /// again, ", surface and go to the dive spot 29 east 16 south"; "" where it is none of them.
+    /// Python's default is "".
     pub blocker: String,
     /// Whether a key asked for it. One found for the player unasked (`Navigator.found`) is found
     /// again quietly when they leave it: walking away from a hidden Pokémon the DexNav found, a new
@@ -627,6 +644,15 @@ type Past = (
     Option<Interactable>,
 );
 
+/// `_through`'s answer: the way as if nobody stood anywhere, with its goals, how far along it
+/// the first who does stands, and who it is.
+type Through = (
+    IndexMap<Cell, Option<&'static str>>,
+    Vec<Step>,
+    Option<usize>,
+    Option<Interactable>,
+);
+
 /// The way to step to line up with the leg from `path[at]`, where the player stands off its
 /// line and would catch a wall's corner on it: `west`, said "a little west" (`nudged`). None
 /// where they are lined up,
@@ -723,7 +749,7 @@ fn walks(ground: &Ground, cell: Cell, step: Cell) -> Result<bool> {
     Ok(ground.passable(step)?
         && ground.ledge(step)?.is_none_or(|ledge| ledge == way)
         && ground.ledge(cell)?.is_none_or(|ledge| ledge == way)
-        && ground.joined(cell, step))
+        && ground.joined(cell, step)?)
 }
 
 /// The ways a big boulder is to be pushed, whose sides a way to it ends on: `push` where it
@@ -867,7 +893,7 @@ fn crossings(
 
 /// Legs as the player's keys walk them: by the compass on the grid, and on a rail or under a
 /// camera behind the player, where the keys work from it, from the way it looks (spikes 105 and
-/// A). A run of legs a current, a grind rail or a belt carries the player along is said as one,
+/// 239). A run of legs a current, a grind rail or a belt carries the player along is said as one,
 /// by where it leaves them (`CARRIED`). A leg into another place says it (`_crossings`). The way
 /// is said as far as its first vine, then how many more it rides: up Coumarine Gym, every
 /// press said all 17 vines and the legs between, again at each step (Khai, 2026-10-26). So is
@@ -975,9 +1001,9 @@ pub struct Guide {
     /// when there is no ROM to read it from.
     moves: IndexMap<i64, String>,
     /// The game's words a landform says its steps with (`Ground.words`): what a leg up a sandy
-    /// slope is said with, the game's name for the Mach Bike; and a hop up a bumpy slope, its name
-    /// for the Acro Bike, said on the bike too, since nothing read says which of the two the
-    /// player is riding.
+    /// slope is said with, the game's name for the Mach Bike, where the player is not on it; and
+    /// a hop up a bumpy slope and a leg along a rail, its name for the Acro Bike, said on it too
+    /// (spikes 159, 267 and 271).
     words: StepWords,
     /// Whether the field's walls are read, so P can find a way. Sun keeps its walls as
     /// meshes pa3ds does not read, and a way found without them would lead through them.
@@ -1048,9 +1074,13 @@ impl Guide {
                     Some(bike) if !bike.is_empty() => bike,
                     _ => OWN_SLOPE_WORD.to_string(),
                 },
-                acro: match acro {
-                    Some(acro) if !acro.is_empty() => acro,
+                acro: match &acro {
+                    Some(acro) if !acro.is_empty() => acro.clone(),
                     _ => OWN_HOP_WORD.to_string(),
+                },
+                rail: match acro {
+                    Some(acro) if !acro.is_empty() => acro,
+                    _ => OWN_RAIL_WORD.to_string(),
                 },
             },
             moves: own,
@@ -1433,7 +1463,7 @@ impl Guide {
         let sides = sides(item, push);
         if short {
             let at = match &held {
-                Some(held) if held.borrow().key == item.key() => held
+                Some(held) if held.borrow().key == item.key() && held.borrow().hm == hm => held
                     .borrow()
                     .at(r#where.cell, ground.floor(r#where.cell, r#where.height)?)?,
                 _ => None,
@@ -1445,7 +1475,11 @@ impl Guide {
                 self.guidance = Some(held.clone());
                 let mut text = left(&held.borrow(), at, r#where)?;
                 if held.borrow().short {
-                    text += &format!(", {}", own("p-then-cant-continue", &[]));
+                    text += &format!(
+                        ", {}{}",
+                        own("p-then-cant-continue", &[]),
+                        held.borrow().blocker
+                    );
                 }
                 say(&text);
                 return Ok(());
@@ -1501,9 +1535,9 @@ impl Guide {
             blocker = text;
         } else if short && let Some(needed) = self.needs(r#where, item, &ground, heading, &sides)? {
             // Python also rebinds `goals` here, and reads it again only where not short.
-            let (_goals, way, r#move) = needed;
+            let (_goals, way, why) = needed;
             path = Some(way);
-            blocker = format!(", {}", own("p-requires", &[("move", &r#move)]));
+            blocker = format!(", {why}");
         }
         let path = match path {
             Some(path) if !(short && path.len() == 1) => path,
@@ -1533,21 +1567,6 @@ impl Guide {
         // A player already surfing needs no telling that the water is crossed with Surf.
         let surfing = ground.water(r#where.cell, None)?;
         let (cells, walked) = (pathfind::cells(&path), ground.walked(&path)?);
-        let mut wet: HashSet<Cell> = HashSet::new();
-        for (&cell, &floor) in cells.iter().zip(&walked) {
-            if ground.water(cell, Some(floor))? {
-                wet.insert(cell);
-            }
-        }
-
-        let lands = |cell: Cell, step: Cell| -> Result<Cell> {
-            // The jump over the shore is one move, said with the side it lands on: "Surf 30
-            // east, 2 north", not "Surf 30 east, Surf 1 north, 1 north".
-            if !ground.shore(step)? {
-                return Ok(step);
-            }
-            Ok((2 * step.0 - cell.0, 2 * step.1 - cell.1))
-        };
 
         let standing = |cells: &HashSet<Cell>| -> Result<String> {
             for thing in &r#where.interactables {
@@ -1559,24 +1578,24 @@ impl Guide {
         };
 
         let (ramped, ramp_ways) = self::ramped(&ground, &cells, &walked)?;
-        // The floor each step is walked from: a belt carries only on its own floor.
-        let floor_of: HashMap<(Cell, Cell), i64> = cells
-            .windows(2)
-            .map(|pair| (pair[0], pair[1]))
-            .zip(walked.iter().copied())
-            .collect();
-        let floor = |cell: Cell, step: Cell| -> Result<i64> {
-            floor_of
-                .get(&(cell, step))
+        let floor = |i: usize| -> Result<i64> {
+            walked
+                .get(i)
                 .copied()
-                .ok_or_else(|| Error::key(format!("({cell:?}, {step:?})")))
+                .ok_or_else(|| Error::index("list index out of range"))
         };
-        let how = |cell: Cell, step: Cell| -> Result<String> {
+
+        let word = |i: usize| -> Result<String> {
+            // By the step's place in the way, each cell on the floor it is walked on there: on
+            // Route 119 Shift and P's way crossed a bridge's deck and later surfed back under it,
+            // and the deck's cell over the river said "Surf 1 east" (or_acro_bike_pathfinding).
+            let (cell, step) = (cells[i - 1], cells[i]);
             if let Some(word) = ramped.get(&(cell, step)) {
                 return Ok(word.to_string());
             }
             for one in &ground.words {
-                if let Some(said) = one(&ground, cell, step, floor(cell, step)?, &self.words)?
+                // The floor the step is walked from: a belt carries only on its own floor.
+                if let Some(said) = one(&ground, cell, step, floor(i - 1)?, &self.words)?
                     && !said.is_empty()
                 {
                     return Ok(said);
@@ -1589,7 +1608,15 @@ impl Guide {
                     .cloned()
                     .ok_or_else(|| Error::key(clear.to_string()));
             }
-            if !surfing && wet.contains(&lands(cell, step)?) {
+            // The jump over the shore is one move, said with the side it lands on, the next
+            // cell: "Surf 30 east, 2 north", not "Surf 30 east, Surf 1 north, 1 north".
+            let lands = if ground.shore(step)? && i + 1 < cells.len() {
+                i + 1
+            } else {
+                i
+            };
+            let wet = ground.water(cells[lands], Some(floor(lands)?))?;
+            if !surfing && wet {
                 return self
                     .moves
                     .get(&SURF)
@@ -1598,12 +1625,22 @@ impl Guide {
             }
             Ok(String::new())
         };
+
         let key = |cell: Cell, step: Cell| ground.key(cell, step);
         let placed = ground.named(&path, &standing)?;
+        let placed: IndexMap<i64, String> = (1..cells.len())
+            .map(|i| -> Result<(i64, String)> {
+                let said = match placed.get(&(i as i64)) {
+                    Some(said) => said.clone(),
+                    None => word(i)?,
+                };
+                Ok((i as i64, said))
+            })
+            .collect::<Result<_>>()?;
         let legs = ground.legs(
             &path,
             ramps(
-                pathfind::legs_with(&cells, Some(&how), Some(&key), Some(&placed))?,
+                pathfind::legs_with(&cells, None, Some(&key), Some(&placed))?,
                 &ramp_ways,
             ),
         )?;
@@ -1901,14 +1938,7 @@ impl Guide {
 
     /// Where somebody stands in the way on `ground`: the way there as if nobody stood
     /// anywhere, as far as the first who does, with its goals, path and who it is; or None
-    /// where nobody is what stops it. In Fortree City the invisible
-    /// Kecleon stands in the one way to the Gym until the Devon Scope shows it, and the way as
-    /// near as the player could get as the crow flies ended behind a wall from the Gym, on a
-    /// walkway 7 cells south of its door (spike 160). What stands unlisted stays: Sootopolis
-    /// Gym's invisible blockers shut the corridors up to Wallace, and cleared away, the Lass
-    /// pacing the lower floor was said to be in the way up to him (spike 167). Whoever can be
-    /// walked round is: on Route 7 the way west went through Shauna, standing in the open, on
-    /// its way to the Snorlax filling the road, and she was said to be in the way (2026-10-19).
+    /// where nobody is what stops it (`through`).
     fn up_to(
         &self,
         r#where: &Field,
@@ -1917,6 +1947,34 @@ impl Guide {
         heading: &str,
         sides: &HashSet<&'static str>,
     ) -> Result<Option<Past>> {
+        let Some((goals, way, at, stood)) = self.through(r#where, item, ground, heading, sides)?
+        else {
+            return Ok(None);
+        };
+        let Some(at) = at else {
+            return Ok(None);
+        };
+        Ok(Some((goals, way[..at].to_vec(), stood)))
+    }
+
+    /// The way to `item` on `ground` as if nobody stood anywhere, with its goals, how far
+    /// along it the first who does stands, and who it is, None where nobody does; or None
+    /// where there is no such way. In Fortree City the invisible
+    /// Kecleon stands in the one way to the Gym until the Devon Scope shows it, and the way as
+    /// near as the player could get as the crow flies ended behind a wall from the Gym, on a
+    /// walkway 7 cells south of its door (spike 160). What stands unlisted stays: Sootopolis
+    /// Gym's invisible blockers shut the corridors up to Wallace, and cleared away, the Lass
+    /// pacing the lower floor was said to be in the way up to him (spike 167). Whoever can be
+    /// walked round is: on Route 7 the way west went through Shauna, standing in the open, on
+    /// its way to the Snorlax filling the road, and she was said to be in the way (2026-10-19).
+    fn through(
+        &self,
+        r#where: &Field,
+        item: &Interactable,
+        ground: &Ground,
+        heading: &str,
+        sides: &HashSet<&'static str>,
+    ) -> Result<Option<Through>> {
         let own: HashSet<Cell> = item.cells().into_iter().collect();
         let listed: HashSet<Cell> = r#where
             .interactables
@@ -1960,29 +2018,36 @@ impl Guide {
         let mut found: Option<usize> = None;
         for (i, &cell) in cells.iter().enumerate() {
             if ground.stands(cell, floors[i])?
-                || (i > 0 && (!ground.joined(cells[i - 1], cell) || rode[i].is_none()))
+                || (i > 0 && (!ground.joined(cells[i - 1], cell)? || rode[i].is_none()))
             {
                 found = Some(i);
                 break;
             }
         }
-        let Some(at) = found else {
-            return Ok(None);
+        let stood = match found {
+            None => None,
+            Some(at) => r#where
+                .interactables
+                .iter()
+                .find(|thing| thing.move_model && thing.cells().contains(&cells[at]))
+                .cloned(),
         };
-        let stood = r#where
-            .interactables
-            .iter()
-            .find(|thing| thing.move_model && thing.cells().contains(&cells[at]))
-            .cloned();
-        Ok(Some((goals, way[..at].to_vec(), stood)))
+        Ok(Some((goals, way, found, stood)))
     }
 
-    /// Where P's way on `ground` falls short and Shift and P's reaches `item`: Shift and P's way
-    /// as far as its first step `ground` cannot take, with its goals and the move or the bike
-    /// that step needs; None on a ground with HMs already, where Shift and P's falls short too,
-    /// or where what stops P is no such step. In the Cave of Origin P to Steven, across the
-    /// water, went the other way, to where the cave came nearest him as the crow flies, and Orion
-    /// asked for the way to where Surf is needed instead (2026-10-30).
+    /// Where P's way on `ground` falls short and Shift and P's reaches `item`, or would with
+    /// nobody in the way: Shift and P's way, as far as its first step `ground` cannot take or
+    /// whoever stands in it first, with its goals and what is said after "can't continue":
+    /// every move or bike a step of the whole way needs, in the order they are needed, and who
+    /// stands in it, "requires Acro Bike and Surf, Team Magma Grunt in the way". None on a
+    /// ground with HMs already, where Shift and P's falls short with nobody in the way, or where
+    /// what stops P first is no such step nor anybody.
+    ///
+    /// In the Cave of Origin P to Steven, across the water, went the other way, to where the
+    /// cave came nearest him as the crow flies, and Orion asked for the way to where Surf is
+    /// needed instead (2026-10-30). In the Safari Zone it said the Acro Bike alone where Surf
+    /// was needed further on, and Orion asked to hear everything the way needs before setting
+    /// out, and who stands in it too (2026-11-01).
     #[allow(clippy::type_complexity)]
     fn needs(
         &self,
@@ -1996,46 +2061,87 @@ impl Guide {
             return Ok(None);
         }
         let hm = self.ground(r#where, true)?;
-        let goals = aimed(hm.goals(item)?, sides);
-        let way = hm.find(r#where.cell, &goals, heading, Some(item), false, None)?;
-        let Some(way) = way else {
-            return Ok(None);
-        };
-        if !reached(&hm, item, &goals, &Some(way.clone()))? {
-            return Ok(None);
+        let mut goals = aimed(hm.goals(item)?, sides);
+        let mut way = hm.find(r#where.cell, &goals, heading, Some(item), false, None)?;
+        let mut stop: Option<usize> = None;
+        let mut stood: Option<Interactable> = None;
+        if way.is_none() || !reached(&hm, item, &goals, &way)? {
+            // Nobody standing anywhere, the way as far as the first who does.
+            let Some(through) = self.through(r#where, item, &hm, heading, sides)? else {
+                return Ok(None);
+            };
+            if through.2.is_none() {
+                return Ok(None);
+            }
+            (goals, way, stop, stood) = (through.0, Some(through.1), through.2, through.3);
         }
+        let way = way.unwrap_or_default();
         let cells = pathfind::cells(&way);
-        let mut found: Option<usize> = None;
+        let mut moves: Vec<String> = Vec::new();
         for i in 1..cells.len() {
-            if !walks(ground, cells[i - 1], cells[i])? {
-                found = Some(i);
-                break;
+            if walks(ground, cells[i - 1], cells[i])? {
+                continue;
+            }
+            let r#move = self.r#move(ground, &hm, cells[i - 1], cells[i])?;
+            if r#move.is_none() && moves.is_empty() && stood.is_none() {
+                return Ok(None);
+            }
+            if let Some(r#move) = r#move
+                && !moves.contains(&r#move)
+            {
+                if moves.is_empty() && stop.is_none_or(|stop| i < stop) {
+                    stop = Some(i);
+                }
+                moves.push(r#move);
             }
         }
-        let Some(at) = found else {
+        let Some(stop) = stop else {
             return Ok(None);
         };
-        let (cell, step) = (cells[at - 1], cells[at]);
+        let mut said: Vec<String> = Vec::new();
+        if !moves.is_empty() {
+            said.push(own(
+                "p-requires",
+                &[("move", &listed(moves.iter().map(String::as_str)))],
+            ));
+        }
+        if let Some(stood) = &stood {
+            let thing = (self.label)(stood, r#where.zone)?;
+            said.push(own("p-in-the-way", &[("thing", &thing)]));
+        }
+        Ok(Some((goals, way[..stop].to_vec(), said.join(", "))))
+    }
+
+    /// What a step `ground` cannot take and `hm` can is said to need: the move, or the bike
+    /// it is ridden on; None for any other step.
+    fn r#move(
+        &self,
+        ground: &Ground,
+        hm: &Ground,
+        cell: Cell,
+        step: Cell,
+    ) -> Result<Option<String>> {
         let word = |number: i64| -> Result<String> {
             self.moves
                 .get(&number)
                 .cloned()
                 .ok_or_else(|| Error::key(number.to_string()))
         };
-        let r#move = if let Some(&clear) = ground.cleared.get(&step) {
+        Ok(if let Some(&clear) = ground.cleared.get(&step) {
             Some(word(clear)?)
         } else if hm.climbing(cell, step) {
             Some(word(WATERFALL)?)
         } else if hm.water(step, None)? || hm.shore(step)? {
             Some(word(SURF)?)
+        } else if hm.on_rails(cell, step) {
+            Some(self.words.rail.clone())
         } else if hm.hopping(cell, step) {
             Some(self.words.acro.clone())
         } else if hm.climbs(cell, step)? {
             Some(self.words.bike.clone())
         } else {
             None
-        };
-        Ok(r#move.map(|r#move| (goals, way[..at].to_vec(), r#move)))
+        })
     }
 
     /// Whether the camera has stopped turning: it has stayed within `STILL` of one bearing
@@ -2160,16 +2266,20 @@ impl Guide {
 
     /// The field's ground, crossing water for a way with HMs and for a player already on it:
     /// P from the water keeps to it, or there is no first step to take. Only a way with HMs cuts
-    /// through a bush. A slope is ridden up with HMs and by a player on the bike, not on a
-    /// Pokémon they ride, which sets the bike's bits too (`Ground.riding`, spike 238).
+    /// through a bush. A slope is ridden up with HMs and by a player on the Mach Bike, and a
+    /// rail or a bumpy slope by one on the Acro Bike, either where which bike is not known, but
+    /// not on a Pokémon they ride, which sets the bike's bits too (`Ground.riding`, spike
+    /// 238).
     pub fn ground(&self, r#where: &Field, hm: bool) -> Result<Ground> {
         let mut ground = match &self.ground {
             Some(ground) => ground.clone(),
             None => self.field.ground(r#where)?,
         };
+        let bike = r#where.on_bike && !ground.riding;
         ground.surf = hm || ground.water(r#where.cell, None)?;
         ground.hm = hm;
-        ground.bike = r#where.on_bike && !ground.riding;
+        ground.bike = bike && r#where.acro != Some(true);
+        ground.acro = bike && r#where.acro != Some(false);
         Ok(ground)
     }
 

@@ -37,7 +37,8 @@ the Game Boy games. Nothing here is taken from its code.
 - **Screen text**: labels, options and questions as they appear and when they change. In
   Pokémon-Amie's games the clock is said each half minute, and a countdown at 10 seconds and
   each of its last 5; at the end, your rank and the stars it earned, and Berry Picker's count of
-  berries. Berry Picker says which berry each Pokémon wants as it comes. Tile Puzzle's difficulties
+  berries. Berry Picker says which berry each Pokémon wants as it comes, and Head It which Pokémon
+  each ball of yarn falls at. Tile Puzzle's difficulties
   say the best stars earned on each, and while you play its points are said only as a puzzle
   starts and once it is solved.
 - **Name entry**: the key under the cursor.
@@ -65,7 +66,7 @@ the Game Boy games. Nothing here is taken from its code.
   the Trainer Passport's photos in Sun and Moon, described in pa3ds's own words.
 - **Scenes without words**, described when the `descriptions` setting is on: many in Omega Ruby
   and Alpha Sapphire, each one's intro and title screen among them, X's and Y's intro and title
-  screen, AZ's story in X's Lysandre Labs, and one in Sun so far. Pokémon-Amie's Tile Puzzle says which of your Pokémon stand
+  screen, AZ's story in X's Lysandre Labs, the ultimate weapon's rising seen from there in X and Y, Xerneas and Yveltal waking, the weapon firing its last after Lysandre's battle, and one in Sun so far. Pokémon-Amie's Tile Puzzle says which of your Pokémon stand
   where in each picture it draws, Play Again's too, and where the picture is set.
 - **Footsteps** where Omega Ruby, Alpha Sapphire, X and Y play none, as on streets, floors and in
   caves: the game's own step sound, as loud as the game and Azahar would play it.

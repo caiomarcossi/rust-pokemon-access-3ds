@@ -111,10 +111,6 @@ sprite-0x20 = 아케비
 sprite-0x9e = 에스프리
 # Emma: C02GIRL: Lumiose, Looker's story; "Looker, you, Emma, Mimi..." (story 347:9) (inferred)
 sprite-0x9d = 마티에르
-# Sina: MYSTERYW: Geosenge's masked heroes, "Who are these Sina and Dexio you speak of?" (story 35:25) (inferred)
-sprite-0x8 = 지나
-# Dexio: MYSTERYM: likewise (inferred)
-sprite-0x9 = 덱시오
 
 # Team Flare's admins and scientists: the admins by their trainers' class and name, as
 # the grunts are; the scientists as story 378:5 calls them, not yet told apart.
@@ -659,3 +655,4 @@ place-0x64-furniture-2 = 침대
 place-0x64-furniture-3 = 침대
 place-0x64-furniture-4 = 침대
 place-0x64-furniture-5 = 침대
+place-0x156-furniture-0 = 엘리베이터

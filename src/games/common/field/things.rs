@@ -1,5 +1,8 @@
 //! What is on a map worth walking to, where the player is among it, and how each thing is told
 //! apart from one listing to the next.
+//!
+//! Bound by:
+//! - ADR-0042: a move model built from a record is told by that record, not its slot (`key`).
 
 use std::fmt;
 use std::rc::Rc;
@@ -318,7 +321,23 @@ impl Interactable {
         }
     }
 
+    /// What tells this from everything else listed, from one listing to the next. A move
+    /// model built from a record is told by its record, its zone and index, and not by the slot
+    /// the game built it in: the game builds it again in another slot when the player walks
+    /// back into its zone, and another part of a place lists it out of its record before the
+    /// game has built it at all (ADR-0042). Spike 131 told it by its slot too, when walking into
+    /// the next zone filled the slot with somebody else; their records tell those two apart.
     pub fn key(&self) -> (String, String, i64, Option<i64>) {
+        if self.move_model
+            && let Some((zone, index)) = self.record
+        {
+            return (
+                self.category.clone(),
+                self.kind.clone(),
+                (zone << 16 | index) << 32,
+                self.home,
+            );
+        }
         (
             self.category.clone(),
             self.kind.clone(),
@@ -451,8 +470,12 @@ pub struct Field {
     /// turns them round, the camera swinging after them, and only up walks (spike 239,
     /// x_glittering_cave). Meaningful only with `heading` set.
     pub turning: bool,
-    /// Whether the player is riding the Mach Bike, which rides up a sandy slope (spike 158).
+    /// Whether the player is riding the bike, either of Omega Ruby's: the Mach Bike rides up a
+    /// sandy slope (spike 158), the Acro Bike along a rail and up a bumpy slope (spike 267).
     pub on_bike: bool,
+    /// On the bike, whether it is the Acro Bike rather than the Mach Bike; None where that is not
+    /// known, and either's ground is ridden.
+    pub acro: Option<bool>,
     /// Whether the player is surfing, where a current can carry them (spike 208).
     pub surfing: bool,
     /// How far direction mode looks, in this map's steps each way, where not the field's ten
@@ -486,6 +509,7 @@ impl Default for Field {
             bearing: None,
             turning: false,
             on_bike: false,
+            acro: None,
             surfing: false,
             reach: None,
             steer: None,

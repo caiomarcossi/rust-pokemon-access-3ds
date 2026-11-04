@@ -46,7 +46,7 @@ use crate::core::keyfile;
 use crate::core::toml;
 use crate::core::touch;
 use crate::core::words::own;
-use crate::py::{self, Error, Result};
+use crate::py::{self, Result};
 
 pub const FILE_NAME: &str = "config.toml";
 pub const EMULATOR_SECTION: &str = "azahar";
@@ -303,6 +303,16 @@ pub struct Amie {
     /// Berry Picker says one Pokémon wanting a berry at a time, the next once a berry has been
     /// given or the one said has gone: three said together took 1.5 s (Orion).
     pub one_at_a_time: bool,
+    /// Head It plays the game's "!" as the moment to tap a ball comes: an aid, off as it ships
+    /// (Orion, 2026-10-31; the game's sound in place of a tone, 2026-11-01).
+    pub head_it_cue: bool,
+    /// How many seconds before a ball reaches its Pokémon the cue sounds: how long the player
+    /// takes from hearing it to the tap landing, which is theirs and their machine's
+    /// (`head_it.LEAD`).
+    pub head_it_lead: f64,
+    /// How Berry Picker and Head It say a Pokémon: by its name, by its own cry toward its side,
+    /// or both (a player's request; Orion named it and its words, 2026-11-02).
+    pub feedback_style: String,
 }
 
 impl Default for Amie {
@@ -310,6 +320,9 @@ impl Default for Amie {
         Amie {
             berry_first: true,
             one_at_a_time: true,
+            head_it_cue: false,
+            head_it_lead: 0.4,
+            feedback_style: "name".to_string(),
         }
     }
 }
@@ -319,6 +332,9 @@ impl Table for Amie {
         vec![
             ("berry_first", Value::Bool(self.berry_first)),
             ("one_at_a_time", Value::Bool(self.one_at_a_time)),
+            ("head_it_cue", Value::Bool(self.head_it_cue)),
+            ("head_it_lead", Value::Float(self.head_it_lead)),
+            ("feedback_style", Value::Str(self.feedback_style.clone())),
         ]
     }
 
@@ -326,6 +342,9 @@ impl Table for Amie {
         match (setting, value) {
             ("berry_first", Value::Bool(value)) => self.berry_first = value,
             ("one_at_a_time", Value::Bool(value)) => self.one_at_a_time = value,
+            ("head_it_cue", Value::Bool(value)) => self.head_it_cue = value,
+            ("head_it_lead", Value::Float(value)) => self.head_it_lead = value,
+            ("feedback_style", Value::Str(value)) => self.feedback_style = value,
             _ => {}
         }
     }
@@ -384,18 +403,25 @@ pub const HIDDEN_UNDERWATER: &str = "underwater";
 pub const HIDDEN_ALL: &str = "all";
 pub const DRAG_HOLD: &str = "hold";
 pub const DRAG_TOGGLE: &str = "toggle";
+pub const STYLE_NAME: &str = "name";
+pub const STYLE_CRY: &str = "cry";
+pub const STYLE_BOTH: &str = "both";
 /// Each setting that is one of a few words, by its name in the file: its words, the default
 /// first. `[pa3ds.extras] hidden_items` lists none, those under the sea, where the Dowsing Machine
 /// cannot be used and a sighted player is taken to see them, or all (Orion, 2026-10-26); a word it
 /// does not have lists none. `[pa3ds.touch] drag` holds a touch mode drag while its key is held,
 /// or picks up with one press and lets go with the next, for a player who cannot hold a key
 /// (Orion, 2026-10-28).
-pub const CHOICES: [(&str, &[&str]); 2] = [
+pub const CHOICES: [(&str, &[&str]); 3] = [
     (
         "pa3ds.extras.hidden_items",
         &[HIDDEN_OFF, HIDDEN_UNDERWATER, HIDDEN_ALL],
     ),
     ("pa3ds.touch.drag", &[DRAG_HOLD, DRAG_TOGGLE]),
+    (
+        "pa3ds.amie.feedback_style",
+        &[STYLE_NAME, STYLE_CRY, STYLE_BOTH],
+    ),
 ];
 
 /// The tables of the file, in the order it writes them: each is a settings dataclass, and
@@ -938,21 +964,31 @@ pub fn prepare(
         general.poll_rate = rate;
     }
     let ui: Ui = table(&toml::table(ours.get("ui")), "pa3ds.ui", &path, &mut notes);
-    let audio: Audio = table(
+    let mut audio: Audio = table(
         &toml::table(ours.get("audio")),
         "pa3ds.audio",
         &path,
         &mut notes,
     );
-    if audio.tones < 0.0 || audio.footsteps < 0.0 || audio.ticks < 0.0 {
+    let volumes = [
+        audio.tones,
+        audio.footsteps,
+        audio.ticks,
+        audio.feedback_sounds,
+    ];
+    if volumes.iter().any(|&each| each < 0.0) {
         notes.push(format!(
             "{}: [pa3ds.audio] cannot be below 0, playing at its default",
             py::path_str(&path)
         ));
-        // The Python zips the three with `dataclasses.astuple(Audio())`, strict, and since
-        // `drag_sounds`, now `feedback_sounds`, that has four: it raises here (an upstream bug,
-        // ported as it is).
-        return Err(Error::value("zip() argument 2 is longer than argument 1"));
+        let default = Audio::default();
+        let or_default = |each: f64, default: f64| if each >= 0.0 { each } else { default };
+        audio = Audio {
+            tones: or_default(audio.tones, default.tones),
+            footsteps: or_default(audio.footsteps, default.footsteps),
+            ticks: or_default(audio.ticks, default.ticks),
+            feedback_sounds: or_default(audio.feedback_sounds, default.feedback_sounds),
+        };
     }
     let navigation: Navigation = table(
         &toml::table(ours.get("navigation")),

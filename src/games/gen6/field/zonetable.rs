@@ -27,7 +27,10 @@ pub const INFO_SIZE: i64 = 0x38;
 pub const INFO_MATRIX: i64 = 0x04;
 
 /// What a zone with no matrix of its own has at `INFO_MATRIX`: ORAS's placeholder zones 0 to 5,
-/// and 39 rooms, the Trick House's among them, none of them walked between across an edge.
+/// and 39 rooms, the Trick House's among them, none of them walked between across an edge. X's
+/// matrix 0 is real, Vaniville Town, Route 1, Aquacorde Town and Route 2 (spike 268),
+/// and read as none it changes nothing: each of the four is its own parent (`outdoors`), and no two
+/// share a place name (`one_matrix`).
 pub const NO_MATRIX: i64 = 0;
 
 /// More rows than any game's zone table has: ORAS has 536, X 360.
@@ -261,6 +264,18 @@ impl ZoneTable {
             None => false,
             Some(row) => OPEN_AIR.contains(&row[INFO_SETTING as usize]),
         })
+    }
+
+    /// The zone's place-name index, as `place_index` has it, read out of the ROM's table where
+    /// there is one, so asking reads nothing of the game's: the edges ask it of every zone the
+    /// player's borders, at every listing, and reads a tape never held made X's opening replay
+    /// out of step (ADR-0042). The game's without the ROM; None with neither.
+    pub fn place_of(&self, zone: i64) -> Result<Option<i64>> {
+        let at = zone * INFO_SIZE + INFO_NAME;
+        if self.rom.len() as i64 >= at + 2 {
+            return Ok(Some(u16(&self.rom, at)? & NAME_MASK));
+        }
+        self.place_index(zone)
     }
 
     /// Whether two zones are on one matrix, walked between with no warp: Route 119's foot and

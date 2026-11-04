@@ -292,6 +292,10 @@ pub struct Game {
     ///
     /// A `frozenset` only tested.
     pub landings: HashSet<i64>,
+    /// (zone, a warp's slot) -> the work and the value it is taken at, where a zone's script
+    /// moves warps on one cell in and out of the way as a work changes: listed only while the work
+    /// holds that value. The Team Flare Secret HQ's lift (spike 266).
+    pub armed_warps: IndexMap<(i64, i64), (i64, i64)>,
     /// The reader of who stands where in its competitions, built from the memory, the layouts
     /// and their files, the ROM's words and the app running, or None in a game with none: ORAS's
     /// contests (`oras.screens.contest`).
@@ -337,6 +341,9 @@ pub struct Game {
     /// Where its field camera's block keeps where the camera looks (`camera.Shape`): ORAS's, or
     /// X's (spikes 230 and 239).
     pub camera: camera::Shape,
+    /// The zones of the places in parts listed whole, the other parts' things out of the ROM
+    /// (ADR-0042); every other place in parts is listed a part at a time.
+    pub whole: HashSet<i64>,
 }
 
 impl Game {
@@ -381,6 +388,7 @@ impl Game {
             apps: Vec::new(),
             warps: IndexMap::new(),
             landings: HashSet::new(),
+            armed_warps: IndexMap::new(),
             standings: None,
             conditions: None,
             opening: None,
@@ -394,6 +402,7 @@ impl Game {
             worded: IndexSet::new(),
             field_menu: MENU,
             camera: camera::ORAS,
+            whole: HashSet::new(),
         }
     }
 }

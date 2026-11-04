@@ -43,7 +43,7 @@ use crate::games::gen6::field::reader::{
 };
 use crate::games::gen6::field::terrain::NO_CHUNK_FILE;
 use crate::games::gen6::field::terrain::{FarCells, FarFloors, FarHeights, FarMatrices, Terrain};
-use crate::games::gen6::field::works::{EVENT_CLASS, FIRST_WORK, WORKS};
+use crate::games::gen6::field::works::{EVENT_CLASS, FIRST_WORK, FLAGS, WORKS};
 use crate::games::gen6::field::zonedata::{
     ENTITY_HEADER, FURNITURE, NPC, WARP, WARP_DOOR, npc_trainers, zone_header,
 };
@@ -170,7 +170,7 @@ fn given_bases(bases: Rc<dyn SecretBaseReader>) -> SecretBaseFactory {
 }
 
 /// `DexNav`, as the factory `Game.hidden` holds.
-fn dex_nav(memory: Rc<dyn Memory>) -> Rc<dyn HiddenReader> {
+pub(crate) fn dex_nav(memory: Rc<dyn Memory>) -> Rc<dyn HiddenReader> {
     Rc::new(DexNav::new(memory))
 }
 
@@ -211,11 +211,15 @@ pub(crate) struct Given {
     pub clock: Option<Rc<dyn Fn() -> f64>>,
     /// `[pa3ds.extras] hidden_items`; None is `HIDDEN_OFF`.
     pub extras_hidden_items: Option<&'static str>,
+    pub parts: IndexMap<i64, Vec<i64>>,
+    pub part_data: IndexMap<i64, Vec<u8>>,
+    /// Python's `whole` keyword, the game's field: None is the places in `parts`.
+    pub whole: Option<HashSet<i64>>,
 }
 
 /// A field reader of `game`, the ROM's words, chunks, `shared` and `natives` furniture and
 /// `teleports` given, the shipped table's `tiles` and `furniture_words`, and `[pa3ds.extras]
-/// hidden_items`.
+/// hidden_items`; the places in `parts` listed whole unless `whole` says otherwise.
 pub(crate) fn field_reader(memory: Rc<FakeMemory>, given: Given, game: Game) -> Rc<FieldReader> {
     let Given {
         words,
@@ -236,7 +240,14 @@ pub(crate) fn field_reader(memory: Rc<FakeMemory>, given: Given, game: Game) -> 
         matrices,
         clock,
         extras_hidden_items,
+        parts,
+        part_data,
+        whole,
     } = given;
+    let game = Game {
+        whole: whole.unwrap_or_else(|| parts.keys().copied().collect()),
+        ..game
+    };
     let text = GameText {
         pc: words.get(&PC_KIND).cloned(),
         streets: streets.map(|streets| Rc::new(Streets(streets)) as Rc<dyn StreetSource>),
@@ -256,6 +267,8 @@ pub(crate) fn field_reader(memory: Rc<FakeMemory>, given: Given, game: Game) -> 
         shared,
         natives,
         teleports,
+        parts,
+        part_data,
         ..GameText::default()
     };
     FieldReader::new(
@@ -843,6 +856,30 @@ fn test_the_bike_is_told_from_a_pokemon_by_what_the_player_moves_as() -> Result<
     Ok(())
 }
 
+/// or_which_bike (spike 271): switching bikes in the Safari Zone, +0x59
+/// went 3, 2, 3, 2; 2 all through Jagged Pass on the Mach Bike, 3 to 6 through the Acro Bike's
+/// tricks. Not known off the bike, nor in X, whose rides were not read.
+#[test]
+fn test_which_bike_is_ridden_is_the_models_ride() -> Result<()> {
+    let ride = |form: i64, ride: u8| -> (Vec<u8>, Option<i64>) {
+        let mut head = vec![0u8; mmodel::HEAD as usize];
+        head[mmodel::RIDING as usize] = 0x21;
+        head[mmodel::RIDING as usize + 1] = 0x03;
+        head[mmodel::RIDE as usize] = ride;
+        (head, Some(form))
+    };
+    let (head, form) = ride(2, 2);
+    assert_eq!(mmodel::acro(&head, form)?, Some(false));
+    for one in [3, 4, 5, 6] {
+        let (head, form) = ride(2, one);
+        assert_eq!(mmodel::acro(&head, form)?, Some(true), "ride {one}");
+    }
+    let (head, form) = ride(0, 7);
+    assert_eq!(mmodel::acro(&head, form)?, None); // surfing
+    assert_eq!(mmodel::acro(&ride(2, 3).0, None)?, None);
+    Ok(())
+}
+
 #[test]
 fn test_nothing_is_said_before_a_sweep() -> Result<()> {
     assert!(Town::new().reader.poll()?.is_none());
@@ -1128,6 +1165,60 @@ fn test_warps_side_by_side_into_one_zone_are_one_exit_and_one_place_on_a_cell_on
             (Some(BEDROOM), (98, 171), (1, 1)),
         ]
     );
+    Ok(())
+}
+
+/// Spike 266: the Team Flare Secret HQ's lift has a warp into the HQ and one up to Geosenge Town
+/// on its doorway, and its panel's script moves one off as it sets work 0x4149, 1 down and 0 up.
+/// Both were listed at the doorway; one is, the one the work holds, and both before a sweep has
+/// found the works.
+#[test]
+fn test_a_lifts_warps_on_one_cell_are_listed_as_its_work_has_the_car() -> Result<()> {
+    let mut town = Town::new();
+    let data = zone_file(&ZoneSpec {
+        warps: &[
+            (BEDROOM, 0x0301, 94, 171, None, None),
+            (HOUSE, 0x0500, 94, 171, None, None),
+        ],
+        info: &town_info(),
+        ..ZoneSpec::default()
+    });
+    town.memory.write(FILE, &data);
+    town.memory
+        .u32(HOLDER + 8, &[0x11 | (data.len() as i64) << 8]);
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given::default(),
+        Game {
+            armed_warps: IndexMap::from([((TOWN, 0), (0x4149, 1)), ((TOWN, 1), (0x4149, 0))]),
+            ..game()
+        },
+    );
+
+    let exits = |town: &Town| -> Result<Vec<Option<i64>>> {
+        Ok(town
+            .r#where()?
+            .of("exits")
+            .into_iter()
+            .filter(|item| item.zone == Some(BEDROOM) || item.zone == Some(HOUSE))
+            .map(|item| item.zone)
+            .collect())
+    };
+    assert_eq!(
+        exits(&town)?.into_iter().collect::<HashSet<_>>(),
+        HashSet::from([Some(BEDROOM), Some(HOUSE)])
+    );
+    town.reader.track(&Found {
+        pages: IndexMap::new(),
+        heap: IndexMap::from([(EVENT_WORK, EVENT_CLASS.to_string())]),
+        partial: false,
+    })?;
+    assert_eq!(exits(&town)?, [Some(HOUSE)]);
+    town.memory.write(
+        EVENT_WORK + WORKS + (0x4149 - FIRST_WORK) * 2,
+        &1u16.to_le_bytes(),
+    );
+    assert_eq!(exits(&town)?, [Some(BEDROOM)]);
     Ok(())
 }
 
@@ -1603,6 +1694,307 @@ fn test_an_edge_is_the_gap_in_the_border() -> Result<()> {
         edges(&Town::new())?,
         [((99, 159), (3, 1), EDGE_SOURCE | ROUTE << 16)]
     );
+    Ok(())
+}
+
+/// ADR-0042: each quarter of the Safari Zone listed six or seven gaps into the next, all
+/// "Safari Zone"; into another part of the player's own place the gaps are one exit, at its
+/// nearest, while into another place each gap stays its own.
+#[test]
+fn test_the_gaps_into_the_next_part_of_one_place_are_one_way_in() -> Result<()> {
+    let gaps = [(84, 86), (99, 102)];
+    let mut town = Town::with(false, 5, 7);
+    town.block(TOWN_BLOCK, TOWN_CHUNK, (80, 160), &border_with(160, &gaps));
+    town.block(
+        ROUTE_BLOCK,
+        ROUTE_CHUNK,
+        (80, 120),
+        &border_with(159, &gaps),
+    );
+    let mut cells: Vec<(i64, i64)> = edges(&town)?.iter().map(|&(cell, _, _)| cell).collect();
+    cells.sort();
+    assert_eq!(cells, [(84, 159), (99, 159)]);
+    town.memory.u16(TABLE + ROUTE * INFO_SIZE + INFO_NAME, 170);
+    let one: Vec<Interactable> = town
+        .r#where()?
+        .of("exits")
+        .into_iter()
+        .filter(|item| item.kind == "edge")
+        .collect();
+    let got: Vec<(Vec<(i64, i64)>, i64)> =
+        one.iter().map(|item| (item.cells(), item.source)).collect();
+    assert_eq!(
+        got,
+        [(
+            vec![(84, 159), (85, 159), (99, 159), (100, 159), (101, 159)],
+            EDGE_SOURCE | ROUTE << 16
+        )]
+    );
+    assert_eq!(one[0].nearest((101, 170)), (101, 159));
+    Ok(())
+}
+
+/// ADR-0042: the game builds only the zone the player is in, and two quarters of the Safari
+/// Zone away the Mega Stone was not listed (or_safari_zone_multizone_pathfinding). The route is
+/// the town's other part here: its people and item balls come out of its records in the ROM,
+/// told by their records as their models would be; a ball picked up is left out by the flag its
+/// script names (spike 269), and every ball while the save's flags are not found.
+#[test]
+fn test_a_place_in_parts_lists_the_other_parts_things_out_of_the_rom() -> Result<()> {
+    let route = zone_file(&ZoneSpec {
+        npcs: &[
+            (mmodel::ITEM_BALL, 95, 140, 0x5AB, None),
+            (mmodel::ITEM_BALL, 97, 140, 0x5AC, None),
+            (0x119, 90, 130, 0x227, None),
+        ],
+        ..ZoneSpec::default()
+    });
+    let mut town = Town::new();
+    let both = vec![TOWN, ROUTE];
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given {
+            parts: IndexMap::from([(TOWN, both.clone()), (ROUTE, both.clone())]),
+            part_data: IndexMap::from([(ROUTE, route)]),
+            ..Given::default()
+        },
+        Game {
+            hidden: Some(dex_nav),
+            ..game()
+        },
+    );
+    town.memory.u16(TABLE + ROUTE * INFO_SIZE + INFO_NAME, 170);
+
+    let theirs = |town: &Town| -> Result<Vec<(String, (i64, i64), Option<(i64, i64)>)>> {
+        let mut out: Vec<(String, (i64, i64), Option<(i64, i64)>)> = town
+            .r#where()?
+            .interactables
+            .iter()
+            .filter(|item| item.record.is_some_and(|record| record.0 == ROUTE))
+            .map(|item| (item.kind.clone(), item.cell, item.record))
+            .collect();
+        out.sort();
+        Ok(out)
+    };
+
+    assert_eq!(
+        theirs(&town)?,
+        [("person".to_string(), (90, 130), Some((ROUTE, 2)))]
+    );
+    town.reader.track(&Found {
+        pages: IndexMap::new(),
+        heap: IndexMap::from([(EVENT_WORK, EVENT_CLASS.to_string())]),
+        partial: false,
+    })?;
+    town.memory
+        .write(EVENT_WORK + FLAGS + 0x5AC / 8, &[(1 << (0x5AC % 8)) as u8]);
+    assert_eq!(
+        theirs(&town)?,
+        [
+            ("item ball".to_string(), (95, 140), Some((ROUTE, 0))),
+            ("person".to_string(), (90, 130), Some((ROUTE, 2)))
+        ]
+    );
+    let ball = town
+        .r#where()?
+        .interactables
+        .into_iter()
+        .find(|item| item.cell == (95, 140))
+        .unwrap();
+    let edges: Vec<Option<i64>> = town
+        .r#where()?
+        .of("exits")
+        .iter()
+        .filter(|item| item.kind == "edge")
+        .map(|item| item.zone)
+        .collect();
+    assert_eq!(edges, [Some(ROUTE)]);
+    // The game builds the ball's model once the player is in its part: the same thing, by its
+    // record, whatever slot it is in, and listed once.
+    town.model(4, ROUTE, 0, mmodel::ITEM_BALL, (95, 140));
+    let built: Vec<Interactable> = town
+        .r#where()?
+        .interactables
+        .into_iter()
+        .filter(|item| item.cell == (95, 140))
+        .collect();
+    assert_eq!(
+        built.iter().map(|item| item.key()).collect::<Vec<_>>(),
+        [ball.key()]
+    );
+    assert_ne!(built[0].source, ball.source);
+    Ok(())
+}
+
+/// ADR-0042 (2026-11-01): listed whole, Routes 119, 120 and 123 slowed every key, and
+/// nothing there needs a way out of a part and back; only the Safari Zone is listed whole
+/// (`Game.whole`). Another place in parts lists the player's own part, and the gaps into the next
+/// as one exit, as before.
+#[test]
+fn test_a_place_in_parts_not_listed_whole_lists_a_part_at_a_time() -> Result<()> {
+    let route = zone_file(&ZoneSpec {
+        npcs: &[(0x119, 90, 130, 0x227, None)],
+        ..ZoneSpec::default()
+    });
+    let mut town = Town::new();
+    let both = vec![TOWN, ROUTE];
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given {
+            parts: IndexMap::from([(TOWN, both.clone()), (ROUTE, both.clone())]),
+            part_data: IndexMap::from([(ROUTE, route)]),
+            whole: Some(HashSet::new()),
+            ..Given::default()
+        },
+        Game {
+            hidden: Some(dex_nav),
+            ..game()
+        },
+    );
+    town.memory.u16(TABLE + ROUTE * INFO_SIZE + INFO_NAME, 170);
+    let r#where = town.r#where()?;
+    assert!(
+        !r#where
+            .interactables
+            .iter()
+            .any(|item| item.record.is_some_and(|record| record.0 == ROUTE))
+    );
+    let edges: Vec<Option<i64>> = r#where
+        .of("exits")
+        .iter()
+        .filter(|item| item.kind == "edge")
+        .map(|item| item.zone)
+        .collect();
+    assert_eq!(edges, [Some(ROUTE)]);
+    Ok(())
+}
+
+/// or_no_path (Orion, 2026-11-01): in Southern Route 119 the list held a Kecleon out of the
+/// northern strip's records, whom the game had built no model for there: its zone's script keeps
+/// some of its records unbuilt, by works no record says, and P said "Kecleon in the way" of ways
+/// past it. A part the player has been in lists only the records the game built in it when they
+/// were last there. Here the townsperson is not built, and once the player is on the route the
+/// town's records leave him out.
+#[test]
+fn test_another_parts_people_are_those_the_game_built_there_when_last_seen() -> Result<()> {
+    let town_records = zone_file(&ZoneSpec {
+        npcs: &[
+            (0x119, 91, 175, 0x227, None),
+            (mmodel::ITEM_BALL, 100, 180, 0x51A, None),
+            (PROP_MODEL + 0x4E, 110, 170, 0x205, None),
+        ],
+        ..ZoneSpec::default()
+    });
+    let mut town = Town::new();
+    let both = vec![TOWN, ROUTE];
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given {
+            parts: IndexMap::from([(TOWN, both.clone()), (ROUTE, both.clone())]),
+            part_data: IndexMap::from([
+                (ROUTE, zone_file(&ZoneSpec::default())),
+                (TOWN, town_records),
+            ]),
+            ..Given::default()
+        },
+        Game {
+            hidden: Some(dex_nav),
+            ..game()
+        },
+    );
+    town.memory.u16(TABLE + ROUTE * INFO_SIZE + INFO_NAME, 170);
+    town.memory.u32(POOL + MODEL_STRIDE, &[town.vtable, 0]);
+
+    let people = |town: &Town| -> Result<Vec<Option<(i64, i64)>>> {
+        Ok(town
+            .r#where()?
+            .interactables
+            .iter()
+            .filter(|item| item.category == "people")
+            .map(|item| item.record)
+            .collect())
+    };
+
+    assert_eq!(people(&town)?, []);
+    town.model(0, ROUTE, mmodel::PLAYER_INDEX, 0xAC, (94, 150));
+    for slot in [2, 3] {
+        town.memory
+            .u32(POOL + slot * MODEL_STRIDE, &[town.vtable, 0]);
+    }
+    assert_eq!(people(&town)?, []);
+    Ok(())
+}
+
+/// ADR-0042: the Safari Zone's two southern quarters both keep the item ball at (244, 217),
+/// record 3 in each with one flag, so that whichever is loaded shows it, and it was listed twice
+/// (or_safari_zone). It is one thing, told by the first part's record whichever part's model the
+/// game has built, so guiding keeps it from one part into the other. Here the route keeps the
+/// town's ball, record 1 there and 0 here.
+#[test]
+fn test_a_record_two_parts_keep_is_one_thing_told_by_the_first_parts_record() -> Result<()> {
+    let ball = (mmodel::ITEM_BALL, 100, 180, 0x51A, None);
+    let town_records = zone_file(&ZoneSpec {
+        npcs: &[
+            (0x119, 91, 175, 0x227, None),
+            ball,
+            (PROP_MODEL + 0x4E, 110, 170, 0x205, None),
+        ],
+        ..ZoneSpec::default()
+    });
+    let mut town = Town::new();
+    let order = vec![ROUTE, TOWN];
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given {
+            parts: IndexMap::from([(ROUTE, order.clone()), (TOWN, order.clone())]),
+            part_data: IndexMap::from([
+                (
+                    ROUTE,
+                    zone_file(&ZoneSpec {
+                        npcs: &[ball],
+                        ..ZoneSpec::default()
+                    }),
+                ),
+                (TOWN, town_records),
+            ]),
+            ..Given::default()
+        },
+        Game {
+            hidden: Some(dex_nav),
+            ..game()
+        },
+    );
+    town.memory.u16(TABLE + ROUTE * INFO_SIZE + INFO_NAME, 170);
+    town.reader.track(&Found {
+        pages: IndexMap::new(),
+        heap: IndexMap::from([(EVENT_WORK, EVENT_CLASS.to_string())]),
+        partial: false,
+    })?;
+    town.memory.write(EVENT_WORK + FLAGS + 0x51A / 8, &[0]);
+
+    let balls = |town: &Town| -> Result<Vec<(String, String, i64, Option<i64>)>> {
+        Ok(town
+            .r#where()?
+            .interactables
+            .iter()
+            .filter(|item| item.cell == (100, 180))
+            .map(|item| item.key())
+            .collect())
+    };
+
+    let built = balls(&town)?;
+    assert_eq!(
+        built,
+        [(
+            "items".to_string(),
+            "item ball".to_string(),
+            (ROUTE << 16) << 32,
+            None
+        )]
+    );
+    // Out of the town's part, where the game has built neither, the route's record says it.
+    town.memory.u32(POOL + 2 * MODEL_STRIDE, &[town.vtable, 0]);
+    assert_eq!(balls(&town)?, built);
     Ok(())
 }
 
@@ -2779,9 +3171,9 @@ fn test_a_drop_is_not_walked_off_but_by_its_ladder() -> Result<()> {
     town.memory
         .u32(HOLDER + 8, &[0x11 | (data.len() as i64) << 8]);
     let ground = town.reader.ground(&town.r#where()?)?;
-    assert!(!ground.joined((94, 170), (94, 171)) && !ground.joined((94, 171), (94, 170)));
-    assert!(ground.joined((95, 170), (95, 171)) && ground.joined((95, 171), (95, 170)));
-    assert!(ground.joined((94, 170), (95, 170)));
+    assert!(!ground.joined((94, 170), (94, 171))? && !ground.joined((94, 171), (94, 170))?);
+    assert!(ground.joined((95, 170), (95, 171))? && ground.joined((95, 171), (95, 170))?);
+    assert!(ground.joined((94, 170), (95, 170))?);
     Ok(())
 }
 
@@ -3204,6 +3596,94 @@ fn ramp_terrain(streets: Option<rail::Streets>) -> Terrain {
         Some(Rc::new(|_number| Ok(None)) as FarMatrices),
         streets,
     )
+}
+
+/// The ROM's map chunks for one chunk, file 0: Route 119's north bridge (or_no_path), the
+/// ground open along z 8 at 189 from x 0 to 3 and from 13 to 16, and between them the bank at 126
+/// on the ground's floor, under the bridge's deck at 189 on a floor of its own.
+///
+/// Python's `BridgeChunks` class; here its ground and deck, which `bridge_terrain` hands the
+/// terrain as its methods would be.
+fn bridge_chunks() -> (Floor, Floor) {
+    let cells: Vec<(i64, i64)> = (0..CHUNK * CHUNK).map(|i| (i % CHUNK, i / CHUNK)).collect();
+    let row: HashSet<(i64, i64)> = (0..17).map(|x| (x, 8)).collect();
+    let deck: HashSet<(i64, i64)> = (4..13).map(|x| (x, 8)).collect();
+    let words = |open: &HashSet<(i64, i64)>| -> Vec<i64> {
+        cells
+            .iter()
+            .map(|cell| {
+                if open.contains(cell) {
+                    0x20
+                } else {
+                    0x01000021
+                }
+            })
+            .collect()
+    };
+    (
+        Floor {
+            words: words(&row),
+            heights: cells
+                .iter()
+                .map(|cell| {
+                    if !row.contains(cell) {
+                        None
+                    } else if deck.contains(cell) {
+                        Some(126.0)
+                    } else {
+                        Some(189.0)
+                    }
+                })
+                .collect(),
+            ramp: false,
+        },
+        Floor {
+            words: words(&deck),
+            heights: cells
+                .iter()
+                .map(|cell| deck.contains(cell).then_some(189.0))
+                .collect(),
+            ramp: false,
+        },
+    )
+}
+
+/// or_no_path (Orion, 2026-11-01): Route 119's north bridge is a deck at 189 over a bank at
+/// 126, the ground at 189 at both its ends. Read on the floor nearest a player at 137 on the
+/// route below, the bank was a drop of 63 from the ground at both ends, and nothing past the
+/// bridge was reached. A drop is one on every floor of its cells now, and which floor a step goes
+/// onto is the ground's: none along one floor rising more than a stair's step, up off the bank.
+#[test]
+fn test_a_deck_level_with_the_ground_is_no_drop_wherever_the_player_stands() -> Result<()> {
+    let (ground, deck) = bridge_chunks();
+    let (cells, heights) = (ground.words.clone(), ground.heights.clone());
+    let floors = vec![ground, deck];
+    let terrain = Terrain::new(
+        Some(Rc::new(move |_file| Ok(Some(cells.clone()))) as FarCells),
+        Some(Rc::new(move |_file| Ok(floors.clone())) as FarFloors),
+        Some(Rc::new(move |_file| Ok(Some(heights.clone()))) as FarHeights),
+        Some(Rc::new(|_number| Ok(None)) as FarMatrices),
+        None,
+    );
+    *terrain.files.borrow_mut() = (1, Rc::new(vec![0]));
+    assert!(terrain.cliffs(&IndexMap::new())?.is_empty());
+    let far = terrain.far(0, 0)?.expect("the chunk");
+    let laid = Chunk {
+        floors: far.floors.clone(),
+        ..(*terrain.flattened(&far, None, false)?).clone()
+    };
+    let ground = Ground {
+        chunks: vec![Rc::new(laid)],
+        stacked: terrain.stacked(&|| Ok(Vec::new()))?,
+        level: Some(137.0),
+        ..Ground::default()
+    };
+    let way = ground.find((0, 8), &goals_of(&[((16, 8), None)]), "", None, false, None)?;
+    let way = way.expect("a way over the bridge");
+    let walked: HashSet<i64> = ground.walked(&way)?[4..13].iter().copied().collect();
+    assert_eq!(walked, HashSet::from([1]));
+    assert_eq!(ground.climb(0, (4, 8), (3, 8))?, None);
+    Ok(())
 }
 
 /// x_tower_of_mastery (spike 248): the Tower of Mastery's ramp winds up round the ring of
@@ -4029,6 +4509,30 @@ fn test_a_slope_is_one_thing_and_a_rail_is_listed_at_its_ends() -> Result<()> {
     Ok(())
 }
 
+/// The Safari Zone's four zones split its rails, and a zone's rails alone were the ground's:
+/// P led the player along a rail to the next zone's edge and said "then can't continue", and an
+/// end was listed where the rail crossed it (or_safari_zone, spike 267). A rail from the town
+/// north into Route 101 is the ground's all along, and listed at its own end in the town.
+#[test]
+fn test_a_rail_into_the_next_zone_is_one_rail() -> Result<()> {
+    let rail: Vec<((i64, i64), i64)> = (150..170).map(|z| ((100, z), 0x6D000021)).collect();
+    let mut town = Town::new();
+    town.block_tiles(TOWN_BLOCK, TOWN_CHUNK, (80, 160), &border(160), &rail);
+    town.block_tiles(ROUTE_BLOCK, ROUTE_CHUNK, (80, 120), &border(159), &rail);
+    let r#where = town.r#where()?;
+    let bike: Vec<(i64, i64)> = r#where.of("bike").iter().map(|item| item.cell).collect();
+    assert_eq!(bike, [(100, 169)]);
+    let rails: HashSet<(i64, i64)> = town
+        .reader
+        .ground(&r#where)?
+        .rails
+        .keys()
+        .copied()
+        .collect();
+    assert_eq!(rails, rail.iter().map(|&(cell, _)| cell).collect());
+    Ok(())
+}
+
 /// Spike 164: Route 128's dive spots were not listed. A patch of deep water is one exit, at its own
 /// cell nearest the player: its biggest is a diagonal band, whose box is mostly plain sea.
 #[test]
@@ -4069,6 +4573,7 @@ fn route_9(smashes: &[i64]) -> Rides {
         stops: HashSet::from([0x31]),
         mounts: HashSet::from([0x100F]),
         smashes: smashes.iter().copied().collect(),
+        body: 0,
     }
 }
 
@@ -4220,8 +4725,8 @@ fn test_a_ramps_side_is_never_stepped_across_on_foot() -> Result<()> {
         },
     );
     let ground = town.reader.ground(&town.r#where()?)?;
-    assert!(!ground.joined((94, 175), (95, 175)) && !ground.joined((95, 175), (94, 175)));
-    assert!(ground.joined((94, 175), (93, 175)) && ground.joined((94, 175), (94, 176)));
+    assert!(!ground.joined((94, 175), (95, 175))? && !ground.joined((95, 175), (94, 175))?);
+    assert!(ground.joined((94, 175), (93, 175))? && ground.joined((94, 175), (94, 176))?);
     Ok(())
 }
 

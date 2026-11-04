@@ -417,7 +417,7 @@ impl SunProfile {
             return Ok(());
         }
         *self.place.borrow_mut() = Some(name.clone());
-        self.screen_announcer.borrow_mut().place(&name);
+        self.screen_announcer.borrow_mut().place(&name, None);
         Ok(())
     }
 }
@@ -723,6 +723,11 @@ impl Profile for SunProfile {
     /// screen, as in ORAS.
     fn sweep_wanted(&self) -> Result<bool> {
         Ok(self.battle.borrow_mut().sweep_wanted())
+    }
+
+    /// Never: nothing of Sun and Moon's is timed so finely.
+    fn sweep_held(&self) -> bool {
+        false
     }
 
     /// Answer a navigation key, by name. In a phase of its own, so the field's burst of heads

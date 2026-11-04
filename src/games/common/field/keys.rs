@@ -3,8 +3,8 @@
 //! something only while one screen runs (`DEFAULT_CONTEXTS`).
 //!
 //! Bound by:
-//! - ADR-0009: touch mode's drag is Shift alone's, and the player's to bind to no key by default;
-//!   Berry Picker's berries and Pokémon are a key each.
+//! - ADR-0009: touch mode's drag is a key like any other, Shift alone as it ships, and Shift drags
+//!   nothing once it is bound elsewhere; Berry Picker's berries and Pokémon are a key each.
 //! - ADR-0022: the navigation keys by mode, list, direction and touch, rebindable in `keys.toml`; a
 //!   context's keys are taken only while its screen runs.
 
@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 
 use indexmap::IndexMap;
 
+use crate::core::keys::SHIFT;
 use crate::games::common::touch::{DRAG, ROW_NEXT, ROW_PREVIOUS, TAP};
 
 pub const LIST: &str = "list";
@@ -125,8 +126,11 @@ pub const BERRIES: [&str; 7] = [
 /// Berry Picker's three Pokémon, a key each, in the game's own order of them, in which each keeps
 /// its place all round wherever it pops up (spike 262): given the berry picked up.
 pub const POKEMON: [&str; 3] = ["first pokemon", "second pokemon", "third pokemon"];
+/// Head It's three Pokémon, a key each, by where each stands all round: tapped, to head the ball
+/// falling at it (Orion, 2026-10-31; `head_it.HeadItKeys`).
+pub const HEADERS: [&str; 3] = ["left pokemon", "middle pokemon", "right pokemon"];
 
-pub const EXPLAINED: [(&str, &str); 5] = [
+pub const EXPLAINED: [(&str, &str); 7] = [
     (
         ENEMY_SIDE,
         "The enemy's Pokémon are said in the order the battle places them. In a horde of five that \
@@ -143,6 +147,12 @@ pub const EXPLAINED: [(&str, &str); 5] = [
         "Touches the button touch mode last said, and nothing else.",
     ),
     (
+        DRAG,
+        "In Pokémon-Amie, picks up the button touch mode last said to drag it, held or pressed \
+         twice as the drag setting says. \"shift\" is Shift alone; bound to another key, Shift \
+         drags nothing.",
+    ),
+    (
         BERRIES[0],
         "In Berry Picker, picks up a berry on the tree, the first, second and on in the game's own \
          order, left to right; a Pokémon's key then gives it, and another berry's key picks that \
@@ -152,6 +162,11 @@ pub const EXPLAINED: [(&str, &str); 5] = [
         POKEMON[0],
         "In Berry Picker, gives the berry picked up to one of the round's three Pokémon, in the \
          game's own order of them; with none picked up, says what it wants.",
+    ),
+    (
+        HEADERS[0],
+        "In Head It, taps the Pokémon standing on the left, in the middle or on the right, to head \
+         the ball falling at it.",
     ),
 ];
 
@@ -177,8 +192,10 @@ fn keys(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
 /// battle again and shift and R the enemy's (2026-09-29). The apostrophe steps on to touch mode
 /// after direction mode (Orion, 2026-10-02; it was shift and T for a day), where J and L walk the
 /// bottom screen's buttons, I and O a row at a time, K says the one chosen again and U taps it.
-/// Shift alone drags it, in Pokémon-Amie, and no key is bound to it (`UNBOUND`): Shift and U did
-/// from 2026-10-26 to 2026-10-29, when Shift alone took its place (Orion, ADR-0009).
+/// Shift alone drags it, in Pokémon-Amie: Shift and U did from 2026-10-26 to 2026-10-29, when Shift
+/// alone took its place (Orion, ADR-0009), and from 2026-11-01 Shift alone is drag's key as any
+/// other key is an action's, so a player who binds drag elsewhere has Shift drag nothing (Orion:
+/// players who never read of a key added beside it were left with Shift).
 /// C says the player's cell and alt and P stops guiding (2026-10-10), and shift and C the cells of
 /// the thing chosen (Orion, 2026-10-15). All of these are the player's to change in
 /// `<pa3ds>\user\keys.toml`.
@@ -242,6 +259,7 @@ pub static DEFAULT_BINDINGS: LazyLock<Bindings> = LazyLock::new(|| {
                 ("o", ROW_NEXT),
                 ("k", ITEM_READ),
                 ("u", TAP),
+                (SHIFT, DRAG),
                 ("[", CATEGORY_PREVIOUS),
                 ("]", CATEGORY_NEXT),
                 ("'", MODE_TOGGLE),
@@ -261,10 +279,6 @@ pub static DEFAULT_BINDINGS: LazyLock<Bindings> = LazyLock::new(|| {
         ),
     ])
 });
-
-/// The actions a player may bind that no key does by default: touch mode's drag, which Shift alone
-/// does, for a player who would rather hold or tap a key of their own (Orion, 2026-10-29).
-pub const UNBOUND: [&str; 1] = [DRAG];
 
 /// Every key bound in any mode: what the hook keeps from the emulator.
 pub fn bound_keys(bindings: &Bindings) -> HashSet<String> {
@@ -288,6 +302,8 @@ pub fn drag_keys(bindings: &Bindings) -> HashSet<String> {
 
 /// Pokémon-Amie's Berry Picker while it runs: `[pa3ds.amie.berry_picker]` in the keys file.
 pub const BERRY_PICKER: &str = "amie.berry_picker";
+/// Pokémon-Amie's Head It while it runs: `[pa3ds.amie.head_it]` in the keys file.
+pub const HEAD_IT: &str = "amie.head_it";
 
 /// Context -> key -> action: keys that mean something only while one screen runs, in every mode,
 /// and are taken from the emulator only then, so a key that is a button of Azahar's elsewhere stays
@@ -296,7 +312,8 @@ pub type Contexts = IndexMap<String, IndexMap<String, String>>;
 
 /// The number row in Berry Picker: 1 to 7 the berries, which no difficulty has more of, and 8, 9
 /// and 0 the Pokémon (Orion, 2026-10-29), for a player who would rather not walk to each with touch
-/// mode's keys, which still drag there as ever.
+/// mode's keys, which still drag there as ever. In Head It 8, 9 and 0 the Pokémon too, left to right
+/// (Orion, 2026-10-31), none of them a button of Azahar's as it ships.
 pub static DEFAULT_CONTEXTS: LazyLock<Contexts> = LazyLock::new(|| {
     let mut keys: IndexMap<String, String> = BERRIES
         .iter()
@@ -306,7 +323,17 @@ pub static DEFAULT_CONTEXTS: LazyLock<Contexts> = LazyLock::new(|| {
     keys.insert("8".to_string(), POKEMON[0].to_string());
     keys.insert("9".to_string(), POKEMON[1].to_string());
     keys.insert("0".to_string(), POKEMON[2].to_string());
-    IndexMap::from([(BERRY_PICKER.to_string(), keys)])
+    IndexMap::from([
+        (BERRY_PICKER.to_string(), keys),
+        (
+            HEAD_IT.to_string(),
+            IndexMap::from([
+                ("8".to_string(), HEADERS[0].to_string()),
+                ("9".to_string(), HEADERS[1].to_string()),
+                ("0".to_string(), HEADERS[2].to_string()),
+            ]),
+        ),
+    ])
 });
 
 /// The keys a context binds: those the hook takes while its screen runs.
