@@ -32,9 +32,9 @@ use crate::py::{self, Error, Log, Result};
 pub const ICE_REACH: i64 = 3;
 
 /// What a leg a current in the sea carries the player along is said with, a run of them as one
-/// by where it leaves the player: "Surf 3 south, ride the current 28 west 4 north" (spike 208); Orion
-/// asked for "ride the current" over "current", which sounded wrong (2026-10-13). The game names no
-/// such thing.
+/// by where it leaves the player: "Surf 3 south, ride the current 28 west 4 north" (spike 208);
+/// "ride the current" was asked for over "current", which sounded wrong (2026-10-13). The game
+/// names no such thing.
 pub const CURRENT: &str = "ride the current";
 
 /// What a leg down a climbing wall's slide is said with, "slide 5 south": in Cyllage Gym the player
@@ -764,8 +764,8 @@ fn sides(item: &Interactable, push: Option<&str>) -> HashSet<&'static str> {
 }
 
 /// `goals` kept to those faced the ways in `sides`: beside a boulder, facing it is the way it
-/// is pushed from there (Orion, 2026-10-11: P left him south of a boulder that moves only
-/// east). All of them where none of those is open.
+/// is pushed from there (P left the player south of a boulder that moves only east). All of
+/// them where none of those is open.
 fn aimed(
     goals: IndexMap<Cell, Option<&'static str>>,
     sides: &HashSet<&'static str>,
@@ -812,6 +812,22 @@ fn reached(
     ground.ends_at(item, end, walked[0])
 }
 
+/// `ground` for a way to `item`: to a big boulder, a way round it. Where Strength walks
+/// through a boulder on the way to something past it, a way through this one to its far side
+/// leaves the boulder pushed ahead of the player, and no side to push it from: Shift and P said
+/// "to push east: Strength 2 west, 1 west" from a boulder's east side, on a path it fills
+/// (or_boulder_pathfinding_glitch).
+fn round_it(ground: Ground, item: &Interactable) -> Ground {
+    if item.pushes.is_none() {
+        return ground;
+    }
+    let mut shoves = ground.shoves.clone();
+    for cell in item.cells() {
+        shoves.insert(cell, HashSet::new());
+    }
+    Ground { shoves, ..ground }
+}
+
 /// The way P finds to a thing, before it is said (`Guide._way`).
 struct Way {
     /// The ground it was found on.
@@ -853,7 +869,7 @@ fn left(guidance: &Guidance, at: i64, r#where: &Field) -> Result<String> {
 /// Each leg of `path` that ends in another place than it starts in, by its end, with what
 /// the game calls that place. From Verdanturf Town's east end the way to its houses goes out
 /// onto Route 117 and back, and said bare, "10 east" led the player out of the town with no
-/// word of why (or_pathfinding_through_multiple_entrances; Orion, 2026-10-24, asked for "10
+/// word of why (or_pathfinding_through_multiple_entrances); asked for instead: "10
 /// east into Route 117, ..., 23 west into Verdanturf Town"). Two zones of one place, as Route
 /// 119's, are one place.
 fn crossings(
@@ -896,7 +912,7 @@ fn crossings(
 /// 239). A run of legs a current, a grind rail or a belt carries the player along is said as one,
 /// by where it leaves them (`CARRIED`). A leg into another place says it (`_crossings`). The way
 /// is said as far as its first vine, then how many more it rides: up Coumarine Gym, every
-/// press said all 17 vines and the legs between, again at each step (Khai, 2026-10-26). So is
+/// press said all 17 vines and the legs between, again at each step. So is
 /// a way through Laverre Gym's teleporters, "6 north, teleporter, then 3 more teleporters".
 fn spoken(legs: &[Leg], r#where: &Field, crossings: &IndexMap<i64, String>) -> Result<String> {
     if let Some(heading) = r#where.heading {
@@ -1111,6 +1127,43 @@ impl Guide {
         found
     }
 
+    /// The ways a big boulder can be pushed that the player can get to the side of, without
+    /// going through it: from the east side of a boulder filling a path, "moveable west", though
+    /// it would move east too for someone west of it (or_boulder_pathfinding_glitch). Every way
+    /// it moves where they can get to no side of it, or no way can be found here.
+    pub fn pushes(
+        &self,
+        r#where: &Field,
+        item: &Interactable,
+    ) -> Result<Vec<(&'static str, bool)>> {
+        let ways = item.pushes.clone().unwrap_or_default();
+        if ways.is_empty() || !self.routes || r#where.on_rail || r#where.steer.is_some() {
+            return Ok(ways);
+        }
+        let ground = round_it(self.ground(r#where, true)?, item);
+        let sides = aimed(
+            ground.goals(item)?,
+            &ways.iter().map(|&(way, _)| way).collect(),
+        );
+        let cells: Vec<Cell> = sides.keys().copied().collect();
+        let reached = ground.reached(r#where.cell, &cells)?;
+        let mut open_ways: HashSet<Option<&'static str>> = HashSet::new();
+        for (&cell, &way) in &sides {
+            for &floor in reached.get(&cell).into_iter().flatten() {
+                if ground.ends_at(item, cell, floor)? {
+                    open_ways.insert(way);
+                    break;
+                }
+            }
+        }
+        let open: Vec<(&'static str, bool)> = ways
+            .iter()
+            .copied()
+            .filter(|push| open_ways.contains(&Some(push.0)))
+            .collect();
+        Ok(if open.is_empty() { ways } else { open })
+    }
+
     /// `ways`' walk over the things listed, inside its `try`.
     fn census(
         &mut self,
@@ -1150,7 +1203,7 @@ impl Guide {
     /// (`Ground.ends_at`), and over thin ice Shift and P's own way (`_way`). Only the rotating
     /// doors are not followed, so what lies past them is kept (`Ground.reached`).
     ///
-    /// Orion's, 2026-10-11: in Team Magma's Hideout the list held every teleporter of the place,
+    /// In Team Magma's Hideout the list held every teleporter of the place,
     /// most of them in rooms the player was not in. Walked a cell at a time, any floor of it,
     /// Victory Road's stacked 1F kept all 13 things listed, 8 of them short of Shift and P's
     /// reach (movie47, spike 215).
@@ -1255,8 +1308,8 @@ impl Guide {
     /// in `where`, reached on this ground, and from beside it a way reaching `item` with the
     /// belts as it turns them (`Ground.turned`). In the Poké Ball Factory a Team Flare Grunt
     /// stands on the walkway to the north-east room, and the way there goes by the switch, down to
-    /// the belt it turns, and up the stairs past the room it sets the player down in (Khai,
-    /// 2026-10-29, spike 259).
+    /// the belt it turns, and up the stairs past the room it sets the player down in (spike
+    /// 259).
     fn switch_first(
         &self,
         r#where: &Field,
@@ -1366,7 +1419,7 @@ impl Guide {
         heading: &str,
         push: Option<&str>,
     ) -> Result<Option<Way>> {
-        let ground = self.ground(r#where, hm)?;
+        let ground = round_it(self.ground(r#where, hm)?, item);
         if r#where.on_rail && ground.corridor.is_none() {
             return Ok(None);
         }
@@ -1396,8 +1449,7 @@ impl Guide {
     /// along it; or say why there is nothing to follow. `hm` finds it over water too.
     ///
     /// Where nothing leads there, the way goes as near as the player can get, said with ", then
-    /// can't continue", and "no path" only where nowhere is nearer than where they stand (the
-    /// user, 2026-10-03).
+    /// can't continue", and "no path" only where nowhere is nearer than where they stand.
     ///
     /// `heading` is the way a player who has left the path was walking. A new path that starts
     /// that way is taken quietly, and its next turn said when they reach it: a player who took
@@ -1414,7 +1466,7 @@ impl Guide {
     ///
     /// A big boulder is gone to on a side it is pushed from, the way `push` says where it can be
     /// pushed so and the nearest otherwise, and the way is said with the push: "to push east:
-    /// 3 west, 2 north" (Orion, 2026-10-11).
+    /// 3 west, 2 north".
     ///
     #[allow(clippy::too_many_arguments)]
     pub fn to(
@@ -1678,7 +1730,7 @@ impl Guide {
         let first = first.ok_or_else(|| Error::index("list index out of range"))?;
         if first != heading {
             // Short of the thing, the way goes as near as it can, which the player hears the
-            // end of: they asked for that over "no path" (the user, 2026-10-03).
+            // end of: they asked for that over "no path".
             let mut text = if named {
                 format!("{}, ", (self.label)(item, r#where.zone)?)
             } else {
@@ -1891,8 +1943,8 @@ impl Guide {
 
     /// Within a cell of the way, tell a player who has stopped off the next leg's line, where
     /// a corner would catch them on it, which way to step, "a little west"; and once they come
-    /// within `LINED_UP` of it, moving or not, "lined up" (Orion, 2026-10-11, who lined up by
-    /// sneaking: a gentle tilt of the circle pad moves them a little at a time).
+    /// within `LINED_UP` of it, moving or not, "lined up" (asked for by a player who lined up
+    /// by sneaking: a gentle tilt of the circle pad moves them a little at a time).
     fn line_up(&self, r#where: &Field, guidance: &Rc<RefCell<Guidance>>) -> Result<()> {
         let Some(place) = r#where.place else {
             return Ok(());
@@ -2044,10 +2096,10 @@ impl Guide {
     /// what stops P first is no such step nor anybody.
     ///
     /// In the Cave of Origin P to Steven, across the water, went the other way, to where the
-    /// cave came nearest him as the crow flies, and Orion asked for the way to where Surf is
-    /// needed instead (2026-10-30). In the Safari Zone it said the Acro Bike alone where Surf
-    /// was needed further on, and Orion asked to hear everything the way needs before setting
-    /// out, and who stands in it too (2026-11-01).
+    /// cave came nearest him as the crow flies, and the way to where Surf is needed was asked
+    /// for instead (2026-10-30). In the Safari Zone it said the Acro Bike alone where Surf was
+    /// needed further on, and everything the way needs was asked for before setting out, and
+    /// who stands in it too (2026-11-01).
     #[allow(clippy::type_complexity)]
     fn needs(
         &self,
@@ -2060,7 +2112,7 @@ impl Guide {
         if ground.hm {
             return Ok(None);
         }
-        let hm = self.ground(r#where, true)?;
+        let hm = round_it(self.ground(r#where, true)?, item);
         let mut goals = aimed(hm.goals(item)?, sides);
         let mut way = hm.find(r#where.cell, &goals, heading, Some(item), false, None)?;
         let mut stop: Option<usize> = None;
@@ -2077,6 +2129,10 @@ impl Guide {
         }
         let way = way.unwrap_or_default();
         let cells = pathfind::cells(&way);
+        if item.pushes.is_some() && item.cells().iter().any(|cell| cells.contains(cell)) {
+            // In its own way, a big boulder needs no move: none gets the player past it.
+            return Ok(None);
+        }
         let mut moves: Vec<String> = Vec::new();
         for i in 1..cells.len() {
             if walks(ground, cells[i - 1], cells[i])? {

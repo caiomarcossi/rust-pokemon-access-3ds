@@ -60,6 +60,9 @@ pub struct RomLayout {
     /// The Gym modules holding teleports between places on streets (`maps.rail_teleports`):
     /// X's Anistar City Gym's, `DllUSGymEsper.cro` (spike 264).
     pub gym_modules: Vec<String>,
+    /// The Gym module holding floor strips its switches turn (`maps.gym_floor`): X's
+    /// Snowbelle City Gym's, `DllUSGymIce.cro` (spike 286); None in a game without one.
+    pub turning_floor: Option<String>,
     /// The sound archive, whose footsteps pa3ds plays where the game plays none (`footsteps`);
     /// None in a game whose footsteps are not measured.
     pub sounds: Option<String>,
@@ -113,6 +116,15 @@ pub struct RomLayout {
     /// The text file naming the contest categories and the line they start at: coolness, beauty,
     /// cuteness, cleverness, toughness, as a contest's move icons number them (`textures`).
     pub contest_categories: Option<(i64, i64)>,
+    /// The text file and line of Pokémon-Amie's three numbers: "Affection", "Fullness" and
+    /// "Enjoyment", as its Switch screen labels them (`subscreen.amie`).
+    pub amie_numbers: Option<(i64, i64)>,
+    /// The text file and line of the six stats as Super Training's regimens label them, "HP" to
+    /// "Speed" (`subscreen.super_training`).
+    pub training_stats: Option<(i64, i64)>,
+    /// The text file and line of the two headers over those stats, "Possible base stat increase:"
+    /// and "Base stat increase:".
+    pub training_gains: Option<(i64, i64)>,
     /// The text file and line of a contest's labels of the entrant under its cursor, "Pokémon:"
     /// and "Trainer:" (`oras.screens.contest`).
     pub contest_entrant: Option<(i64, i64)>,
@@ -205,6 +217,7 @@ impl RomLayout {
             protagonists: false,
             chunks: None,
             gym_modules: Vec::new(),
+            turning_floor: None,
             sounds: None,
             cries: None,
             story: IndexMap::new(),
@@ -223,6 +236,9 @@ impl RomLayout {
             battle_models: None,
             categories: None,
             contest_categories: None,
+            amie_numbers: None,
+            training_stats: None,
+            training_gains: None,
             contest_entrant: None,
             contest_conditions: None,
             contest_rivals: None,

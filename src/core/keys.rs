@@ -3,7 +3,7 @@
 //! A low-level keyboard hook (`WH_KEYBOARD_LL`) sees every key before the window it is going to,
 //! and can keep it from getting there. pa3ds keeps the keys it is bound to when the foreground
 //! window is the emulator's, so a key that cycles the map's interactables never reaches the game as
-//! a button: the user's Azahar has I, J, K and L on the C-stick and O on the debug button, and
+//! a button: one player's Azahar has I, J, K and L on the C-stick and O on the debug button, and
 //! rebinding the emulator is designed but unbuilt (ADR-0022). Anywhere else in front, every key
 //! passes through untouched, so nothing typed elsewhere is ever swallowed.
 //!
@@ -23,6 +23,8 @@
 //!   screen reader's modifier is held.
 
 use std::collections::{HashMap, HashSet};
+
+use indexmap::IndexMap;
 
 #[cfg(windows)]
 use std::cell::RefCell;
@@ -69,7 +71,7 @@ pub const VK_CONTROL: i64 = 0x11;
 pub const VK_MENU: i64 = 0x12;
 /// Insert and caps lock, which NVDA takes as its own modifier, and the two Windows keys: a key
 /// pressed while one is held is the screen reader's or Windows's. Insert and R is NVDA's OCR, and
-/// pa3ds took it for R and said the battle's side (Orion, 2026-09-29). Whether one is held is asked
+/// pa3ds took it for R and said the battle's side. Whether one is held is asked
 /// of Windows and of pa3ds's own hook (`track`): NVDA swallows its modifier in its own hook, so
 /// Windows never marks it held, but pa3ds's hook, installed after NVDA's, is called first and sees it
 /// go down and up. Asking Windows alone kept the Windows keys only, and insert and R still reached
@@ -81,8 +83,15 @@ pub const DOWN: i64 = 0x8000;
 /// The process whose window the keys are answered in front of.
 pub const EMULATOR: &str = window::EMULATOR;
 
-/// Keys named by a word, as the keys file writes them, so Enter can be bound.
-pub const NAMED: [(i64, &str); 1] = [(0x0D, "enter")];
+/// Keys named by a word, as the keys file writes them, so Enter and the arrows can be bound: the
+/// arrows by Pokémon-Amie's stylus (`field.keys.STYLUS`).
+pub const NAMED: [(i64, &str); 5] = [
+    (0x0D, "enter"),
+    (0x25, "left"),
+    (0x26, "up"),
+    (0x27, "right"),
+    (0x28, "down"),
+];
 
 /// The OEM virtual keys by the character each carries on a US layout. Windows numbers these
 /// keys by their place, not their character, so on another layout the key in the semicolon's place
@@ -214,15 +223,15 @@ impl Released {
 /// The name to answer for a press, or "" for one that is nobody's.
 ///
 /// Shift falls back: with only `k` bound, shift and k together still read the item, because a
-/// player holding shift from the last thing they typed should not find the key dead. **Ctrl and
-/// alt never fall back**, since ctrl and a letter belongs to whatever is in front — ctrl+c must
-/// reach the emulator even when `c` is pa3ds's. **Nothing is pa3ds's with a key of `ELSEWHERE`
-/// held**, the screen reader's modifier or Windows's.
+/// player holding shift from the last thing they typed should not find the key dead; and with
+/// `ctrl+up` bound, ctrl, shift and up jump Amie's stylus while Shift holds its press (the
+/// jump was dead until Shift was let go). **Ctrl and alt never fall back**, since
+/// ctrl and a letter belongs to whatever is in front — ctrl+c must reach the emulator even when
+/// `c` is pa3ds's. **Nothing is pa3ds's with a key of `ELSEWHERE` held**, the screen reader's
+/// modifier or Windows's.
 pub fn bound<S: AsRef<str>>(
     name: &str,
     keys: impl IntoIterator<Item = S> + Clone,
-    ctrl: bool,
-    alt: bool,
     elsewhere: bool,
 ) -> String {
     if elsewhere {
@@ -232,15 +241,17 @@ pub fn bound<S: AsRef<str>>(
     if has(name) {
         return name.to_string();
     }
-    if ctrl || alt {
-        return String::new();
-    }
-    let bare = name.strip_prefix(&format!("{SHIFT}+")).unwrap_or(name);
-    if has(bare) {
-        bare.to_string()
-    } else {
-        String::new()
-    }
+    let bare = name.replace(&format!("{SHIFT}+"), "");
+    if has(&bare) { bare } else { String::new() }
+}
+
+/// A screen's own action for a press, Shift falling back as `bound` has it, or None.
+pub fn shifted(table: &IndexMap<String, String>, name: &str) -> Option<String> {
+    let name = name.to_lowercase();
+    table
+        .get(&name)
+        .or_else(|| table.get(&name.replace(&format!("{SHIFT}+"), "")))
+        .cloned()
 }
 
 /// Whether a modifier is down *now*. `GetAsyncKeyState` reads the physical keyboard, so
@@ -341,7 +352,7 @@ struct State {
     released: Mutex<Released>,
     /// The keys of the screen running now that has its own (`keyfile`'s contexts), taken besides
     /// `keys` until the runtime says another screen runs: a key that is one of Azahar's buttons
-    /// stays that button everywhere else (Orion, 2026-10-29).
+    /// stays that button everywhere else.
     contextual: Mutex<HashSet<String>>,
     pressed: Mutex<VecDeque<String>>,
     elsewhere: Mutex<HashSet<i64>>,
@@ -349,7 +360,7 @@ struct State {
     /// the hook saw. Keys typed into NVDA's own windows never reach the hook: NVDA runs at a
     /// higher integrity than pa3ds, and Windows calls a hook for no window above its own. So the
     /// change of window is heard too, or a modifier whose release went to an NVDA dialog stays
-    /// held after it closes, until Alt+Tab (Khai, 2026-10-31).
+    /// held after it closes, until Alt+Tab.
     front: AtomicBool,
     /// Whether a key of pa3ds's has been taken with Shift since Shift last came up, or Shift went
     /// down alone in front of the emulator.
@@ -495,7 +506,7 @@ impl State {
                     .chain(lock(&self.contextual).iter())
                     .cloned()
                     .collect();
-                let key = bound(&name, &keys, ctrl, alt, elsewhere);
+                let key = bound(&name, &keys, elsewhere);
                 if !key.is_empty() && front {
                     if lock(&self.released).down(event.vkCode as i64, &key) {
                         if shift {

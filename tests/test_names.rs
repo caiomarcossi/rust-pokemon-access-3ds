@@ -276,7 +276,7 @@ fn test_the_shipped_table_names_a_slot_behind_the_player_and_the_game() {
     assert_eq!(names.place(BED.0, BED.1).as_deref(), Some("Maxie's bed"));
 }
 
-/// Each game's tables name the same things in every language (Orion, 2026-10-14): a word
+/// Each game's tables name the same things in every language: a word
 /// the ROM has none for in one language is pa3ds's own there, as "Nurse" is in English.
 #[test]
 fn test_every_language_names_what_english_does() {
@@ -412,7 +412,7 @@ fn places(path: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// Orion, 2026-10-11: a person editing the file can tell a door from a sign from a boulder,
+/// A person editing the file can tell a door from a sign from a boulder,
 /// where the kind and the number were one sum, Rustboro's warp 3 `0x10:4294967299`.
 #[test]
 fn test_a_place_is_written_map_kind_number() {
@@ -490,6 +490,8 @@ fn test_every_kind_of_slot_has_a_word() {
         things::OPENING_SOURCE,
         things::TELEPORT_SOURCE,
         things::ARROW_SOURCE,
+        things::WATER_SOURCE,
+        things::FALLS_SOURCE,
     ]
     .map(|value| value >> 32)
     .to_vec();

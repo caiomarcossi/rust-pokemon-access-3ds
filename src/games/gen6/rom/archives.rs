@@ -57,12 +57,13 @@ use crate::core::rom::{Rom, lz11};
 use crate::games::common::field::ground::{CUT, ROCK_SMASH, STRENGTH, SURF, WATERFALL};
 use crate::games::common::garc::{garc_files, message_lines, plain, singular};
 use crate::games::common::text::{Token, tokens};
+use crate::games::gen6::field::conveyors::GymFloor;
 use crate::games::gen6::field::rail::Teleport;
 use crate::games::gen6::field::zonedata;
 use crate::games::gen6::rom::doors::{door_facilities, town_rows};
 use crate::games::gen6::rom::layout::{RomLayout, TownFacilities, zone_table};
 use crate::games::gen6::rom::maps::{
-    ChunkSource, MapChunks, StreetSource, Streets, rail_teleports,
+    ChunkSource, MapChunks, StreetSource, Streets, gym_floor, rail_teleports,
 };
 use crate::games::gen6::rom::people::{
     pokemon_models, tagged_species, trainer_classes, trainer_sprites,
@@ -324,6 +325,14 @@ pub struct GameText {
     pub map_places: IndexMap<String, String>,
     /// What the game calls each Secret Base decoration, by its number (`RomLayout.decorations`).
     pub decorations: Vec<String>,
+    /// What the game calls the six stats on Super Training's screens, "HP" to "Speed"
+    /// (`RomLayout.training_stats`); none where they are not read.
+    pub training_stats: Vec<String>,
+    /// The headers over those stats (`RomLayout.training_gains`).
+    pub training_gains: Vec<String>,
+    /// What the game calls Amie's three numbers (`RomLayout.amie_numbers`); none where they are
+    /// not read.
+    pub amie_numbers: Vec<String>,
     /// What the game calls each kind of Poké Puff, in order (`RomLayout.puffs`).
     pub puffs: Vec<String>,
     /// The words before and after the name in what the game calls another player's Secret Base,
@@ -354,6 +363,9 @@ pub struct GameText {
     /// ROM has it: the lines a scene follows (`games.common.scenes`). Left out of the comparison,
     /// as the dataclass leaves it.
     pub lines: IndexMap<String, TextLines>,
+    /// (zone, warp slot) -> what its plate says in a boy's game and in a girl's, around the
+    /// player's name (`plates.home_plates`): Littleroot's two houses.
+    pub homes: IndexMap<(i64, i64), (Vec<String>, Vec<String>)>,
     /// (outdoor zone, furniture index) of every plate that says only a door's name
     /// (`plates.door_signs`).
     pub door_signs: HashSet<(i64, i64)>,
@@ -374,6 +386,9 @@ pub struct GameText {
     /// The teleports the game's Gym modules place on streets (`RomLayout.gym_modules`):
     /// Anistar City Gym's.
     pub rail_teleports: Vec<Teleport>,
+    /// The floor strips a Gym's module turns and what it shuts (`RomLayout.turning_floor`):
+    /// Snowbelle City Gym's.
+    pub gym_floor: Option<GymFloor>,
     /// Zone -> every zone of its place in parts, itself among them (`places_in_parts`).
     pub parts: IndexMap<i64, Vec<i64>>,
     /// A part's zone data file, decompressed: its things are listed from the other parts of its
@@ -417,12 +432,16 @@ impl PartialEq for GameText {
             && self.caught == other.caught
             && self.map_places == other.map_places
             && self.decorations == other.decorations
+            && self.training_stats == other.training_stats
+            && self.training_gains == other.training_gains
+            && self.amie_numbers == other.amie_numbers
             && self.base_names == other.base_names
             && self.bike == other.bike
             && self.acro == other.acro
             && self.species == other.species
             && self.forms == other.forms
             && self.items == other.items
+            && self.homes == other.homes
             && self.door_signs == other.door_signs
             && self.shared == other.shared
             && self.natives == other.natives
@@ -461,6 +480,9 @@ impl Default for GameText {
             caught: HashSet::new(),
             map_places: IndexMap::new(),
             decorations: Vec::new(),
+            training_stats: Vec::new(),
+            training_gains: Vec::new(),
+            amie_numbers: Vec::new(),
             puffs: Vec::new(),
             base_names: Vec::new(),
             goods: Vec::new(),
@@ -472,6 +494,7 @@ impl Default for GameText {
             zone_table: Vec::new(),
             items: Vec::new(),
             lines: IndexMap::new(),
+            homes: IndexMap::new(),
             door_signs: HashSet::new(),
             shared: IndexMap::new(),
             natives: IndexMap::new(),
@@ -479,6 +502,7 @@ impl Default for GameText {
             gates: IndexMap::new(),
             teleports: IndexMap::new(),
             rail_teleports: Vec::new(),
+            gym_floor: None,
             parts: IndexMap::new(),
             part_data: IndexMap::new(),
         }
@@ -785,6 +809,8 @@ impl GameText {
         let conditions = lines_from(layout.conditions)?;
         let natives = plates::native_furniture(&read)?;
         let gates = plates::gate_names(&read, &table)?;
+        // Read before `outside` is moved into the text, where Python's reads it in the call.
+        let homes = plates::home_plates(&read, &table, &lines_of(story.clone()), &outside)?;
         let mut parts: IndexMap<i64, Vec<i64>> = IndexMap::new();
         if let Some(matrices) = &layout.matrices {
             match rom
@@ -858,6 +884,9 @@ impl GameText {
             caught: layout.caught.clone(),
             contest_categories: lines_from(layout.contest_categories)?,
             contest_entrant: py::slice(&lines_from(layout.contest_entrant)?, 0, 2).to_vec(),
+            amie_numbers: py::slice(&lines_from(layout.amie_numbers)?, 0, 3).to_vec(),
+            training_stats: py::slice(&lines_from(layout.training_stats)?, 0, 6).to_vec(),
+            training_gains: py::slice(&lines_from(layout.training_gains)?, 0, 2).to_vec(),
             contest_rivals: match layout.contest_rivals {
                 Some(file) => halves(&lines_of_file(&story, file)?),
                 None => Vec::new(),
@@ -916,11 +945,13 @@ impl GameText {
             ]),
             door_signs,
             shared: plates::shared_furniture(&natives),
+            homes,
             natives,
             gates,
             title: rom.title(language)?,
             teleports: plates::teleports(&read, teleporting)?,
             rail_teleports: rail_teleports_of(rom, layout)?,
+            gym_floor: gym_floor_of(rom, layout)?,
             parts,
             part_data,
         };
@@ -964,6 +995,13 @@ impl GameText {
         self.doors.get(&(zone, slot)).cloned()
     }
 
+    /// What the plate beside a house's door says in the player's game, the player's own
+    /// name in it, or None where it has none.
+    pub fn home(&self, zone: i64, slot: i64, girl: bool, name: &str) -> Option<String> {
+        let (boy, girls) = self.homes.get(&(zone, slot))?;
+        Some(if girl { girls } else { boy }.join(name))
+    }
+
     /// The street of Lumiose's this zone's warp comes out on, or None.
     pub fn street(&self, zone: i64, slot: i64) -> Option<String> {
         self.street_to.get(&(zone, slot)).cloned()
@@ -978,7 +1016,7 @@ impl GameText {
 
     /// What the game calls a Pokémon in a form: the form's own name where it holds the
     /// species' ("Mega Latios"), the form's before the species' where it does not ("Primal
-    /// Reversion Groudon", as most of the game's own put the form first; Orion, 2026-10-16),
+    /// Reversion Groudon", as most of the game's own put the form first),
     /// the species' alone for a first form or one the game gives no name of its own; None for
     /// no species.
     pub fn pokemon(&self, species: i64, form: i64) -> Option<String> {
@@ -1196,6 +1234,19 @@ fn rail_teleports_of(rom: &Rom, layout: &RomLayout) -> Result<Vec<Teleport>> {
         }
     }
     Ok(out)
+}
+
+/// The floor of `RomLayout.turning_floor` (`gym_floor`), None where the ROM cannot give it.
+/// (Python's `_gym_floor`.)
+fn gym_floor_of(rom: &Rom, layout: &RomLayout) -> Result<Option<GymFloor>> {
+    let Some(module) = &layout.turning_floor else {
+        return Ok(None);
+    };
+    match rom.read(module).and_then(|blob| gym_floor(&blob)) {
+        Ok(found) => Ok(found),
+        Err(error) if error.is(Kind::RomError) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// A matrix file's first word where a grid of zones follows its chunk files, a u16 zone a block

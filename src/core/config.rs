@@ -3,9 +3,11 @@
 //! The file is written with the defaults, each explained in a comment, and afterwards only
 //! **filled in**: a setting pa3ds gains is added at its default, and nothing the player has is
 //! changed. A line commented out counts as there (`toml.offered`), so a line of `[azahar]` the
-//! player wants Azahar to keep its own value for is commented out, not deleted (Orion,
-//! 2026-10-17). The keys file is filled in the same way (`pa3ds.core.keyfile`), and stays a file of
-//! its own. Its tables:
+//! player wants Azahar to keep its own value for is commented out, not deleted.
+//! The keys file is filled in the same way (`pa3ds.core.keyfile`), and stays a file of
+//! its own. And it is **tidied** (`tidy`): a setting pa3ds no longer has, one
+//! moved among them, is taken out with its comment, as is one of `[azahar]` that neither pa3ds
+//! ships nor Azahar has, and the tables are put in this order, `[azahar]` last. Its tables:
 //!
 //! - **`[pa3ds]`**: whether pa3ds answers its keys, how often it reads the game, and the folder of a
 //!   portable Azahar, whose `user\config` holds the `qt-config.ini` patched rather than AppData's.
@@ -22,20 +24,20 @@
 //!   (ADR-0028): `cpu_clock_percentage`, `is_new_3ds` and `lle_applets` are the player's own
 //!   business and not here.
 //!
-//! Settings are a file and not flags (Orion, 2026-09-30): only what a developer passes for one
+//! Settings are a file and not flags: only what a developer passes for one
 //! run is a flag. Each table is a dataclass here, so its defaults, the file's lines and what a
 //! reader is handed are one thing.
 //!
 //! Nothing here raises at a player. A file that is missing reads as the defaults, and a setting of
 //! the wrong kind or an unknown name is logged and left at its default. A file that will not parse
 //! is left alone and read as the defaults too, and said, interrupting: a player who edited it would
-//! otherwise wonder why nothing they did took (Orion, 2026-10-17).
+//! otherwise wonder why nothing they did took.
 //!
 //! Bound by:
 //! - ADR-0017: an Extra, anything the game does not show, is a toggle of its own under
 //!   `[pa3ds.extras]` and ships off.
-//! - ADR-0026: a setting works the same in every game or is not one; `config.toml` is filled in,
-//!   never rewritten.
+//! - ADR-0026: a setting works the same in every game or is not one; `config.toml` is filled in and
+//!   tidied, nothing else of the player's changed (as amended 2026-11-04).
 //! - ADR-0028: `[azahar]` never sets what changes emulated timing, or every movie desyncs.
 
 use std::path::{Path, PathBuf};
@@ -111,15 +113,32 @@ impl Table for General {
 }
 
 /// `[pa3ds.ui]`: how menus, lists and screens are said.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ui {
     /// Off unless asked for, since a screen reader reads "Torchic, ♂, L, 5" more clumsily than
-    /// "Torchic ♂ L 5" (the user, 2026-09-14).
+    /// "Torchic ♂ L 5".
     pub pauses: bool,
     pub interrupt: bool,
     pub unfocused: bool,
+    /// On unless turned off: a scene left undescribed is music and silence (ADR-0038 as amended).
     pub descriptions: bool,
     pub language: String,
+    /// How many Pokémon a trainer has, as its battle opens: said, "2 Pokémon", after "You are
+    /// challenged by ...", a beep a Pokémon, or nothing.
+    pub trainer_party: String,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Ui {
+            pauses: false,
+            interrupt: false,
+            unfocused: false,
+            descriptions: true,
+            language: String::new(),
+            trainer_party: PARTY_TEXT.to_string(),
+        }
+    }
 }
 
 impl Table for Ui {
@@ -130,6 +149,7 @@ impl Table for Ui {
             ("unfocused", Value::Bool(self.unfocused)),
             ("descriptions", Value::Bool(self.descriptions)),
             ("language", Value::Str(self.language.clone())),
+            ("trainer_party", Value::Str(self.trainer_party.clone())),
         ]
     }
 
@@ -140,24 +160,24 @@ impl Table for Ui {
             ("unfocused", Value::Bool(value)) => self.unfocused = value,
             ("descriptions", Value::Bool(value)) => self.descriptions = value,
             ("language", Value::Str(value)) => self.language = value,
+            ("trainer_party", Value::Str(value)) => self.trainer_party = value,
             _ => {}
         }
     }
 }
 
-/// `[pa3ds.audio]`: how loud pa3ds's own sounds are beside the game's, 1 as loud as the game
-/// (Orion, 2026-10-18).
+/// `[pa3ds.audio]`: how loud pa3ds's own sounds are beside the game's, 1 as loud as the game.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Audio {
     pub tones: f64,
     pub footsteps: f64,
     /// A tone at each tick of a game's clock, which is said only at its marks
-    /// (`screen_announce`, `tones.ticking`); off until a player asks (Orion, 2026-10-26).
+    /// (`screen_announce`, `tones.ticking`); off until a player asks.
     pub ticks: f64,
     /// The game's own sounds for what a key has done: its touch sounds as a drag is picked up and
-    /// let go of, in place of "holding" and "let go on", which slowed a timed game (Orion,
-    /// 2026-10-28), and its error sound for a key with nothing to do, in place of saying why; 0
-    /// says them all. `drag_sounds` until 2026-10-29, when the error sound joined them (Orion).
+    /// let go of, in place of "holding" and "let go on", which slowed a timed game,
+    /// and its error sound for a key with nothing to do, in place of saying why; 0
+    /// says them all. `drag_sounds` until 2026-10-29, when the error sound joined them.
     pub feedback_sounds: f64,
 }
 
@@ -256,7 +276,7 @@ impl Table for Navigation {
 }
 
 /// `[pa3ds.touch]`: how touch mode walks the bottom screen's buttons and drags, out of
-/// `[pa3ds.navigation]` since touch mode gained settings of its own (Orion, 2026-10-29).
+/// `[pa3ds.navigation]` since touch mode gained settings of its own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Touch {
     pub wrap: bool,
@@ -293,36 +313,54 @@ impl Table for Touch {
     }
 }
 
-/// `[pa3ds.amie]`: how Pokémon-Amie's games are said (Orion, 2026-10-29).
+/// `[pa3ds.amie]`: how Pokémon-Amie and its games are said.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Amie {
+    /// Amie says what the Pokémon is seen doing, as a sentence of its own: off as it ships, as
+    /// `[pa3ds.ui] descriptions` is.
+    pub descriptions: bool,
+    /// With `descriptions`, the small movements a Pokémon makes by itself every few seconds are
+    /// said too, beside what it does in reaction to the player.
+    pub fidgets: bool,
     /// Berry Picker says the berry before the Pokémon, "Pinap Berry for Pikachu", in the order a
     /// berry is given, its key and then the Pokémon's; or the Pokémon first, "Pikachu wants Pinap
     /// Berry".
     pub berry_first: bool,
     /// Berry Picker says one Pokémon wanting a berry at a time, the next once a berry has been
-    /// given or the one said has gone: three said together took 1.5 s (Orion).
+    /// given or the one said has gone: three said together took 1.5 s.
     pub one_at_a_time: bool,
+    /// How Berry Picker says a Pokémon: by its name, by its own cry toward its side, or both (a
+    /// player's request, `feedback_style` for both games until players asked for cries in one and
+    /// not the other, 2026-11-04).
+    pub berry_picker_style: String,
     /// Head It plays the game's "!" as the moment to tap a ball comes: an aid, off as it ships
-    /// (Orion, 2026-10-31; the game's sound in place of a tone, 2026-11-01).
+    /// (the game's sound in place of a tone).
     pub head_it_cue: bool,
     /// How many seconds before a ball reaches its Pokémon the cue sounds: how long the player
     /// takes from hearing it to the tap landing, which is theirs and their machine's
     /// (`head_it.LEAD`).
     pub head_it_lead: f64,
-    /// How Berry Picker and Head It say a Pokémon: by its name, by its own cry toward its side,
-    /// or both (a player's request; Orion named it and its words, 2026-11-02).
-    pub feedback_style: String,
+    /// How Head It says the Pokémon a ball falls at: as Berry Picker's, or not at all, for a
+    /// player who wants the cue alone (players, 2026-11-04).
+    pub head_it_style: String,
+    /// Head It says its score, its combo and each "MISS!" as they come, the score and combo once
+    /// while they keep going up: off as it ships, as they came at every ball, faster than they can
+    /// be said, and its key says them.
+    pub head_it_score: bool,
 }
 
 impl Default for Amie {
     fn default() -> Self {
         Amie {
+            descriptions: false,
+            fidgets: false,
             berry_first: true,
             one_at_a_time: true,
+            berry_picker_style: "name".to_string(),
             head_it_cue: false,
             head_it_lead: 0.4,
-            feedback_style: "name".to_string(),
+            head_it_style: "name".to_string(),
+            head_it_score: false,
         }
     }
 }
@@ -330,21 +368,75 @@ impl Default for Amie {
 impl Table for Amie {
     fn fields(&self) -> Vec<(&'static str, Value)> {
         vec![
+            ("descriptions", Value::Bool(self.descriptions)),
+            ("fidgets", Value::Bool(self.fidgets)),
             ("berry_first", Value::Bool(self.berry_first)),
             ("one_at_a_time", Value::Bool(self.one_at_a_time)),
+            (
+                "berry_picker_style",
+                Value::Str(self.berry_picker_style.clone()),
+            ),
             ("head_it_cue", Value::Bool(self.head_it_cue)),
             ("head_it_lead", Value::Float(self.head_it_lead)),
-            ("feedback_style", Value::Str(self.feedback_style.clone())),
+            ("head_it_style", Value::Str(self.head_it_style.clone())),
+            ("head_it_score", Value::Bool(self.head_it_score)),
         ]
     }
 
     fn set(&mut self, setting: &str, value: Value) {
         match (setting, value) {
+            ("descriptions", Value::Bool(value)) => self.descriptions = value,
+            ("fidgets", Value::Bool(value)) => self.fidgets = value,
             ("berry_first", Value::Bool(value)) => self.berry_first = value,
             ("one_at_a_time", Value::Bool(value)) => self.one_at_a_time = value,
+            ("berry_picker_style", Value::Str(value)) => self.berry_picker_style = value,
             ("head_it_cue", Value::Bool(value)) => self.head_it_cue = value,
             ("head_it_lead", Value::Float(value)) => self.head_it_lead = value,
-            ("feedback_style", Value::Str(value)) => self.feedback_style = value,
+            ("head_it_style", Value::Str(value)) => self.head_it_style = value,
+            ("head_it_score", Value::Bool(value)) => self.head_it_score = value,
+            _ => {}
+        }
+    }
+}
+
+/// `[pa3ds.training]`: how a round of Super Training is heard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Training {
+    /// A Balloon Bot's shot as it is fired: the game's alert sound, "shot coming" in words, or
+    /// nothing. As words too where the game's sounds cannot be played.
+    pub shot_cue: String,
+    /// The moment to raise a barrier or dodge, `block_lead` before the shot arrives: the game's
+    /// "!", "now" in words, or nothing.
+    pub block_cue: String,
+    /// How many seconds before a shot arrives `block_cue` comes: the barrier lasts 0.7 to 0.9 s
+    /// from its press, and this less the player's time to react is how early they raise it.
+    pub block_lead: f64,
+}
+
+impl Default for Training {
+    fn default() -> Self {
+        Training {
+            shot_cue: "sound".to_string(),
+            block_cue: "sound".to_string(),
+            block_lead: 0.6,
+        }
+    }
+}
+
+impl Table for Training {
+    fn fields(&self) -> Vec<(&'static str, Value)> {
+        vec![
+            ("shot_cue", Value::Str(self.shot_cue.clone())),
+            ("block_cue", Value::Str(self.block_cue.clone())),
+            ("block_lead", Value::Float(self.block_lead)),
+        ]
+    }
+
+    fn set(&mut self, setting: &str, value: Value) {
+        match (setting, value) {
+            ("shot_cue", Value::Str(value)) => self.shot_cue = value,
+            ("block_cue", Value::Str(value)) => self.block_cue = value,
+            ("block_lead", Value::Float(value)) => self.block_lead = value,
             _ => {}
         }
     }
@@ -355,6 +447,7 @@ impl Table for Amie {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Extras {
     pub conditions: bool,
+    pub base_stats: bool,
     pub hidden_items: String,
 }
 
@@ -362,6 +455,7 @@ impl Default for Extras {
     fn default() -> Self {
         Extras {
             conditions: false,
+            base_stats: false,
             hidden_items: HIDDEN_OFF.to_string(),
         }
     }
@@ -371,6 +465,7 @@ impl Table for Extras {
     fn fields(&self) -> Vec<(&'static str, Value)> {
         vec![
             ("conditions", Value::Bool(self.conditions)),
+            ("base_stats", Value::Bool(self.base_stats)),
             ("hidden_items", Value::Str(self.hidden_items.clone())),
         ]
     }
@@ -378,6 +473,7 @@ impl Table for Extras {
     fn set(&mut self, setting: &str, value: Value) {
         match (setting, value) {
             ("conditions", Value::Bool(value)) => self.conditions = value,
+            ("base_stats", Value::Bool(value)) => self.base_stats = value,
             ("hidden_items", Value::Str(value)) => self.hidden_items = value,
             _ => {}
         }
@@ -396,6 +492,7 @@ pub struct Tables {
     pub touch: Touch,
     pub amie: Amie,
     pub extras: Extras,
+    pub training: Training,
 }
 
 pub const HIDDEN_OFF: &str = "off";
@@ -406,52 +503,87 @@ pub const DRAG_TOGGLE: &str = "toggle";
 pub const STYLE_NAME: &str = "name";
 pub const STYLE_CRY: &str = "cry";
 pub const STYLE_BOTH: &str = "both";
+pub const STYLE_NONE: &str = "none";
+/// The styles that play a Pokémon's cry. A `frozenset` in Python, only ever tested for
+/// membership.
+pub const CRYING: [&str; 2] = [STYLE_CRY, STYLE_BOTH];
+pub const PARTY_TEXT: &str = "text";
+pub const PARTY_BEEPS: &str = "beeps";
+pub const PARTY_OFF: &str = "off";
+pub const CUE_AS_SOUND: &str = "sound";
+pub const CUE_AS_SPEECH: &str = "speech";
+pub const CUE_OFF: &str = "off";
 /// Each setting that is one of a few words, by its name in the file: its words, the default
 /// first. `[pa3ds.extras] hidden_items` lists none, those under the sea, where the Dowsing Machine
-/// cannot be used and a sighted player is taken to see them, or all (Orion, 2026-10-26); a word it
+/// cannot be used and a sighted player is taken to see them, or all; a word it
 /// does not have lists none. `[pa3ds.touch] drag` holds a touch mode drag while its key is held,
-/// or picks up with one press and lets go with the next, for a player who cannot hold a key
-/// (Orion, 2026-10-28).
-pub const CHOICES: [(&str, &[&str]); 3] = [
+/// or picks up with one press and lets go with the next, for a player who cannot hold a key.
+pub const CHOICES: [(&str, &[&str]); 7] = [
+    (
+        "pa3ds.ui.trainer_party",
+        &[PARTY_TEXT, PARTY_BEEPS, PARTY_OFF],
+    ),
+    (
+        "pa3ds.training.shot_cue",
+        &[CUE_AS_SOUND, CUE_AS_SPEECH, CUE_OFF],
+    ),
+    (
+        "pa3ds.training.block_cue",
+        &[CUE_AS_SOUND, CUE_AS_SPEECH, CUE_OFF],
+    ),
     (
         "pa3ds.extras.hidden_items",
         &[HIDDEN_OFF, HIDDEN_UNDERWATER, HIDDEN_ALL],
     ),
     ("pa3ds.touch.drag", &[DRAG_HOLD, DRAG_TOGGLE]),
     (
-        "pa3ds.amie.feedback_style",
+        "pa3ds.amie.berry_picker_style",
         &[STYLE_NAME, STYLE_CRY, STYLE_BOTH],
+    ),
+    (
+        "pa3ds.amie.head_it_style",
+        &[STYLE_NAME, STYLE_CRY, STYLE_BOTH, STYLE_NONE],
     ),
 ];
 
 /// The tables of the file, in the order it writes them: each is a settings dataclass, and
 /// `defaults` is what `kind()` holds.
-pub const TABLES: [&str; 7] = [
+pub const TABLES: [&str; 8] = [
     "pa3ds",
     "pa3ds.ui",
     "pa3ds.audio",
     "pa3ds.navigation",
     "pa3ds.touch",
     "pa3ds.amie",
+    "pa3ds.training",
     "pa3ds.extras",
 ];
-/// Settings that moved, (old table, setting) -> (new table, setting): to `[pa3ds.audio]`
+/// Settings that moved, (new table, setting) -> (old table, setting): to `[pa3ds.audio]`
 /// (2026-10-18), `drag_sounds` named `feedback_sounds` and touch mode's own to `[pa3ds.touch]`
-/// (2026-10-29). The player's value is carried into the new line as it is filled in, tones turned
-/// off as 0 (`fill`).
-pub const MOVED: [((&str, &str), (&str, &str)); 6] = [
-    (("pa3ds.ui", "tones"), ("pa3ds.audio", "tones")),
-    (("pa3ds.ui", "footsteps"), ("pa3ds.audio", "footsteps")),
+/// (2026-10-29), and `feedback_style` made one a game (2026-11-04). The player's value is carried
+/// into the new line as it is filled in, tones turned off as 0 (`fill`), and the old line is taken
+/// out (`tidy`).
+pub const MOVED: [((&str, &str), (&str, &str)); 8] = [
+    (("pa3ds.audio", "tones"), ("pa3ds.ui", "tones")),
+    (("pa3ds.audio", "footsteps"), ("pa3ds.ui", "footsteps")),
     (
-        ("pa3ds.audio", "drag_sounds"),
         ("pa3ds.audio", "feedback_sounds"),
+        ("pa3ds.audio", "drag_sounds"),
     ),
-    (("pa3ds.navigation", "touch_wrap"), ("pa3ds.touch", "wrap")),
+    (("pa3ds.touch", "wrap"), ("pa3ds.navigation", "touch_wrap")),
     (
-        ("pa3ds.navigation", "touch_next_row"),
         ("pa3ds.touch", "next_row"),
+        ("pa3ds.navigation", "touch_next_row"),
     ),
-    (("pa3ds.navigation", "drag"), ("pa3ds.touch", "drag")),
+    (("pa3ds.touch", "drag"), ("pa3ds.navigation", "drag")),
+    (
+        ("pa3ds.amie", "berry_picker_style"),
+        ("pa3ds.amie", "feedback_style"),
+    ),
+    (
+        ("pa3ds.amie", "head_it_style"),
+        ("pa3ds.amie", "feedback_style"),
+    ),
 ];
 
 /// `kind().fields()` for the dataclass `TABLES` names.
@@ -463,6 +595,7 @@ pub(crate) fn defaults(name: &str) -> Vec<(&'static str, Value)> {
         "pa3ds.navigation" => Navigation::default().fields(),
         "pa3ds.touch" => Touch::default().fields(),
         "pa3ds.amie" => Amie::default().fields(),
+        "pa3ds.training" => Training::default().fields(),
         "pa3ds.extras" => Extras::default().fields(),
         _ => Vec::new(),
     }
@@ -572,9 +705,11 @@ pub fn render() -> Result<String> {
     let mut lines: Vec<String> = vec![
         "# pa3ds's settings, read as pa3ds starts. This file is yours: pa3ds adds the settings it"
             .to_string(),
-        "# gains later and never changes a line you have. To turn a line off, put a # in front of"
+        "# gains later, takes out the ones it no longer has, and changes no other line you have."
             .to_string(),
-        "# it rather than deleting it, or pa3ds adds it back.".to_string(),
+        "# To turn a line off, put a # in front of it rather than deleting it, or pa3ds adds it"
+            .to_string(),
+        "# back.".to_string(),
     ];
     for name in TABLES {
         lines.extend(["".to_string(), format!("[{name}]")]);
@@ -656,6 +791,64 @@ pub fn fill(text: &str) -> Result<(String, Vec<String>)> {
     Ok((text, added))
 }
 
+/// The file with every setting its table does not have taken out, in use or commented out,
+/// with the comment above it, and `[azahar]`'s that Azahar lacks; a table pa3ds does not have
+/// taken out whole; and the tables in `TABLES`' order, `[azahar]` last, where a table added to
+/// the file had gone at its end. The text as it was where nothing needs it, and what was taken
+/// out. Run after `fill`, which carries a moved setting's value before its old line goes
+/// (`[pa3ds.ui] tones` was left behind after it moved to `[pa3ds.audio]`, and `[pa3ds.touch]` and
+/// `[pa3ds.amie]` came after `[azahar]`).
+pub fn tidy(text: &str, azahar_lacks: &[String]) -> (String, Vec<String>) {
+    let order: Vec<&str> = TABLES.into_iter().chain([EMULATOR_SECTION]).collect();
+    let mut kept: Vec<(String, Vec<String>)> = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+    for (name, rows) in toml::blocks(text, &[]) {
+        if !name.is_empty() && !order.contains(&name.as_str()) {
+            removed.push(format!("[{name}]"));
+            continue;
+        }
+        let has: Vec<&str> = if TABLES.contains(&name.as_str()) {
+            defaults(&name).into_iter().map(|(each, _)| each).collect()
+        } else {
+            Vec::new()
+        };
+
+        let unknown = |key: &str, _value: &::toml::Value| {
+            if name == EMULATOR_SECTION {
+                azahar_lacks.iter().any(|each| each == key)
+            } else {
+                !has.contains(&key)
+            }
+        };
+
+        let (rows, gone) = toml::drop(&rows, unknown, true);
+        removed.extend(gone.into_iter().map(|key| {
+            if name.is_empty() {
+                key
+            } else {
+                format!("[{name}] {key}")
+            }
+        }));
+        kept.push((name, rows));
+    }
+    let at = |name: &str| {
+        if name.is_empty() {
+            0
+        } else {
+            order
+                .iter()
+                .position(|each| *each == name)
+                .expect("a table kept is in order")
+                + 1
+        }
+    };
+    let ordered = py::sorted_by_lt(kept.clone(), |a, b| at(&a.0) < at(&b.0));
+    if removed.is_empty() && ordered == kept {
+        return (text.to_string(), Vec::new());
+    }
+    (toml::joined(&ordered), removed)
+}
+
 /// A setting's value as the file had it before it moved here (`MOVED`), or its default: a
 /// number as it was, a number's on or off as 1 or 0, and anything else as it was where it is
 /// the setting's kind.
@@ -667,8 +860,8 @@ fn carried(
 ) -> Value {
     let old = MOVED
         .iter()
-        .find(|&&(_, after)| after == (table, setting))
-        .map(|&(before, _)| before);
+        .find(|&&(new, _)| new == (table, setting))
+        .map(|&(_, old)| old);
     let Some((old_table, old_setting)) = old else {
         return default;
     };
@@ -839,16 +1032,6 @@ fn table<T: Table>(
         if TABLES.contains(&format!("{name}.{setting}").as_str()) {
             continue;
         }
-        if let Some((_, (table, now))) = MOVED
-            .iter()
-            .find(|((old, moved), _)| *old == name && *moved == setting.as_str())
-        {
-            notes.push(format!(
-                "{}: [{name}] {setting} is [{table}] {now} now",
-                py::path_str(path)
-            ));
-            continue;
-        }
         match fields.iter().find(|(field, _)| *field == setting.as_str()) {
             None => notes.push(format!(
                 "{}: [{name}] has no setting called {}",
@@ -895,6 +1078,10 @@ pub fn prepare(
     let mut notes: Vec<String> = Vec::new();
     let mut loaded: IndexMap<String, ::toml::Value> = IndexMap::new();
     let mut problem = String::new();
+    // The file as read, and as filled in and tidied, written once Azahar's settings are read,
+    // which say what of `[azahar]` Azahar has no setting for.
+    let mut text = String::new();
+    let mut filled = String::new();
     if !path.exists() {
         if write && toml::write(&path, &render()?)? {
             notes.push(format!(
@@ -916,38 +1103,41 @@ pub fn prepare(
         }
         loaded.insert(EMULATOR_SECTION.to_string(), ::toml::Value::Table(shipped));
     } else {
-        let text;
         (text, loaded, problem) = toml::load(&path);
-        let (filled, added) = if problem.is_empty() {
+        let added;
+        (filled, added) = if problem.is_empty() {
             fill(&text)?
         } else {
-            (text, Vec::new())
+            (text.clone(), Vec::new())
+        };
+        let removed;
+        (filled, removed) = if problem.is_empty() {
+            tidy(&filled, &[])
+        } else {
+            (filled, Vec::new())
         };
         if !problem.is_empty() {
             notes.push(format!(
                 "{} could not be read, using the default settings: {problem}",
                 py::path_str(&path)
             ));
-        } else if !added.is_empty() {
+        }
+        if !added.is_empty() {
             notes.push(format!(
                 "added to {}: {}",
                 py::path_str(&path),
                 added.join(", ")
             ));
-            loaded = toml::parse(&filled).0;
-            if write && !toml::write(&path, &filled)? {
-                notes.push(format!("{} could not be written", py::path_str(&path)));
-            }
         }
-    }
-    for name in loaded.keys() {
-        if !TABLES.contains(&name.as_str()) && name != EMULATOR_SECTION {
-            let only: Vec<String> = TABLES.iter().map(|table| format!("[{table}]")).collect();
+        if !removed.is_empty() {
             notes.push(format!(
-                "{}: there is no [{name}] table, only {} and [{EMULATOR_SECTION}]",
+                "took out of {}, which pa3ds has no setting for: {}",
                 py::path_str(&path),
-                only.join(", ")
+                removed.join(", ")
             ));
+        }
+        if filled != text {
+            loaded = toml::parse(&filled).0;
         }
     }
 
@@ -1014,6 +1204,12 @@ pub fn prepare(
         &path,
         &mut notes,
     );
+    let training: Training = table(
+        &toml::table(ours.get("training")),
+        "pa3ds.training",
+        &path,
+        &mut notes,
+    );
 
     let mut wanted: IndexMap<String, Value> = IndexMap::new();
     for (name, value) in toml::table(loaded.get(EMULATOR_SECTION)) {
@@ -1046,16 +1242,36 @@ pub fn prepare(
         py::path_str(&config)
     ));
     if !wanted.is_empty() {
-        let text = keyfile::read_config(&config, &mut notes);
-        if !text.is_empty() {
-            let (patched, changed) = keyfile::patch_settings(&text, &wanted);
+        let emulated = keyfile::read_config(&config, &mut notes);
+        if !emulated.is_empty() {
+            // Of `[azahar]`, what neither pa3ds ships nor Azahar has goes, as `tidy` takes out a
+            // setting of pa3ds's own it no longer has.
+            let shipped = azahar();
+            let lacking: Vec<String> = keyfile::lacks(&emulated, wanted.keys().map(String::as_str))
+                .into_iter()
+                .filter(|name| !shipped.contains_key(name.as_str()))
+                .collect();
+            if !lacking.is_empty() && !filled.is_empty() && problem.is_empty() {
+                let removed;
+                (filled, removed) = tidy(&filled, &lacking);
+                notes.push(format!(
+                    "took out of {}, which Azahar has no setting for: {}",
+                    py::path_str(&path),
+                    removed.join(", ")
+                ));
+                wanted.retain(|name, _| !lacking.contains(name));
+            }
+            let (patched, changed) = keyfile::patch_settings(&emulated, &wanted);
             notes.extend(changed);
-            saved = keyfile::save(&config, &text, &patched, write, running, &mut notes);
+            saved = keyfile::save(&config, &emulated, &patched, write, running, &mut notes);
         } else {
             // An Azahar never started has no settings yet: said, or its RPC server stays off
             // unheard.
             saved = "missing".to_string();
         }
+    }
+    if filled != text && write && !toml::write(&path, &filled)? {
+        notes.push(format!("{} could not be written", py::path_str(&path)));
     }
     let said = if saved.is_empty() {
         String::new()
@@ -1076,6 +1292,7 @@ pub fn prepare(
             touch,
             amie,
             extras,
+            training,
         },
         notes,
         said,

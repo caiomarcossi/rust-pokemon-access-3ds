@@ -110,6 +110,12 @@ pub const TELEPORT_SOURCE: i64 = 20 << 32;
 /// An arrow tile's source: `ARROW_SOURCE | x << 12 | z`, its cell (spike 265).
 pub const ARROW_SOURCE: i64 = 21 << 32;
 
+/// A patch of the water Surf goes onto: `WATER_SOURCE | x << 12 | z`, its first cell.
+pub const WATER_SOURCE: i64 = 22 << 32;
+
+/// A waterfall's source: `FALLS_SOURCE | x << 12 | z`, its first cell.
+pub const FALLS_SOURCE: i64 = 23 << 32;
+
 /// A place's `source` from its kind's tag and its own number. The number must leave the tag's
 /// bits clear, and no u16 the game holds can reach them, so one that does is a new encoding
 /// written wider than the tag allows for: a programmer's error, refused here rather than keyed as
@@ -154,38 +160,37 @@ pub type Naming = (&'static str, i64, i64);
 
 pub const POKEMON: &str = "pokémon";
 
-/// The soil berries are planted in, a category of its own (the user, 2026-09-29).
+/// The soil berries are planted in, a category of its own.
 pub const BERRIES: &str = "berries";
 
-/// Route 113's ash piles, a category of its own (the user, 2026-10-02).
+/// Route 113's ash piles, a category of its own.
 pub const ASH: &str = "ash";
 
 /// The ground only a bike gets up or across, the Mach Bike's slopes and the Acro Bike's rails and
 /// bumpy slopes, a category of its own: the game names none of them, and the player could not find
-/// them to record them (the user, 2026-10-03).
+/// them to record them.
 pub const BIKE: &str = "bike";
 
 /// What stands in the way until a move clears it, a category of its own: big boulders, bushes,
 /// cracked boulders, the holes Strength's boulders drop into, and Mauville Gym's barriers. Under
-/// signs they outnumbered the signs in Seafloor Cavern's rooms (Orion, 2026-10-13).
+/// signs they outnumbered the signs in Seafloor Cavern's rooms.
 pub const OBSTACLES: &str = "obstacles";
 
 /// The sea's currents, a category of their own, each by where it lets the player go, as a
-/// teleporter is by where it comes out (Orion, 2026-10-13).
+/// teleporter is by where it comes out.
 pub const CURRENTS_CATEGORY: &str = "currents";
 
 /// The arrow tiles that push the player, a category of their own, each by the way it pushes and
 /// where its push sets the player down, as a current is by where it lets them go: Lysandre Labs'
-/// floor is full of them (Khai, 2026-10-30, spike 265).
+/// floor is full of them (spike 265).
 pub const ARROWS: &str = "arrows";
 
 /// The flat ground a ridden Pokémon is got on and off on, a category of its own: "not sure when you
-/// can get off rhyhorn so that prob need its own category" (Khai, 2026-10-22).
+/// can get off rhyhorn so that prob need its own category".
 pub const RIDING: &str = "riding";
 
 /// The blue spots climbing walls are got on at and the ledges they are got off onto, and the ends
-/// of vines, a category of its own: "mark its entry point and exit point maybe? in a category"
-/// (Khai, 2026-10-24).
+/// of vines, a category of its own: "mark its entry point and exit point maybe? in a category".
 pub const CLIMBING: &str = "climbing";
 
 /// What a teleporter that moves the player within its zone is listed as, under signs, and the
@@ -221,7 +226,8 @@ pub struct Interactable {
     /// `geyser`, `lift`, `teleporter`, `dive spot`, `stairs`, `stairs up`, `stairs down`, `ladder
     /// up`, `ladder down`, `entrance`, `slope`, `bumpy slope`, `rail`, `current`, `blue spot`,
     /// `wall ledge`, `vine up`, `vine down`, `swinging vine`, `open ground`, `arrow east` and its
-    /// other ways, a `flock` in the sky; or in the sky, the game's own name for a place.
+    /// other ways, a `flock`, `storm clouds` or `dimensional rift` in the sky; or in the sky, the
+    /// game's own name for a place.
     pub kind: String,
     pub cell: (i64, i64),
     pub size: (i64, i64),
@@ -279,10 +285,12 @@ pub struct Interactable {
     pub way_in: Option<&'static str>,
     /// The cells it covers where they are not the whole of its box: a warp across a diagonal
     /// street, a row of cells the box round it holds a square of, and a way to it ended a step to
-    /// one side (x_route-6-2.ctm, 2026-10-20). Empty for the box.
+    /// one side (x_route-6-2.ctm, 2026-10-20); a patch of water's edge (`landform.Water`). Empty for
+    /// the box.
     pub shape: Vec<Cell>,
     /// Whether it is taken from beside it, facing it, though its cell can be stood in: a hidden
-    /// item, which A finds from the cell before it (spike 145).
+    /// item, which A finds from the cell before it (spike 145), and water, which Surf is used on
+    /// from beside it, where Shift and P surfed onto it (or_water_pathfinding_weirdness).
     pub faced: bool,
     /// Whether it is on streets the player's reach only through a teleporter, said "past a
     /// teleporter" rather than how far it is: Anistar City Gym's parts lie apart in its corridor,
@@ -393,7 +401,7 @@ impl Interactable {
 
     /// The name of this one alone, ahead of its sprite's, as `naming` says one: a slot on its
     /// record's map. None for anything but a move model with a record. Youngster Calvin is one of
-    /// eleven drawn as a Youngster, and one big boulder of eight in a room (Orion, 2026-10-11).
+    /// eleven drawn as a Youngster, and one big boulder of eight in a room.
     pub fn own(&self) -> Result<Option<Naming>> {
         self.record
             .map(|(zone, index)| own_name(zone, index))
@@ -478,6 +486,9 @@ pub struct Field {
     pub acro: Option<bool>,
     /// Whether the player is surfing, where a current can carry them (spike 208).
     pub surfing: bool,
+    /// Whether the game has just built the zone's models and not yet set them up, so what it is
+    /// about to hide still reads as drawn: a key waits it out (`Navigator.press_key`).
+    pub settling: bool,
     /// How far direction mode looks, in this map's steps each way, where not the field's ten
     /// cells: the sky's places are far apart (`oras.sky.REACH`).
     pub reach: Option<i64>,
@@ -491,7 +502,7 @@ pub struct Field {
     /// is not read: on a rail, and in Sun.
     pub place: Option<(f64, f64)>,
     /// Whether the player can walk now: not while another screen runs over a map still loaded,
-    /// where the list is still read but P finds no way (Orion, 2026-10-12).
+    /// where the list is still read but P finds no way.
     pub walkable: bool,
     /// How high the player stands in the world, as `Interactable.height` says a thing does: 18 to
     /// a cell's width in gen 6. None where it is not read: in Sun.
@@ -511,6 +522,7 @@ impl Default for Field {
             on_bike: false,
             acro: None,
             surfing: false,
+            settling: false,
             reach: None,
             steer: None,
             place: None,

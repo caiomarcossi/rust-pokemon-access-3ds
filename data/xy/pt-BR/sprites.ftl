@@ -32,6 +32,9 @@ sprite-0x97 = Guru da Mega Evolução
 sprite-0x98 = Diretor de jogo
 # PCWOMAN1: at the counter in all 16 Pokémon Centers (spike 101); also the Battle Maison's receptionist
 sprite-0x3b = Enfermeira
+# MYSTERYW and MYSTERYM: Geosenge Town, the Kalos Power Plant and a room of Lysandre Labs, zone 0x61, where "We're the masked heroes!" (story 35:25)
+sprite-0x8 = herói mascarado
+sprite-0x9 = herói mascarado
 
 # The game's own words, copied from the ROM's English text by `spikes/108_x_people.py table`: the
 # story's people by the trainer each is (`xy.CHARACTERS`), and every other sprite that two
@@ -166,10 +169,6 @@ sprite-0x20 = Aliana
 sprite-0x9e = Essentia
 # C02GIRL: Lumiose, Looker's story; "Looker, you, Emma, Mimi..." (story 347:9) (inferred)
 sprite-0x9d = Ema
-# MYSTERYW: Geosenge's masked heroes, "Who are these Sina and Dexio you speak of?" (story 35:25) (inferred)
-sprite-0x8 = Sina
-# MYSTERYM: likewise (inferred)
-sprite-0x9 = Dexio
 
 # Team Flare's admins and scientists: the admins by their trainers' class and name, as
 # the grunts are; the scientists as story 378:5 calls them, not yet told apart.
@@ -705,13 +704,66 @@ place-0x37-furniture-5 = fotografias
 # story 420:7 and 420:8, Santalune Gym, zone 0x37
 place-0x37-furniture-6 = fotografia
 place-0x37-furniture-7 = fotografia
-sprite-0x8 = herói mascarado
-sprite-0x9 = herói mascarado
+# story 313:4, Lumiose City, zone 0x43: the plate of script 22, which no record shows, so no door is paired with it
 place-0x43-warp-1 = Café Lysandre
+# Lumiose's exits no plate, facility or street mark names:
+# Looker Bureau: story 313:7, zone 0x43, a plate no record shows; the ROM's own word. Before Looker moves in, the plate says the unit is for rent
+place-0x43-warp-5 = Handsome & Cía.
+# Restaurant Le Wow: story 313:11, zone 0x43, its plate on the next line (spike 107); the ROM's own word
+place-0x43-warp-8 = Restaurante Lhe Postín
+# Lumiose Transportation Office: zone 0x56, no plate; as its receptionist says it, story 388:0
+place-0x3f-warp-3 = Escritório de Transporte de Cidade Luminalia
+# Vert Plaza: a warp out onto a line with no street mark, named for the marked line nearest it on the map's own lines; text 71
+place-0x3f-warp-11 = Praça Verde
+place-0x42-warp-17 = Praça Verde
+place-0x45-warp-38 = Praça Verde
+place-0x45-warp-39 = Praça Verde
+place-0x45-warp-40 = Praça Verde
+# Bleu Plaza: a warp out onto a line with no street mark, named for the marked line nearest it on the map's own lines; text 71
+place-0x40-warp-9 = Praça Azul
+place-0x45-warp-47 = Praça Azul
+place-0x45-warp-48 = Praça Azul
+place-0x45-warp-49 = Praça Azul
+# Magenta Plaza: a warp out onto a line with no street mark, named for the marked line nearest it on the map's own lines; text 71
+place-0x41-warp-12 = Praça Rosa
+# Rouge Plaza: a warp out onto a line with no street mark, named for the marked line nearest it on the map's own lines; text 71
+place-0x41-warp-17 = Praça Vermelha
+place-0x45-warp-21 = Praça Vermelha
+place-0x45-warp-22 = Praça Vermelha
+place-0x45-warp-23 = Praça Vermelha
+# Jaune Plaza: a warp out onto a line with no street mark, named for the marked line nearest it on the map's own lines; text 71
+place-0x42-warp-15 = Praça Amarela
+place-0x42-warp-16 = Praça Amarela
+place-0x45-warp-32 = Praça Amarela
+place-0x45-warp-33 = Praça Amarela
+place-0x45-warp-34 = Praça Amarela
+place-0x45-warp-35 = Praça Amarela
+place-0x45-warp-36 = Praça Amarela
+place-0x45-warp-37 = Praça Amarela
+# back alley: zones 0x98 to 0x9b, open air on matrix 220 with no text of their own, the alleys of Looker's “Chapter 2 In the Back Alleys” (text 103:1); pa3ds's own word
+place-0x3f-warp-7 = callejón
+place-0x41-warp-7 = callejón
+place-0x41-warp-8 = callejón
+place-0x42-warp-8 = callejón
+# office building: zone 0x5b, “If you take the elevator, you’ll reach the floor where they study how to catch Pokémon” (story 383:0); pa3ds's own word
+place-0x40-warp-1 = edifício de escritórios
+# skaters’ lobby: zone 0x90, a Roller Skater teaching the parallel swizzle (story 330:6); pa3ds's own word
+place-0x40-warp-5 = vestíbulo dos patinadores
+# Attack challenge lobby: zone 0x72, “Look, my Clauncher’s Attack is 100!” (story 360:2); pa3ds's own word
+place-0x41-warp-4 = vestíbulo do repto de Ataque
+# photo shoot: zone 0x95, Mamoswine’s shoot for Mamoswinelline (story 325); pa3ds's own word
+place-0x41-warp-5 = sessão de fotos
+# Ability check lobby: zone 0x6f, a woman who asks to see a Pokémon’s Ability (story 363:2); pa3ds's own word
+place-0x42-warp-3 = vestíbulo das habilidades
+# researcher’s lobby: zone 0x76, a man studying Eerie Impulse (story 356:0); pa3ds's own word
+place-0x43-warp-2 = vestíbulo do pesquisador
+# bed: story 374:0, Lysandre Labs, zone 0x64: "The bed looks nice and comfortable."
 place-0x64-furniture-0 = cama
 place-0x64-furniture-1 = cama
 place-0x64-furniture-2 = cama
 place-0x64-furniture-3 = cama
 place-0x64-furniture-4 = cama
 place-0x64-furniture-5 = cama
+# story 145:11, the elevators' word: the Team Flare Secret HQ's lift, zone 0x156, its panel,
+# which shows no message and takes the car down or up (spike 266)
 place-0x156-furniture-0 = elevador

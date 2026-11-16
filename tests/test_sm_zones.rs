@@ -176,7 +176,7 @@ fn route_1() -> SunZones {
         15793.0,
         0x18,
         &[
-            (zones::PERSON_SCRIPT, "<I", 0x2AA),
+            (zones::PERSON_TALK, "<I", 0x2AA),
             (zones::PERSON_MODEL, "<I", 0x43),
         ],
     );
@@ -188,7 +188,7 @@ fn route_1() -> SunZones {
         0x19,
         &[
             (zones::TRAINER_MODEL, "<I", 0x4A),
-            (zones::TRAINER_SCRIPT, "<I", 0x2AB),
+            (zones::TRAINER_FLAG, "<I", zones::TRAINER_FLAGS + 25),
         ],
     );
     let sign = record(
@@ -364,14 +364,14 @@ fn test_people_are_read_with_their_models_in_their_part_s_zone() {
 }
 
 #[test]
-fn test_trainers_are_read_with_their_models_and_scripts() {
+fn test_trainers_are_read_with_their_models_and_table_numbers() {
     let trainer = route_1()
         .record(AREA, zones::TRAINERS, 25608.0, 13975.0)
         .unwrap()
         .unwrap();
     assert_eq!(
-        (trainer.code, trainer.script, trainer.number, trainer.zone),
-        (0x4A, 0x2AB, 0x19, Some(NORTH))
+        (trainer.code, trainer.kind, trainer.number, trainer.zone),
+        (0x4A, 25, 0x19, Some(NORTH))
     );
 }
 

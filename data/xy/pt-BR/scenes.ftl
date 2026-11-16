@@ -66,6 +66,9 @@ prism-booths-1 = Ao fundo há três cabines, cada uma com um treinador, e númer
 prism-booths-2 = { prism-booths-1 }
 prism-booths-3 = { prism-booths-1 }
 prism-booths-4 = { prism-booths-1 }
+
+# AZ's story in Lysandre Labs (x_az_flashback): painted pictures under the game's own captions,
+# which say it is a man and a Pokémon; neither is named, as the captions name neither.
 az-shore = A história é contada em imagens semelhantes a pinturas antigas, em tons de marrom e dourado. Uma terra ampla e vazia de areia e vegetação rasteira se estende sob um céu nublado, com altos penhascos vermelhos surgindo na extremidade enquanto o sol aparece atrás deles.
 az-friend = Um homem de longos cabelos escuros e um pano amarrado na cabeça estende a mão. Sobre ela está um pequeno Pokémon pálido, erguendo uma flor escura em uma haste comprida, mais alta do que ele.
 az-war = Fogo e fumaça. Pokémon de todos os formatos avançam e entram em confronto, feixes de luz cruzam o céu e faíscas voam.
@@ -83,7 +86,8 @@ az-leaves = Folhas secas caem lentamente através do branco.
 az-alone = De perto, o pequeno Pokémon segura a haste de sua flor, sozinho, com a cabeça baixa e os olhos voltados para o chão.
 az-stones = A imagem se dissolve em branco. Através da névoa, grandes pedras cinzentas em forma de Pokémon agachados ficam dos dois lados de um portal baixo de pedra. Feixes de luz pálida descem, e folhas secas flutuam. Escuridão.
 
-# A arma suprema é ativada, vista primeiro pelo monitor e depois na própria cidade.
+# The ultimate weapon activated, from Lysandre Labs (x_activate_weapon): the monitor's picture of
+# the town, then the town itself.
 weapon-monitor = No monitor, em uma imagem verde e granulada, aparece { PLACE(52) } vista bem do alto: um círculo de casas em torno de um caminho circular e três pedras verticais no centro.
 weapon-stones = Em seguida aparece a própria cidade, sob pesadas nuvens cinzentas de tempestade. A visão gira ao redor das três pedras altas e cobertas de musgo.
 weapon-sink = As pedras desapareceram, afundadas no chão. Restam apenas buracos escuros, dos quais sobe poeira.
@@ -97,7 +101,7 @@ weapon-bloom = Sob uma luz roxa, anéis luminosos se espalham ao redor dele, e o
 weapon-canopy = Vista de baixo, a flor se estende amplamente sobre a cidade como uma cobertura, sustentada por sua fina haste vermelha.
 weapon-heart = Perto das pétalas, sobre as pedras quebradas e as casas, a esfera azul no centro da flor brilha e solta fumaça.
 weapon-over-town = Vista do alto, a flor de cristal está aberta sobre toda a cidade. A imagem se dissolve na escuridão.
-
+# Y's, the same until the beam: its light pink and red, and a red spike at the flower's heart.
 y-weapon-monitor = { weapon-monitor }
 y-weapon-stones = { weapon-stones }
 y-weapon-sink = { weapon-sink }
@@ -112,7 +116,8 @@ y-weapon-bloom = Sob uma luz rosa, anéis luminosos se espalham ao redor dele, e
 y-weapon-heart = Perto das pétalas, sobre as pedras quebradas e as casas, um alto espinho vermelho e brilhante se ergue no centro da flor, afinando até a ponta e envolto em fumaça.
 y-weapon-over-town = Vista do alto, a flor de cristal está aberta sobre toda a cidade, com o espinho vermelho no centro. A imagem se dissolve na escuridão.
 
-# Xerneas desperta no quartel-general secreto da Equipe Flare.
+# Xerneas waking in the Team Flare Secret HQ (x_legend_wakening_boss): the tree in its cage of
+# red pipes, until its battle.
 xerneas-walk = Um clarão branco. Perto de suas botas, você caminha lentamente até a máquina.
 xerneas-look = Você olha para cima, com os olhos arregalados.
 xerneas-light = Uma luz roxa se acende ao redor da árvore branca dentro da jaula de tubos vermelhos brilhantes.
@@ -125,8 +130,7 @@ xerneas-you = Você recua na escuridão, assustado.
 xerneas-colours = Em um clarão de luz rosa, suas galhadas se enchem de cor: amarelo, rosa, azul e roxo, todas as cores do arco-íris.
 xerneas-turns = Ele ergue a cabeça entre luzes roxas flutuantes e se vira para olhar você do outro lado da sala.
 xerneas-gaze = De perto, seus olhos azuis olham para você de cima, com as galhadas coloridas bem abertas.
-
-# Yveltal desperta no lugar do casulo escuro.
+# Y's: a dark cocoon for the tree, and Yveltal.
 yveltal-walk = Escuridão. Depois, perto de suas botas, você caminha lentamente até a máquina.
 yveltal-look = { xerneas-look }
 yveltal-light = Uma luz roxa se acende ao redor do casulo escuro dentro da jaula de tubos vermelhos brilhantes: cinza e preto, com marcas claras em forma de losango.
@@ -140,7 +144,8 @@ yveltal-colours = Em um clarão de luz rosa, suas asas e cauda brilham em rosa i
 yveltal-turns = { xerneas-turns }
 yveltal-gaze = De perto, seus olhos azuis olham para você de cima, com as enormes asas vermelhas bem abertas.
 
-# A arma suprema faz seu último disparo depois da derrota de Lysandre.
+# The ultimate weapon fires its last, Lysandre beaten (x_legend_wakening_boss): the crystal flower
+# over the town, then the town as the player arrives.
 weapon-fires-flower = { PLACE(52) }, sob nuvens cinzentas de tempestade. A flor de cristal está aberta sobre as casas, e uma coluna de luz azul se ergue de seu centro.
 weapon-fires-above = Vista do alto, anéis de luz se espalham ao redor da esfera azul no centro da flor, enquanto feixes luminosos sobem ao redor dela.
 weapon-fires-beam = Suas pétalas se fecham ao redor da esfera brilhante, e um enorme feixe de luz azul é lançado dela para o céu.
@@ -154,7 +159,7 @@ weapon-fires-sinks = Quando a poeira baixa, o cristal afunda em um poço circula
 weapon-fires-column = Uma alta coluna de fumaça escura sobe do poço.
 weapon-fires-pit = Visto do alto, o poço vazio entre as casas fica coberto por uma fumaça que se dissipa. Escuridão.
 weapon-fires-arrive = Você olha para dentro do poço. Um anel de máquinas escuras cobre suas paredes, e pedras quebradas enchem o fundo. Depois, a visão recua até o caminho na borda, onde você está com todos.
-
+# Y's: a red spike at the flower's heart, pink light for the blue, and a red blast.
 y-weapon-fires-flower = { PLACE(52) }, sob nuvens cinzentas de tempestade. A flor de cristal está aberta sobre as casas, e uma coluna de luz vermelha se ergue do espinho vermelho em seu centro.
 y-weapon-fires-above = Vista do alto, anéis de luz vermelha se espalham ao redor do espinho brilhante no centro da flor, enquanto feixes luminosos sobem ao redor dele.
 y-weapon-fires-beam = Suas pétalas se fecham ao redor do espinho, e um enorme feixe de luz rosa é lançado dele para o céu.
@@ -168,3 +173,55 @@ y-weapon-fires-sinks = { weapon-fires-sinks }
 y-weapon-fires-column = { weapon-fires-column }
 y-weapon-fires-pit = { weapon-fires-pit }
 y-weapon-fires-arrive = { weapon-fires-arrive }
+
+# The Elite Four's chambers (x_elite-fire, x_elite-water, x_elite-steel and x_elite-dragon). Each
+# corridor is the same marble hall with a lift at its end, said on arriving and as the player
+# steps up to the lift; the lift rises past windows of the chamber's colour. Each room plays a show
+# of its own as the player arrives, then a close view of the member as the player reaches the top
+# of the steps, before their first line. The chamber's name is the game's, on its banner, and
+# never written here.
+league-corridor-fire = Uma sala alta de carreiras de mármol pálido ao norte entre colunas soma, a uma sala de rodada com uma #programa em seu andar ringed em escuro azul, baixo uma estátua branca alta com longo torcendo armas.
+league-lift-fire-1 =  Dá um passo à #programa. Uma coluna de aumentos ligeiros azuis ao redor te, e os impulsos de #programa você acima através dele.
+league-lift-fire-2 = Janelas altas de rosas stained passado de deslizamento do copo como  ascende, e a luz se apaga a escuridão.
+league-corridor-water = { league-corridor-fire }
+league-lift-water-1 = { league-lift-fire-1 }
+league-lift-water-2 = Janelas altas de azuis stained passado de deslizamento do copo como  ascende, e a luz se apaga a escuridão.
+league-corridor-steel = { league-corridor-fire }
+league-lift-steel-1 = { league-lift-fire-1 }
+league-lift-steel-2 = Janelas altas de passado de deslizamento de copo claro como  ascende, e a luz se apaga a escuridão.
+league-corridor-dragon = { league-corridor-fire }
+league-lift-dragon-1 = { league-lift-fire-1 }
+league-lift-dragon-2 = Janelas altas de morados stained passado de deslizamento do copo como  ascende, e a luz se apaga a escuridão.
+
+# Malva's room, zone 0xfb.
+malva-room-1 =  Está em uma #programa de rodada em uma sala escura. Seu andar é uma janela de rodada soma  de vermelho, copo amarelo e verde. Adiante, umas carreiras de tapete vermelhas acima de passos empinados a { TRAINER(269) }, dantes de uma janela alta de vermelho e ouro.
+malva-room-2 = Bolas de disparar lume irrompido em qualquer lado de você, dado fora, e estoirado outra vez.
+malva-room-3 = Dois pilares soma de rugido de fogo acima em qualquer lado, e os lumes corridos em todas partes a borda do andar, acendendo a laranja de sala.
+malva-waits = Fecha acima, { TRAINER(269) } senta em um trono na copa dos passos, seus patas cruzaram, em copos vermelhos.
+
+# Siebold's room, zone 0xfc.
+siebold-room-1 =  Está em uma #programa de rodada em um dim salga azul. Seu andar é uma janela de rodada soma  de copo azul e morado. Em qualquer lado de você uma estrela-shaped o lavabo senta no andar, com uma corrente longa dos enlaces azuis que penduram a ele de acima. Adiante, umas carreiras de tapete azuis acima de passos empinados a { TRAINER(271) }, dantes de que duas janelas altas de copo azul.
+siebold-room-2 = Os dois lavabos insurgem-se fora do andar em colunas azuis.
+siebold-room-3 = Explosões de água acima fora de ambos em fontes soma, e o espray enche a sala com alvo.
+siebold-room-4 =  Aclara. A sala brilha azul, e o água verte abaixo em todas partes a borda do andar como uma cascata.
+siebold-waits = Fecha acima, { TRAINER(271) } estands junto a você na copa dos passos, em uma capa branca.
+
+# Wikstrom's room, zone 0xfd.
+wikstrom-room-1 =  Está em uma #programa de rodada em uma sala escura de aço. Seu andar é uma janela de rodada  de copo azul e morado, e uns aumentos de #muro escuros sumos só à frente de você.
+wikstrom-room-2 = Em qualquer lado de você umas mudanças de braço de aço sumos acima fosse do andar, uma rodada azul orb conjunto em sua chefa.
+wikstrom-room-3 = A luz verde centellea abaixo um seam no meio da #muro.
+wikstrom-room-4 = As rupturas de #muro abaixo o seam e seu dois deslizamento de metades fora. Detrás o, aumento de passos empinados a { TRAINER(187) }, dantes de uma janela alta de copo morado.
+wikstrom-waits = Os aumentos de vista sobre uma janela arqueada alta de copo morado, então tanques a { TRAINER(187) } na copa dos passos, em armadura de prata trimmed com ouro.
+
+# Drasna's room, zone 0xfe.
+drasna-room-1 =  Está em uma #programa de rodada em uma sala cheia de calima morada. Seu andar é uma janela de rodada soma  de copo azul e morado, com uma urna de osso em qualquer lado de você.
+drasna-room-2 = A calima aclara. Um dragão somo de chicotes de osso pálido sobre a copa dos passos longínquos, sua chefa acima de { TRAINER(270) } e suas asas estendidas ao longo das #muro em qualquer lado.
+drasna-room-3 = Os fulgores de chefa do dragão, e suas inundações ligeiras através da sala.
+drasna-room-4 = Aumentos de fumaça morada de ambas urnas.
+drasna-waits = Fecha acima, { TRAINER(270) } estands na copa dos passos dantes de uma janela de morado e teal copo, sorrindo, seus olhos fechados e suas mãos dobraram.
+
+# The Radiant Chamber, zone 0xff, and the Champion's room, 0x100 (x_champion).
+champion-hall = Uma salalarga, magnífica de carreiras de osso pálido ao norte através de uma neblina branca, com balcones ao longo de ambos lados acima de filas de arcos trimmed em ouro. Longe adiante, uma #programa de rodada de copo de arco íris está posta no andar dantes de um vôo de passos.
+champion-lift =  Dá um passo à #programa de copo.  Ascende embaixo você em um bidón de glowing copo, e a luz branca verte abaixo de acima até que tudo é branco.
+champion-room =  Está em uma sala brilhante de creme e ouro. Seu andar é uma janela de rodada soma  de copo em cada cor, estampado com flores. Adiante, além vôo a escasso de passos, uma porta alta é crowned por um vermelho de rodada e janela branca como um Poké Bola, e { TRAINER(276) } estands dantes de que o.
+diantha-waits = O ligeiro dims, e os tanques de vista da janela de rodada sobre a porta a você e { TRAINER(276) }, em frente a frente.

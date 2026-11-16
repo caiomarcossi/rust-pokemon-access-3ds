@@ -14,8 +14,9 @@
 //!                +0x24 u8 each the contest conditions, coolness to toughness, then sheen
 //!                +0x40 the nickname, UTF-16LE: a Pokémon never nicknamed carries its species name
 //!                +0x74 u32 the IVs in bits 0-29, then whether it is an Egg (30) and whether it
-//!                      was nicknamed (31): set for every one Orion named, clear for Metagross,
-//!                      Gyarados and the five of his first box he never did (spike 222)
+//!                      was nicknamed (31): set for every one the player named, clear for
+//!                      Metagross, Gyarados and the five of their first box they never did
+//!                      (spike 222)
 //! battle stats   +0x04 u8 level    +0x08 u16 HP    +0x0a u16 maximum HP
 //! ```
 //!
@@ -41,6 +42,7 @@ pub const GENDER: i64 = 0x1D;
 pub const NICKNAME: i64 = 0x40;
 pub const NICKNAME_SIZE: i64 = 0x1A;
 pub const FLAGS: i64 = 0x74;
+pub const EGG: i64 = 1 << 30;
 pub const NICKNAMED: i64 = 1 << 31;
 /// ORAS's last species. Sun keeps its Pokémon in the same record (spike 124), up to 802.
 pub const SPECIES_MAX: i64 = 721;
@@ -49,6 +51,10 @@ pub const SPECIES_MAX: i64 = 721;
 /// sheen, in the decrypted record (Pikachu's 104, 70, 70, 70, 70, 0, movie33).
 pub const CONTEST: i64 = 0x24;
 pub const CONTEST_CONDITIONS: i64 = 5;
+
+/// The effort values, a byte each: HP, Attack, Defense, Speed, Sp. Atk, Sp. Def.
+pub const EFFORT: i64 = 0x1E;
+pub const EFFORT_STATS: i64 = 6;
 
 pub const MALE: i64 = 0;
 pub const FEMALE: i64 = 1;
@@ -72,6 +78,7 @@ pub struct Pokemon {
     /// Whether the nickname is the player's, not the species' name it carries otherwise.
     pub nicknamed: bool,
     pub form: i64,
+    pub egg: bool,
 }
 
 /// XOR each halfword with the next keystream word from `seed`. Its own inverse.
@@ -139,6 +146,7 @@ pub fn parse(plain: &[u8], species_max: i64) -> Result<Option<Pokemon>> {
         gender: (gender >> 1) & 3,
         nicknamed: flags & NICKNAMED != 0,
         form: gender >> 3,
+        egg: flags & EGG != 0,
     }))
 }
 
@@ -155,6 +163,21 @@ pub fn contest_conditions(
     let plain = decrypt(&memory.read(param + RECORD_IN_PARAM, RECORD_SIZE)?);
     Ok(plain.map(|plain| {
         py::slice(&plain, CONTEST, CONTEST + CONTEST_CONDITIONS)
+            .iter()
+            .map(|&byte| i64::from(byte))
+            .collect()
+    }))
+}
+
+/// The effort values of the Pokémon a `PokemonParam` holds, in the record's order (`EFFORT`),
+/// or None when it is not one.
+pub fn efforts(memory: &dyn Memory, names: &ClassNames, param: i64) -> Result<Option<Vec<i64>>> {
+    if names.of_object(param)?.as_deref() != Some(PARAM_CLASS) {
+        return Ok(None);
+    }
+    let plain = decrypt(&memory.read(param + RECORD_IN_PARAM, RECORD_SIZE)?);
+    Ok(plain.map(|plain| {
+        py::slice(&plain, EFFORT, EFFORT + EFFORT_STATS)
             .iter()
             .map(|&byte| i64::from(byte))
             .collect()

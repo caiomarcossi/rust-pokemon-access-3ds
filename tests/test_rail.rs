@@ -444,6 +444,38 @@ fn test_at_a_joint_each_street_is_laid_the_quarter_it_leaves_the_joint_by() -> R
     Ok(())
 }
 
+/// Spike 283: Centrico Plaza's lines are arcs round Prism Tower, and laid straight from end to
+/// end the way out to Autumnal Avenue was put beside a cell a row away from it, where down
+/// walked the player into a wall. A street leaving its start south and reaching its end going
+/// east bulges off the line between them: its middle and a record of one place there are where
+/// the curve is, in (52, 55), a cell and a half off the line's (54, 54), and in one cell, as
+/// Coumarine Gym's vines' ends must be.
+#[test]
+fn test_a_street_its_points_turn_is_laid_on_the_grid_along_its_curve() -> Result<()> {
+    let line = Line::new(0x8001, 1, 2, 8, 3, vec![0; 27]);
+    let network = Network {
+        lines: IndexMap::from([(line.id, line.clone())]),
+        places: IndexMap::from([(1, (900.0, 900.0)), (2, (1044.0, 1044.0))]),
+        cameras: 1,
+        sides: IndexMap::from([(1, (27.0, 0.0)), (2, (0.0, 27.0))]),
+        ..Default::default()
+    };
+    let rails = rail::Rails::new(
+        FakeMemory::new(),
+        Some(std::rc::Rc::new(move |_files: &[i64]| Ok(network.clone()))),
+        rail::Records::default(),
+        crate::games::gen6::field::camera::ORAS,
+        Vec::new(),
+    );
+    assert_eq!(
+        rails.laid((line.id, 4, 0, 1, 1), &[1])?,
+        Some(vec![(52, 55)])
+    );
+    let lanes = rails.lanes(&[1], false, 0)?;
+    assert!(lanes.contains_key(&(52, 55)) && !lanes.contains_key(&(54, 54)));
+    Ok(())
+}
+
 /// Spike 251: the alley off North Boulevard ends in a joint of one track at each end, and one
 /// opens onto Magenta Plaza, walked on the grid. Each end no other line meets is its cell in
 /// the corridor and the grid's cell the world has it in; a point two lines meet is none.
@@ -559,7 +591,7 @@ fn folded(top: (f64, f64)) -> Network {
 /// along every street of x_gym_7, laid along its own way and a track against it; two points at one
 /// spot and height are one, as the lobby's street and the landing's track are; and a street joined
 /// to none is laid apart, with a part of its own, even a cell on from a dead end at its height: so
-/// joined off the first teleporter's landing, P's way south met a wall (Khai, 2026-10-30). The
+/// joined off the first teleporter's landing, P's way south met a wall. The
 /// climb's two ends at one spot are no join: they are 90 apart in height.
 #[test]
 fn test_a_folded_maps_streets_are_laid_by_the_keys() -> Result<()> {
@@ -686,7 +718,37 @@ fn test_a_gym_modules_teleports_are_the_first_half_of_its_places_and_where_each_
     Ok(())
 }
 
-/// Khai, 2026-10-30: stepping back onto the landing of Anistar City Gym's first teleporter put the
+/// Spike 286: DllUSGymIce.cro holds Snowbelle City Gym's four floor strips, x, z, width and
+/// depth as floats, then the ends of the ice up its middle, shut until Wulfric is beaten, and
+/// after them a 64-byte mask of gaps for each strip and each of its four turns, the strip's cells
+/// row by row. Its first mask has the gaps x_eighth_gym walked into.
+#[test]
+fn test_a_gym_modules_floor_strips_have_the_gaps_of_their_masks_for_each_turn() -> Result<()> {
+    use crate::games::gen6::rom::maps;
+    let rects: [f32; 12] = [
+        10.0, 51.0, 3.0, 2.0, 10.0, 45.0, 3.0, 2.0, 19.0, 68.0, 1.0, 2.0,
+    ];
+    let mut masks: Vec<Vec<u8>> = vec![vec![0u8; 64]; 8];
+    masks[0][..6].copy_from_slice(&[0, 1, 0, 1, 0, 0]);
+    masks[5][..6].copy_from_slice(&[0, 0, 0, 0, 0, 1]);
+    let mut module: Vec<u8> = b"\xe5\x9f\x10\x7c".repeat(4);
+    for value in rects {
+        module.extend(value.to_le_bytes());
+    }
+    module.extend(7u32.to_le_bytes());
+    module.extend(masks.concat());
+    let floor = maps::gym_floor(&module)?;
+    let floor = floor.expect("a floor");
+    assert_eq!(floor.shut, HashSet::from([(19, 68), (19, 69)]));
+    let [first, second] = floor.strips.as_slice() else {
+        panic!("two strips, not {}", floor.strips.len());
+    };
+    assert!(first.at(0) == &HashSet::from([(11, 51), (10, 52)]) && first.at(4) == first.at(0));
+    assert!(first.at(1).is_empty() && second.at(1) == &HashSet::from([(12, 46)]));
+    Ok(())
+}
+
+/// Stepping back onto the landing of Anistar City Gym's first teleporter put the
 /// player on its start, three times, though the module lists it one way. Each teleport is listed
 /// as a teleporter where it starts and another where it lands, sending back.
 ///

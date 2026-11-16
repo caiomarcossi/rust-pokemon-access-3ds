@@ -147,6 +147,84 @@ as-granite-mural-4 = Você fica ao pé dos degraus e sobe até o lado dele.
 # Steven's "Good luck to you. I must be going now."
 granite-steven-leaves-1 = { TRAINER(557) } desce os degraus e sai da sala, deixando você sozinho diante da parede pintada.
 
+# Route 118 and Southern Island (or_southern_island). Latias is `{ POKEMON(380) }` and Latios
+# `{ POKEMON(381) }`; Steven `{ TRAINER(557) }`.
+#
+# "I suppose I should be going. I hope to see you again though."
+route118-steven-goes-1 = { TRAINER(557) } Anda fora do este através da erva.
+route118-steven-goes-2 =  Pára curto, como se  tem notado algo.
+# "...Hm?"
+or-route118-latias-comes-1 = { TRAINER(557) } Olha acima no céu. Um vermelho e branco Pokémon com largo, varrido-moscas de asas posteriores através das nuvens: { POKEMON(380) }.
+or-route118-latias-comes-2 = Ele swoops abaixo sobre o mar, entre rochas escuras jutting das ondas.
+or-route118-latias-comes-3 =  Desliza em para a praia onde te e { TRAINER(557) } estand.
+# "If that's the case, let's go!"
+or-to-southern-island-1 = Te E { TRAINER(557) } passeio abaixo a praia para { POKEMON(380) }, cercando sobre o água.
+or-to-southern-island-2 = Te E { TRAINER(557) } passeio em { POKEMON(380) } é atrás, alto no céu.
+or-to-southern-island-3 = Longe abaixo, o passado de deslizamentos da costa, com ilhas verdes pequenas fosse o.
+or-to-southern-island-4 = { POKEMON(380) } Voa em cima sobre bosque e cerros verdes, montanhas marrones passadas com uma cidade em seu pé.
+or-to-southern-island-5 = Além as mentiras de terra mar aberto, e longe fora nele uma ilha verde pequena.
+or-to-southern-island-6 = { POKEMON(380) } swoops Abaixo para a ilha.
+or-to-southern-island-7 = Te E { TRAINER(557) } estand em um parche de areia em um grassy aclarando, ringed por alcantilados pedregosos e apressando-se correntes. Os pinos altos crescem em um aumento ao do norte.
+# "It is as fantastic as a Steel-type Pokémon..."
+or-southern-latios-1 = { POKEMON(381) }, um azul e branco Pokémon com as asas varreram atrás como um jet é, pendura no ar junto a { TRAINER(557) }, dantes de uma #muro de rock streaked com cascatas delgadas.  Está só detrás lhe.
+# "Hm?"
+or-southern-magma-come-1 = Rede de correntes o aclarando, e { POKEMON(381) } flotadores por uma pilar de osso pequena. Duas pessoas em passeio de uniformes encapuchado vermelho em de seu lado longínquo.
+# "So Latios noticed their coming, and that is why it called on us."
+or-southern-magma-come-2 = O dois estand que enfrenta você em botas vermelhas e uniformes encapuchados. Um é uma mulher jovem  com cabelo de espliego baixo um capote vermelho com dois cornos pequenos, seus olhos a médias fecharam.
+# "Returning home."
+or-southern-magma-go-1 =  Gira-lhe atrás em cima te e passeios fosse do aclarando.
+# "W-wait for me! Courtne-e-e-y!"
+or-southern-magma-go-2 = O homem nas carreiras de capote vermelhas após sua, e  estão idos.
+# "Mega Stone, thanks to you."
+or-southern-latios-comes-1 = { POKEMON(381) } Deixa a pilar de osso e desliza abaixo para você.
+# "[Latios] is carrying a piece of Latiosite!"
+or-southern-latios-joins-1 = { POKEMON(381) } Fulgores, e a luz branca cheia tudo.
+or-southern-latios-joins-2 = A luz apaga-se. { POKEMON(381) } É já não no aclarando, e  está com { TRAINER(557) } pela pilar de osso.
+# "You should take this from me..."
+southern-bracelet-1 =  Está com uma banda larga de prata pálida em vossa boneca esquerda. Posto no meio de sua cara exterior é um osso de rodada , swirled azul, verde e púrpura, com um brancos glint.  Cria o braço através de vossa #cofre para assomá-lo.
+# "Together with Latias, waiting so patiently for us there..."
+or-southern-back-1 = Te E { TRAINER(557) } o passeio recua ao sul, fora do aclarando.
+or-southern-back-2 = Na ilha  primeiro aclarando, { POKEMON(380) } esperas na borda do alcantilado, e você e { TRAINER(557) } passeio em cima a ele.
+or-southern-back-3 = Te E { TRAINER(557) } está de volta na praia, com { POKEMON(380) } cercando sobre o água pelas rochas.
+# "Hyaahhn!"
+or-route118-latias-goes-1 = { POKEMON(380) } Turnos e moscas fora sobre o mar.
+# "Until then, [name]."
+route118-steven-leaves-1 = { TRAINER(557) } Anda fora ao norte acima da praia, e está ido.
+
+# Alpha Sapphire's, Latios and Latias changing places, and Team Aqua for Team Magma.
+#
+# "...Hm?"
+as-route118-latios-comes-1 = { TRAINER(557) } Olha acima no céu. Um azul e branco Pokémon com largo, varrido-moscas de asas posteriores através das nuvens: { POKEMON(381) }.
+as-route118-latios-comes-2 = Ele swoops abaixo sobre o mar, entre rochas escuras jutting das ondas.
+as-route118-latios-comes-3 =  Desliza em para a praia onde te e { TRAINER(557) } estand.
+# "If that's the case, let's go!"
+as-to-southern-island-1 = Te E { TRAINER(557) } passeio abaixo a praia para { POKEMON(381) }, cercando sobre o água.
+as-to-southern-island-2 = Te E { TRAINER(557) } passeio em { POKEMON(381) } é atrás, alto no céu.
+as-to-southern-island-3 = Longe abaixo, o passado de deslizamentos da costa, com ilhas verdes pequenas fosse o.
+as-to-southern-island-4 = { POKEMON(381) } Voa em cima sobre bosque e cerros verdes, montanhas marrones passadas com uma cidade em seu pé.
+as-to-southern-island-5 = Além as mentiras de terra mar aberto, e longe fora nele uma ilha verde pequena.
+as-to-southern-island-6 = { POKEMON(381) } swoops Abaixo para a ilha.
+as-to-southern-island-7 = Te E { TRAINER(557) } estand em um parche de areia em um grassy aclarando, ringed por alcantilados pedregosos e apressando-se correntes. Os pinos altos crescem em um aumento ao do norte.
+# "It is as fantastic as a Steel-type Pokémon..."
+as-southern-latias-1 = { POKEMON(380) }, um vermelho e branco Pokémon com as asas varreram atrás como um jet é, pendura no ar junto a { TRAINER(557) }, dantes de uma #muro de rock streaked com cascatas delgadas.  Está só detrás lhe.
+# "Hm?"
+as-southern-aqua-come-1 = Rede de correntes o aclarando, e { POKEMON(380) } flotadores por uma pilar de osso pequena. Duas pessoas em passeio azul escuro em de seu lado longínquo.
+# "So Latias noticed their coming, and that is why it called on us."
+as-southern-aqua-come-2 = O dois estand que enfrenta você. Um é um enorme, bare-chested homem com pintura azul streaked através de sua cara, um negro bandana e um pescoço de ouro, a copa de seu azul wetsuit esticou abaixo a seu cintura. O outro é mais pequeno, em um negro bandana e azul-tachó roupa.
+# "Y...yes...sir..."
+as-southern-aqua-go-1 = { TRAINER(683) } Turnos e zancadas de do este fosse do aclarando, e as outras pressas após que lhe.
+# "Mega Stone, thanks to you."
+as-southern-latias-comes-1 = { POKEMON(380) } Deixa a pilar de osso e desliza abaixo para você.
+# "[Latias] is carrying a piece of Latiasite!"
+as-southern-latias-joins-1 = { POKEMON(380) } Fulgores, e a luz branca cheia tudo.
+as-southern-latias-joins-2 = A luz apaga-se. { POKEMON(380) } É já não no aclarando, e  está com { TRAINER(557) } pela pilar de osso.
+# "Together with Latios, waiting so patiently for us there..."
+as-southern-back-1 = Te E { TRAINER(557) } o passeio recua ao sul, fora do aclarando.
+as-southern-back-2 = Na ilha  primeiro aclarando, { POKEMON(381) } esperas na borda do alcantilado, e você e { TRAINER(557) } passeio em cima a ele.
+as-southern-back-3 = Te E { TRAINER(557) } está de volta na praia, com { POKEMON(381) } cercando sobre o água pelas rochas.
+# "Shwaahhn!"
+as-route118-latios-goes-1 = { POKEMON(381) } Turnos e moscas fora sobre o mar.
+
 # Seafloor Cavern, zone 0x6f: Archie's "Augh... You...", after Maxie's battle and before Groudon
 # wakes, a demo of 65 s.
 or-groudon-wakes-1 = { TRAINER(235) } caminha até a borda da lava, onde { POKEMON(383) } está deitado enrolado, cinza como pedra.
@@ -344,8 +422,8 @@ drake-beaten-1 = { TRAINER(556) } dá um passo para o lado e a porta da Pokébol
 # The Champion's corridor, zone 0x16a, from movie53_battle_with_steven: no trigger; the player
 # walks up it to the light. Then the Champion's room, zone 0x166, whose own script starts as the
 # player arrives: it walks them 12 rows up a staircase, whatever they hold, and keeps them there
-# while the view goes to Steven, his first line 22.2 s after arriving in both of Orion's movies.
-# So the room is described as the player arrives, a beat as each shot comes (Orion, 2026-10-16).
+# while the view goes to Steven, his first line 22.2 s after arriving in both movies.
+# So the room is described as the player arrives, a beat as each shot comes.
 champion-corridor-1 = Um longo e estreito corredor de pedra cinza segue para o norte até uma porta que emite luz branca.
 champion-corridor-2 = Você sobe uma ampla escadaria até um vasto salão de pedra clara.
 champion-corridor-3 = Na extremidade oposta, { TRAINER(557) } está nos degraus abaixo de um arco escuro, de costas para você.
@@ -366,7 +444,7 @@ brendan-runs-in-1 = { SPRITE(179) } entra atrás dele.
 # "No, I should call you the Hoenn region's new Pokémon League Champion... Come with me, Champion."
 steven-leads-on-1 = { TRAINER(557) } conduz você pelas escadas até o arco, e os outros ficam abaixo.
 
-# May's "Raiden! Honestly, congratulations!"
+# May's "Brendan! Honestly, congratulations!"
 may-congratulates-1 = { TRAINER(4) } acena do pé da escada enquanto você segue { TRAINER(557) } pelo arco.
 
 # Brendan's "That's awesome, [name]. Congratulations...really!"
@@ -525,7 +603,7 @@ or-credits-brendan-38 = A luz desaparece e a sala fica escura.
 or-credits-brendan-39 = Um emblema escuro desaparece sobre a mesa e brilha com uma luz verde.
 
 # Brendan's credits in Alpha Sapphire: his Omega Ruby credits above with Alpha Sapphire's five
-# pictures, composed before any replay showed them (ADR-0038, Orion, 2026-10-16), then seen so in
+# pictures, composed before any replay showed them (ADR-0038), then seen so in
 # movie4_hall_of_fame_as_a_girl.
 as-credits-brendan-1 = Você desce as etapas para { TRAINER(1) }. A luz entra pelas janelas altas até que tudo fique branco.
 as-credits-brendan-2 = Luz solar através de árvores altas. Você anda de bicicleta por um caminho na floresta.

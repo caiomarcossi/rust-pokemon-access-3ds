@@ -6,7 +6,7 @@
 //! Mart's sign".
 //!
 //! So pa3ds carries names of its own, under two rules that keep the "no hardcoded game text"
-//! constraint meaning what it was written to mean (AGENTS.md, reopened by the user 2026-09-21):
+//! constraint meaning what it was written to mean (AGENTS.md, reopened 2026-09-21):
 //!
 //! - **A name pa3ds invents never replaces one the game says.** Anything the game shows is read from
 //!   the game, as it always was. These names fill silence, nothing else.
@@ -104,9 +104,9 @@ pub fn sprite_key(character: i64) -> String {
 }
 
 /// What each kind of slot is written as in a names file, by its tag (`things.SOURCE_KIND`): a
-/// warp's slot 3 is `warp:3`. A word, so a person editing the file can tell a door from a sign
-/// (Orion, 2026-10-11); a kind renamed in code keeps its word here, or its names stop matching.
-pub const KINDS: [&str; 22] = [
+/// warp's slot 3 is `warp:3`. A word, so a person editing the file can tell a door from a sign;
+/// a kind renamed in code keeps its word here, or its names stop matching.
+pub const KINDS: [&str; 24] = [
     "furniture",
     "warp",
     "tile",
@@ -129,6 +129,8 @@ pub const KINDS: [&str; 22] = [
     "opening",
     "teleport",
     "arrow",
+    "water",
+    "falls",
 ];
 
 /// A slot as names files wrote it until 2026-10-11, its kind's tag and its number one sum:
@@ -289,7 +291,7 @@ impl Names {
 
     /// What the shipped table says each of a kind of thing is, by its number: in `TILES` a
     /// kind of use tile, `0xdd` a trash can wherever it stands; in `FURNITURE` the shared script
-    /// a record runs, every vending machine one of five (Orion, 2026-10-14; spike 210). So each is
+    /// a record runs, every vending machine one of five (spike 210). So each is
     /// said as what it is before anyone has named it. A word for what a thing is rather than a
     /// name, so a name the player gives one slot still comes first, and the game's own word for
     /// a kind, the PC's, ahead of it (`FieldReader`). A key that is not a number is a typo, and

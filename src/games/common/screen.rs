@@ -111,6 +111,8 @@ pub struct ScreenText {
     pub picture: bool,
     /// Read first in its row, wherever it is drawn in it (`after_the_name`).
     pub leads: bool,
+    /// The piece it is read straight after, wherever either is drawn (`after_the_name`), or 0.
+    pub follows: i64,
     /// It moved onto its screen with the words it had just outside it: a list's row as the list
     /// scrolls, where the language screen moves its rows rather than writing new words into them.
     pub scrolled: bool,
@@ -146,6 +148,7 @@ impl ScreenText {
             returned: false,
             picture: false,
             leads: false,
+            follows: 0,
             scrolled: false,
             frame: 0,
             label: false,
@@ -249,7 +252,33 @@ pub fn in_rows(pieces: impl IntoIterator<Item = ScreenText>) -> Vec<ScreenText> 
         }
     }
     ordered.extend(sorted_across(run));
-    ordered
+    followed(ordered)
+}
+
+/// `ordered` with each piece that `follows` another present moved straight after it.
+fn followed(ordered: Vec<ScreenText>) -> Vec<ScreenText> {
+    // Python's `list.remove` and `list.index` find a piece by identity before equality: `out`
+    // holds each piece by its place in `ordered`, so a piece is found as itself.
+    let mut out: Vec<usize> = (0..ordered.len()).collect();
+    let find = |out: &[usize], i: usize| {
+        out.iter()
+            .position(|&k| k == i || ordered[k] == ordered[i])
+            .expect("in the list")
+    };
+    for (i, piece) in ordered.iter().enumerate() {
+        if piece.follows != 0 {
+            let target = out
+                .iter()
+                .copied()
+                .find(|&k| ordered[k].r#box == piece.follows);
+            if let Some(target) = target {
+                out.remove(find(&out, i));
+                let at = find(&out, target) + 1;
+                out.insert(at, i);
+            }
+        }
+    }
+    out.into_iter().map(|k| ordered[k].clone()).collect()
 }
 
 /// `sorted(run, key=_across)`.
@@ -278,7 +307,7 @@ pub fn by_rows(pieces: impl IntoIterator<Item = ScreenText>) -> Vec<ScreenText> 
         row.push(piece);
     }
     ordered.extend(sorted_across(row));
-    ordered
+    followed(ordered)
 }
 
 /// The pieces without the same words drawn twice in one place.
@@ -302,10 +331,10 @@ pub fn distinct(pieces: impl IntoIterator<Item = ScreenText>) -> Vec<ScreenText>
 /// The pieces as one line to speak, in their order.
 ///
 /// Pieces drawn side by side on one row are joined as drawn ("L5", "19/19"). Others are separated
-/// by a space, or when asked for (the user, 2026-09-14) by a comma, or a colon after a label
-/// (`labels_value`): "OT: Raiden, ID No.: 16285" (Orion, 2026-09-30). A label with a colon of its
+/// by a space, or when asked for by a comma, or a colon after a label
+/// (`labels_value`): "OT: Brendan, ID No.: 16285". A label with a colon of its
 /// own is followed by a space: "Badges: 0", not "Badges:, 0". A value is no label of what
-/// follows it: "ITEM: Potion, Sand Attack", "Name: Raiden, ID No.: 16285".
+/// follows it: "ITEM: Potion, Sand Attack", "Name: Brendan, ID No.: 16285".
 ///
 /// Words the game's text names a label (`ScreenText.label`) are one wherever they are drawn,
 /// touching their value or over it, and a title's or a button's (`ScreenText.plain`) never are:
@@ -438,9 +467,15 @@ fn get(map: &IndexMap<i64, i64>, key: i64) -> Result<i64> {
         .ok_or_else(|| Error::key(key.to_string()))
 }
 
+/// `Callable[[dict[int, ScreenText]], dict[int, ScreenText]]`: words on the screen as a screen's
+/// reader would have them said.
+pub type Reworded = Rc<dyn Fn(IndexMap<i64, ScreenText>) -> Result<IndexMap<i64, ScreenText>>>;
+
 /// Tracks layout TextBoxes and reports the words that come on screen.
 pub struct ScreenTextReader {
     level_mark: Option<String>,
+    /// Python's `reworded` keyword (`set_reworded`).
+    reworded: Option<Reworded>,
     pictures: Option<Pictures>,
     /// A label's words -> what a mark in its group says, or "" (`GameText.labels`).
     labels: IndexMap<String, String>,
@@ -509,7 +544,9 @@ impl ScreenTextReader {
     /// (`LEVEL_GLYPH`), which are said in its place. `pictures` says what the game calls what a
     /// picture draws now, by its image (`gen6.rom.textures`), or None. `labels` are the words the
     /// game's text draws as labels, each with what a mark in its group says, and `plain` its
-    /// titles and buttons (`GameText.labels`, `GameText.plain`).
+    /// titles and buttons (`GameText.labels`, `GameText.plain`). `reworded` gives words on the
+    /// screen what pictures beside them show, where a screen's reader has any to give: the
+    /// Pokémon-Amie Switch screen's rows of hearts, puffs and notes (`set_reworded`).
     #[allow(clippy::too_many_arguments)]
     pub fn with(
         memory: Rc<dyn Memory>,
@@ -523,6 +560,7 @@ impl ScreenTextReader {
     ) -> Self {
         ScreenTextReader {
             level_mark,
+            reworded: None,
             pictures,
             labels,
             plain,
@@ -549,6 +587,12 @@ impl ScreenTextReader {
             scrolled: IndexMap::new(),
             frames: IndexMap::new(),
         }
+    }
+
+    /// Python's `reworded` keyword, given once the readers it asks are built: the profile's
+    /// lambda reaches its subscreens, made after its screen reader.
+    pub fn set_reworded(&mut self, reworded: Reworded) {
+        self.reworded = Some(reworded);
     }
 
     /// Every piece on screen at the last poll, reported or not, the top screen first: what touch
@@ -644,6 +688,10 @@ impl ScreenTextReader {
         // such picture: "First Move: egg move, Helping Hand" (spike 195).
         found = by_their_labels(&found, &self.labels);
         found = places_last(&found);
+        found = counts_under_their_words(&found);
+        if let Some(reworded) = &self.reworded {
+            found = reworded(found)?;
+        }
         if let Some(level_mark) = &self.level_mark {
             found = level_marks(&found, level_mark);
         }
@@ -686,6 +734,16 @@ impl ScreenTextReader {
         self.carried = carried.keys().copied().collect();
         let mut now: IndexMap<i64, ScreenText> = found.clone();
         now.extend(carried);
+        // A picture whose name is only carried this poll still goes after it: choosing a Move
+        // Reminder's row, "Fairy" was read before "Disarming Voice" (or_move_reminder).
+        for (r#box, piece) in now.iter_mut() {
+            if piece.follows == 0
+                && let Some(last) = self.last.get(r#box)
+                && last.follows != 0
+            {
+                piece.follows = last.follows;
+            }
+        }
         self.last = now.clone();
         self.on_screen = now.values().cloned().collect();
         self.on_screen.sort_by_key(reading_order);
@@ -849,7 +907,7 @@ impl ScreenTextReader {
 
     /// Picture -> what the game calls what it draws, as a piece where the picture is, for the
     /// pictures shown in layouts with words on screen: the Pokédex entry's type, drawn as an icon
-    /// beside the word TYPE (spike 147; Orion, 2026-09-29), "Male TYPE Fire".
+    /// beside the word TYPE (spike 147), "Male TYPE Fire".
     fn named_pictures(&mut self, roots: &[i64]) -> Result<IndexMap<i64, ScreenText>> {
         let Some(pictures) = &self.pictures else {
             return Ok(IndexMap::new());
@@ -1052,7 +1110,7 @@ impl ScreenTextReader {
     /// A TextBox's words whether or not it is on screen, where code wrote them: the X menu keeps
     /// its words hidden under the shortcut bar's icons (`games.common.touch`). A designer's words,
     /// a placeholder of full-width digits left as the layout file has it, are "": the AreaNav's
-    /// tabs were named with them (movie17, Orion, 2026-10-01).
+    /// tabs were named with them (movie17).
     pub fn text_of(&self, r#box: i64) -> Result<String> {
         let head = self.layouts.textbox(r#box)?;
         if u32(&head, self.layouts.shape.tag_processor)? != 0 {
@@ -1177,12 +1235,38 @@ fn level_marks(found: &IndexMap<i64, ScreenText>, words: &str) -> IndexMap<i64, 
     out
 }
 
+/// Glyphs of a name at most between it and the picture left of it that it comes before
+/// (`after_the_name`): the Move Reminder's touch, the Bag's select bar's are 1.15 apart.
+pub const NAME_RIGHT_OF: f64 = 1.5;
+
+/// Is `name`, the first word its group built, the name its one picture goes after? Built
+/// after the picture, just right of it on its row. A sign names nothing, the DexNav's "!" beside
+/// First Move marking the move under it; and a level mark, a word just left of a number, is no
+/// name: where the picture is all that names a Pokémon, the Battle Box's slots said "L 31 ♂
+/// Mightyena" (or_battle_box). A battle's move, built before its icon, is the rule below's.
+fn names_its_picture(name: &ScreenText, icon: &ScreenText, words: &[&ScreenText]) -> bool {
+    icon.text.chars().any(py::is_alpha)
+        && icon.r#box < name.r#box
+        && (name.row - icon.row).abs() <= icon.glyph / 2.0
+        && -name.glyph < name.left - icon.right
+        && name.left - icon.right <= NAME_RIGHT_OF * name.glyph
+        && !words.iter().any(|other| {
+            py::isdigit(&other.text)
+                && other.left > name.left
+                && (other.row - name.row).abs() < max_of(other.glyph, name.glyph) / 2.0
+        })
+}
+
 /// A group's one picture read straight after the one piece above it, as a move's type after
 /// its name. The battle's move list mirrors its two columns, the type icon left of the PP on one
 /// and right of it on the other, and read as drawn the right one's was "Growl PP 40/40 Normal";
-/// where the mirroring cannot be seen it only sounds lopsided (Orion, 2026-09-29), so it is
+/// where the mirroring cannot be seen it only sounds lopsided, so it is
 /// "Growl Normal PP 40/40". Only a group of two rows with one piece on the upper is shaped so:
 /// the Pokédex entry's TYPE is one of three rows, and stays "TYPE Fire".
+///
+/// A picture built before the word just right of it is that word's too, and said after it: the
+/// Move Reminder's rows said "Flying Sky Attack" (or_move_reminder) and the Bag's select bar
+/// "Skarmory erza" (or_nickname_reading_regression), where every other screen has the name first.
 pub fn after_the_name(found: &IndexMap<i64, ScreenText>) -> IndexMap<i64, ScreenText> {
     let mut groups: IndexMap<i64, Vec<&ScreenText>> = IndexMap::new();
     for piece in found.values() {
@@ -1196,6 +1280,19 @@ pub fn after_the_name(found: &IndexMap<i64, ScreenText>) -> IndexMap<i64, Screen
         }
         let icon = pictures[0];
         let words: Vec<&ScreenText> = pieces.iter().copied().filter(|p| !p.picture).collect();
+        let name = words.iter().copied().min_by_key(|piece| piece.r#box);
+        if let Some(name) = name
+            && names_its_picture(name, icon, &words)
+        {
+            out.insert(
+                icon.r#box,
+                ScreenText {
+                    follows: name.r#box,
+                    ..icon.clone()
+                },
+            );
+            continue;
+        }
         let above: Vec<&ScreenText> = words
             .iter()
             .copied()
@@ -1227,7 +1324,7 @@ pub(crate) fn shadow(colours: &[u8]) -> bool {
 }
 
 /// Each group's stars as one piece, how many are filled: the DexNav's Potential draws three,
-/// filled or not, "Potential 2 stars" (Orion, 2026-10-06; spike 195). Side by side, three stars
+/// filled or not, "Potential 2 stars" (spike 195). Side by side, three stars
 /// alike were one picture drawn three times. A contest move's hearts likewise, as many as are
 /// drawn: "Appeal 4 hearts" (spike 196). Pokémon-Amie's results rate out of five in halves, a
 /// half star where the whole ones end, under the fifth when all five are earned (or_amie_stars):
@@ -1375,12 +1472,8 @@ pub(crate) fn by_their_labels(
     out
 }
 
-/// Pictures drawn side by side as one piece, their words between slashes: a Pokémon of two
-/// types is "Bug/Water" (Orion, 2026-09-29), where joined as drawn they read "BugWater". A
-/// picture saying what the one beside it says is one thing drawn twice, as each Pokédex language
-/// tab is.
-/// A contest's place, drawn left of its entrant, read after the entrant's words: "Raiden &
-/// Metagross third place" (Orion, 2026-10-09; spike 196). The results reveal the places one at
+/// A contest's place, drawn left of its entrant, read after the entrant's words: "Brendan &
+/// Metagross third place" (spike 196). The results reveal the places one at
 /// a time after the names, so a place stands far enough past its entrant's words to be said
 /// with them as a value is with its label (`LABEL_GAP`).
 pub(crate) fn places_last(found: &IndexMap<i64, ScreenText>) -> IndexMap<i64, ScreenText> {
@@ -1420,6 +1513,72 @@ pub(crate) fn places_last(found: &IndexMap<i64, ScreenText>) -> IndexMap<i64, Sc
     out
 }
 
+/// Glyphs of its word at most between a word and the count drawn under it (`_counts_under_their
+/// words`): Head It's total is 0.9 below "TOTAL:", Berry Picker's 0.8 below "Berries".
+pub const COUNT_BELOW: f64 = 1.5;
+
+/// A count drawn a digit a picture right under a word of its group is that word's value, one
+/// piece with it, "TOTAL: 112". Head It's results draw the total under "TOTAL:", right of the
+/// score and bonuses, and as built, "TOTAL:" was said first and the total last, and each count-up
+/// of it with "BONUS:", the word on its row (or_amie_head_it_hard); Berry Picker's draw the
+/// berries under "Berries", and the two were said apart (or_amie_berry_picker_easy). One piece,
+/// the word is held while its count counts up, as any words being rewritten are.
+pub(crate) fn counts_under_their_words(
+    found: &IndexMap<i64, ScreenText>,
+) -> IndexMap<i64, ScreenText> {
+    let mut out = found.clone();
+    for (&r#box, count) in found {
+        if !count.picture || !py::isdigit(&count.text) {
+            continue;
+        }
+        let top = count.row + count.glyph / 2.0;
+        let words: Vec<&ScreenText> = found
+            .values()
+            .filter(|piece| {
+                let (middle, gap) = (
+                    (piece.left + piece.right) / 2.0,
+                    piece.row - piece.glyph / 2.0 - top,
+                );
+                !piece.picture
+                    && piece.glyph > 0.0
+                    && piece.root == count.root
+                    && piece.parent == count.parent
+                    && piece.text.chars().any(py::is_alpha)
+                    && count.left <= middle
+                    && middle <= count.right
+                    && 0.0 <= gap
+                    && gap <= COUNT_BELOW * piece.glyph
+            })
+            .collect();
+        // `min(words, key=row)`: the first of equals.
+        let Some(&first) = words.first() else {
+            continue;
+        };
+        let mut word = first;
+        for &piece in &words[1..] {
+            if piece.row < word.row {
+                word = piece;
+            }
+        }
+        out.shift_remove(&r#box);
+        out.insert(
+            word.r#box,
+            ScreenText {
+                text: format!("{} {}", word.text, count.text),
+                ..word.clone()
+            },
+        );
+    }
+    out
+}
+
+/// Pictures drawn side by side as one piece, their words between slashes: a Pokémon of two
+/// types is "Bug/Water", where joined as drawn they read "BugWater". A
+/// picture saying what the one beside it says is one thing drawn twice, as each Pokédex language
+/// tab is.
+///
+/// The DexNav's red mark is never one of them: it is said by what it marks or not at all
+/// (`_by_their_labels`), and drawn against the third of three stars it was heard "3 stars/!".
 pub(crate) fn side_by_side(pictures: &IndexMap<i64, ScreenText>) -> IndexMap<i64, ScreenText> {
     let mut out: IndexMap<i64, ScreenText> = IndexMap::new();
     let mut last: Option<ScreenText> = None;
@@ -1446,6 +1605,8 @@ pub(crate) fn side_by_side(pictures: &IndexMap<i64, ScreenText>) -> IndexMap<i64
         if let Some(before) = last.clone()
             && before.root == piece.root
             && before.parent == piece.parent
+            && before.text != SPECIAL
+            && piece.text != SPECIAL
             && touching(&before, piece)
         {
             // A count drawn a digit a picture is one number: Pokémon-Amie's games' results.
@@ -1488,7 +1649,7 @@ fn placed(r#box: i64, text: &str, head: &[u8], shape: &lyt::PaneShape) -> Result
     }
     let width = f32(head, shape.width)? * scale;
     let glyph = f32(head, shape.glyph_width)? * scale;
-    let box_left = f32(head, shape.x)? - FRACTION[shape.anchored(head)? as usize] * width;
+    let box_left = f32(head, shape.x)? - shape.origin(head)?.0 * width;
     let words = min_of(width, text.chars().count() as f64 * glyph * GLYPH_ADVANCE);
     let left = box_left + (width - words) * FRACTION[shape.aligned(head)? as usize];
     Ok(ScreenText::placed(

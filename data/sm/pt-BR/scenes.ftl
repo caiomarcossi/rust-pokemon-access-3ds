@@ -6,7 +6,7 @@
 # the desk; the game says "Three months later..." itself at 71 s, and the field takes over at about
 # 89 s with the arrival, which plays without the player until Mom speaks at about 114 s. The
 # arrival's beats wait for the field, Route 1's zone 0x0, which came 91 s after the demo started in
-# Orion's movie1_opening.ctm (2026-10-13).
+# movie1_opening.ctm (2026-10-13).
 chase-1 = Após a ligação, a câmera voltou-se para sua mesa: uma revista de viagens aberta com fotos de ilhas tropicais e uma passagem de avião.
 chase-2 = Em outro lugar, uma garota com chapéu e vestido branco corre por um prédio branco e reluzente, com uma grande bolsa no ombro.
 chase-3 = Ela para em uma grade e olha para trás, segurando a sacola perto de si.

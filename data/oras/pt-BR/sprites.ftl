@@ -197,7 +197,7 @@ sprite-0x2009 = pedra grande
 # called what the game calls that thing among the Secret Base decorations (text 56) or the items
 # (text 114).
 # KIRAKIRA: the sparkle at each of the 28 places a Mega Stone lies, a script each from 0x41f
-# to 0x43a (or_mega_stone: "Raiden found a Sablenite!"); the word is story 330:64's
+# to 0x43a (or_mega_stone: "Brendan found a Sablenite!"); the word is story 330:64's
 sprite-0x203d = Megapedra
 # DOLL_RURIRI: text 56:111, in both houses in Littleroot
 sprite-0x204a = Boneca Azurill
@@ -213,6 +213,9 @@ sprite-0x204e = Boneca Snorlax
 sprite-0x204f = Orbe Azul
 # BENIIRONOTAMA: text 114:534, beside it
 sprite-0x2050 = Orbe Vermelho
+# the ring a legendary waits in, in six Mirage spots, Scorched Slab and Sea Mauville's two rooms:
+# story 141:0, "A mysterious ring is floating in the air." (or_mirage_spot_legendaries)
+sprite-0x2055 = anel misterioso
 # MAGMASUIT: text 114:741, in the Magma Hideout
 sprite-0x2056 = Traje Magma
 # AQUASUIT: text 114:742, in the Aqua Hideout
@@ -655,6 +658,10 @@ place-0x61-furniture-2 = Bandeira da Equipe Aqua
 # story 65:25, "It's an Azurill Doll!", where the doll stands
 place-0xdf-furniture-0 = Boneca Azurill
 place-0xe1-furniture-0 = Boneca Azurill
+# Both ground floors' TV runs case 7 of its own zone's script, which shows no line naming it,
+# so the word is the decorations' TV, text 56:138
+place-0xdf-furniture-2 = televisão
+place-0xe1-furniture-1 = televisão
 # in the moving truck
 place-0x18f-furniture-0 = Boneca Azurill
 # The rocks that evolve Eevee, which no text names: each shows only a message of its own, the
@@ -663,3 +670,12 @@ place-0x18f-furniture-0 = Boneca Azurill
 place-0x86-furniture-0 = rocha de gelo
 # story 432:45, "The surface is covered with moss.", in Petalburg Woods (or_mossy_rock)
 place-0x52-furniture-2 = rocha musgosa
+# tree house: story 536:0, "The tree houses of Fortree are great!", each language's
+# word from it: Fortree City's houses up its trees, zone 0x11, warps 3 to 8, the Secret Base
+# Guild's among them, which the game names nowhere and were said "passage"
+place-0x11-warp-3 = casa da árvore
+place-0x11-warp-4 = casa da árvore
+place-0x11-warp-5 = casa da árvore
+place-0x11-warp-6 = casa da árvore
+place-0x11-warp-7 = casa da árvore
+place-0x11-warp-8 = casa da árvore

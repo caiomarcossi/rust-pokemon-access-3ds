@@ -2,19 +2,18 @@
 //!
 //! The Hoenn map's cursor says a place's name only over a place, and between places it says
 //! nothing, so a player cannot tell moving through sea from standing at the map's edge; touch
-//! mode's targets are spread over a screen the player cannot see (Orion, 2026-10-01). A short tone
+//! mode's targets are spread over a screen the player cannot see. A short tone
 //! at each move says where the cursor now is: its pitch from 880 Hz at the top to 220 Hz at the
 //! bottom, an octave a half of the height, and its balance from the left ear to the right. They
 //! follow how loud Azahar plays the game (`loudness`), times `[pa3ds.audio] tones`: 1 as loud as
-//! they always were beside the game at Azahar's full volume, above 1 louder, 0 none (Orion,
-//! 2026-10-18).
+//! they always were beside the game at Azahar's full volume, above 1 louder, 0 none.
 //!
 //! Touch mode's targets jump, and each is a tone (`play`). The map's cursor glides on every frame
 //! for as long as the circle pad is held, and is read every screen poll, a fifth of a second
 //! (spike 175): each poll it moved, the tone slides from where it is to where the cursor is
 //! (`glide`), and keeps sounding a little past the slide, so the next poll's slide carries on from
 //! it without a break. A sound file a slide, played one after another, left a gap between each
-//! two, heard as beeps rather than a slide (Orion, 2026-10-02).
+//! two, heard as beeps rather than a slide.
 //!
 //! pa3ds's own sounds, beside the game's (ADR-0025), and nothing like them is said: a tone is
 //! never the only way something is told, only where it is. One `Voice`, written a fiftieth of a
@@ -22,7 +21,8 @@
 //! stopping.
 //!
 //! Bound by:
-//! - ADR-0025: a tone is said beside a word, never instead of one.
+//! - ADR-0025: a tone is said beside a word, never instead of one, but for a trainer's count of
+//!   Pokémon as beeps, where the player chose them (as amended 2026-11-05).
 
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -217,7 +217,7 @@ fn locked(voice: &Mutex<Voice>) -> MutexGuard<'_, Voice> {
 }
 
 /// A game's clock's tick as a tone in the middle, 440 Hz (`ScreenAnnouncer`): the lowest,
-/// an octave under it, was hard to hear even at 1.5 (Orion, 2026-10-26).
+/// an octave under it, was hard to hear even at 1.5.
 pub fn ticking(tones: Option<Rc<Tones>>) -> Option<Rc<dyn Fn()>> {
     let tones = tones?;
     Some(Rc::new(move || {
@@ -225,11 +225,32 @@ pub fn ticking(tones: Option<Rc<Tones>>) -> Option<Rc<dyn Fn()>> {
     }))
 }
 
+/// Seconds from one beep of a count to the next: far enough apart to be counted.
+pub const BEEP_GAP: f64 = 0.25;
+
+/// `count` tones in the middle, one after another: how many Pokémon a trainer has, where a
+/// player asked for beeps in place of the number (`[pa3ds.ui] trainer_party`).
+pub fn beeps(tones: &Tones, count: i64) {
+    for index in 0..count {
+        // Python's `threading.Timer`: a thread a beep, its wait the real clock's, as this new
+        // thread's `py::time::sleep` is. One that cannot start is dropped, as `play`'s is.
+        let tones = tones.clone();
+        let _ = std::thread::Builder::new().spawn(move || {
+            py::time::sleep(index as f64 * BEEP_GAP);
+            let _ = tones.play(0.5, 0.5);
+        });
+    }
+}
+
 /// Plays the voice on a thread of its own, started at the first tone; silent off Windows and
 /// without a sound device.
+///
+/// A clone is the same voice and thread, for `beeps`' threads to play on: Python's threads share
+/// the one object.
+#[derive(Clone)]
 pub struct Tones {
     shared: Arc<Shared>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl Tones {
@@ -242,7 +263,7 @@ impl Tones {
                 loudness,
                 level,
             }),
-            thread: Mutex::new(None),
+            thread: Arc::new(Mutex::new(None)),
         }
     }
 

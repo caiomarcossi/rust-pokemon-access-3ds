@@ -8,8 +8,8 @@ use super::test_rename::read_template;
 use crate::core::config::{self, Config, Value};
 use crate::ux::dialog::{ATOM_BUTTON, ATOM_EDIT, Class, IDCANCEL, IDOK};
 use crate::ux::settings::{
-    ATOM_COMBOBOX, CHECK, IDC_APPLY, IDC_PAGES, NUMBER, PERCENT, TABS, changed, choices, fields,
-    languages, shown, template, typed, values,
+    ATOM_COMBOBOX, CHECK, IDC_APPLY, IDC_PAGES, NUMBER, PERCENT, SECONDS, TABS, changed, choices,
+    fields, languages, shown, template, typed, values,
 };
 
 #[test]
@@ -49,14 +49,61 @@ fn test_every_setting_is_one_control_on_its_tables_page() {
             ("pa3ds.poll_rate", NUMBER),
             ("pa3ds.azahar_folder", "folder"),
             ("pa3ds.ui.language", "choice"),
+            ("pa3ds.ui.trainer_party", "choice"),
             ("pa3ds.audio.tones", PERCENT),
             ("pa3ds.audio.footsteps", PERCENT),
             ("pa3ds.audio.ticks", PERCENT),
             ("pa3ds.audio.feedback_sounds", PERCENT),
             ("pa3ds.touch.drag", "choice"),
-            ("pa3ds.amie.feedback_style", "choice"),
+            ("pa3ds.amie.berry_picker_style", "choice"),
+            ("pa3ds.amie.head_it_lead", SECONDS),
+            ("pa3ds.amie.head_it_style", "choice"),
             ("pa3ds.extras.hidden_items", "choice"),
+            ("pa3ds.training.shot_cue", "choice"),
+            ("pa3ds.training.block_cue", "choice"),
+            ("pa3ds.training.block_lead", SECONDS),
         ])
+    );
+}
+
+/// #25: `head_it_lead`, left out of `KINDS`, was a checkbox, and applying wrote `true`.
+#[test]
+fn test_only_a_setting_that_is_on_or_off_is_a_checkbox() {
+    let defaults: HashMap<String, Value> = config::TABLES
+        .iter()
+        .flat_map(|table| {
+            config::defaults(table)
+                .into_iter()
+                .map(move |(each, value)| (format!("{table}.{each}"), value))
+        })
+        .collect();
+    assert!(
+        fields()
+            .iter()
+            .all(|each| (each.kind == CHECK) == matches!(defaults[&each.name], Value::Bool(_)))
+    );
+}
+
+#[test]
+fn test_seconds_take_a_decimal_point_or_comma_and_nothing_below_0() {
+    assert_eq!(shown(SECONDS, &Value::Float(0.4)).unwrap(), "0.4");
+    assert_eq!(
+        typed(SECONDS, " 0.35 ", &Value::Float(0.4)),
+        Value::Float(0.35)
+    );
+    assert_eq!(
+        typed(SECONDS, "0,25", &Value::Float(0.4)),
+        Value::Float(0.25)
+    );
+    assert_eq!(typed(SECONDS, "0", &Value::Float(0.4)), Value::Float(0.0));
+    assert_eq!(
+        typed(SECONDS, "-0.1", &Value::Float(0.4)),
+        Value::Float(0.4)
+    );
+    assert_eq!(typed(SECONDS, "inf", &Value::Float(0.4)), Value::Float(0.4));
+    assert_eq!(
+        typed(SECONDS, "soon", &Value::Float(0.4)),
+        Value::Float(0.4)
     );
 }
 
@@ -102,7 +149,7 @@ fn test_the_dialog_has_a_tab_a_page_then_names_each_control_and_ends_with_its_bu
     );
 }
 
-/// Orion, 2026-10-25: a spin box in percent, 100 as loud as the game, from 0 up.
+/// A spin box in percent, 100 as loud as the game, from 0 up.
 #[test]
 fn test_a_loudness_is_shown_in_percent_and_written_as_the_file_has_it() {
     assert_eq!(shown(PERCENT, &Value::Float(1.0)).unwrap(), "100");
@@ -138,7 +185,7 @@ fn test_only_the_settings_changed_are_written() {
     );
 }
 
-/// Orion, 2026-10-26: hidden items off, under the sea alone, or everywhere.
+/// Hidden items off, under the sea alone, or everywhere.
 #[test]
 fn test_a_setting_of_a_few_words_lists_each_by_its_message_the_default_first() {
     let pair = |code: &str, said: &str| (code.to_string(), said.to_string());

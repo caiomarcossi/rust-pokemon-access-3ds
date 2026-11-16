@@ -83,10 +83,10 @@ pub fn footstep_at(word: i64, shift: i64) -> i64 {
 /// How far a step along one floor may rise or fall and still be taken: a stair's steps in X climb
 /// 18 to 20 a cell, and in the Poké Ball Factory the player could not step from (29, 22) at 30 onto
 /// (29, 23) at 0, nor from the floor at (1, 20) at 0 onto the switch's raised floor at (1, 21) at 36,
-/// and P's way went both ways, Khai pressing south at (1, 20) and P saying it again (spike 259).
-/// Across every floor of X's chunks six pairs of open cells side by side are more than this apart and
-/// no more than a drop (`mapblock.DROP`), three in the factory and three in Cyllage Gym; ORAS's have
-/// one, in zone 0x177's file 632, 27, never walked.
+/// and P's way went both ways, the player pressing south at (1, 20) and P saying it again (spike
+/// 259). Across every floor of X's chunks six pairs of open cells side by side are more than this
+/// apart and no more than a drop (`mapblock.DROP`), three in the factory and three in Cyllage Gym;
+/// ORAS's have one, in zone 0x177's file 632, 27, never walked.
 pub const RISE: f64 = 24.0;
 
 /// The floor a cell of a chunk with one floor is on, and one with floors where which is not
@@ -261,9 +261,12 @@ impl Chunk {
         Ok(self.word(cell)? & BLOCKED == 0)
     }
 
-    /// Whether the cell is water on `floor`, or in `words` for `ANY_FLOOR`.
+    /// Whether the cell is water on `floor`, or in `words` for `ANY_FLOOR` and in a chunk of
+    /// one floor: on Route 119, stacked for its bridges, a way to the water went on onto a chunk
+    /// with no floors of its own, the floor it was walked on still the last chunk's, and the
+    /// reader failed (or_acro_bike_pathfinding).
     pub fn water(&self, cell: (i64, i64), floor: i64) -> Result<bool> {
-        let words = if floor == ANY_FLOOR {
+        let words = if floor == ANY_FLOOR || self.floors.is_empty() {
             &self.words
         } else {
             match usize::try_from(floor).ok().and_then(|k| self.floors.get(k)) {

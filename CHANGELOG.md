@@ -1,5 +1,172 @@
 # Changelog
 
+## [0.13.0] - 2026-11-14
+
+### Added
+
+- Southern Island is described in Omega Ruby and Alpha Sapphire: Latias or Latios flying in on
+  Route 118, the flight to the island, the Pokémon waiting there, Team Magma or Team Aqua coming
+  for its Mega Stone, the Mega Bracelet on your wrist, and the way back.
+- Berry spots say what grows in them: "soft soil" with nothing planted, then "planted berry",
+  "berry sprout", "growing berry tree" and "berry tree in bloom", with "dry" in front while the
+  soil needs water, and a tree ready to pick by its Berry, "harvestable Nanab Berry tree".
+- Water and waterfalls are listed under obstacles. `P` to water walks you to the nearest of its
+  shore you can reach, facing it, where A starts Surf.
+- While soaring, the mirage spots list the storm clouds where Tornadus, Thundurus and Landorus
+  are met, and the dimensional rift where Dialga, Palkia and Giratina are.
+- In X and Y, the Furfrou chase in Parfum Palace's garden lists the maze's four waiting spots,
+  the next step to take and a "keep off" line, and `P` leads you through it.
+- Your house and Professor Birch's in Littleroot Town are named by their signs, Slateport's and
+  Lilycove's harbours by their plates on the quay, and Fortree City's houses up its trees
+  "tree house".
+
+### Changed
+
+- `Shift+P` rides a bike over a bumpy slope, onto a rail or up a slope only where no way without
+  one goes.
+- In Lilycove City only the way into the hideout of your own story is listed.
+
+### Fixed
+
+- A Pokémon the story puts on the map, as Latios on Southern Island, is named instead of
+  "person", and so is its cry's speaker.
+- Seafloor Cavern's way back out from under Route 128, and the Trick House's way out of its end
+  room, are listed.
+- People the game has hidden, as round Aarune in the Secret Base Guild, are no longer listed, and
+  nobody is listed in your own place.
+- A key pressed the moment you arrive somewhere waits for the place to be set up, so it never
+  counts anybody the game is about to hide.
+- A way that cannot reach its goal ends as near to it as it can get.
+- The rings where legendary Pokémon wait are "mysterious ring", and the TV in Littleroot's houses
+  "TV".
+- In the DexNav, a hidden Pokémon is said caught only when it is, and Potential's red mark is no
+  longer read as "3 stars/!".
+- The Pokédex's labels wait for their values, an Egg's summary says no moves, the Box says its
+  short lines as it releases a Pokémon, and the name entry's Shift key is said "shift".
+- `R` in a battle before its sides are drawn says so, rather than "no battle".
+- A line of dialogue left on screen by a scroll is said as its own page's.
+- Something changing on screen that no cursor has been over no longer cuts speech off.
+
+### Known issues
+
+- Your house and Professor Birch's in Littleroot Town are still "door" in French.
+- Opening the Box the first time after starting Azahar may say "Normal Pokérus Paralysis" before
+  the first Pokémon.
+
+## [0.12.0] - 2026-11-11
+
+### Added
+
+- Pokémon-Amie has a page of its own in the manual. The arrow keys move a stylus over your
+  Pokémon, saying the part it comes onto by what it is on that Pokémon, "Pikachu's cheeks", and
+  `Ctrl` and an arrow jump it to the next part. Choose the stylus in touch mode to pet that part:
+  `U` rubs it for about a second, and holding `Shift` rubs for as long as you hold it. Touch mode
+  also offers to beckon your Pokémon, and to bring a Pokémon too big for the bottom screen down.
+- In Pokémon-Amie, high fives: hold `Shift` off your Pokémon until it holds up its hand, then
+  `Ctrl` and an arrow jump the stylus to it. Poké Puffs are said by their kind, a visiting
+  Pokémon by its name, "visiting Sceptile", and the Switch screen's buttons by the Pokémon on
+  them. `R` says your Pokémon's Affection, Fullness and Enjoyment.
+- The `descriptions` setting under `[pa3ds.amie]` says what your Pokémon is seen doing in Amie,
+  and each of its animations as it plays, in a sentence of that Pokémon's own. `fidgets` adds its
+  small movements. Both are off as pa3ds ships.
+- Super Training's page: touch mode offers the training bag beside your Pokémon, and a tap makes
+  it hit the bag, each hit heard. pa3ds says when a bag is finished, "Ralts finished Core
+  Training", and when your Pokémon is resting. `R` says how much of each base stat it has trained
+  and the kind of shot it fires; the `base_stats` Extra says the points.
+- Super Training's regimens: touch mode offers each goal, numbered from the left when several are
+  up, and a Balloon Bot's barrier. `U` shoots at it wherever it has moved, and holding `Shift`
+  charges a shot. The Bot's shots are heard as one is fired and when to block or dodge, set by
+  `shot_cue`, `block_cue` and `block_lead`, and "blocked" is said when you stop one. `C` says
+  where your Pokémon stands, and `R` the score, the time left and the energy meter.
+- As a trainer's battle opens, pa3ds says how many Pokémon they have, "2 Pokémon", in Omega Ruby,
+  Alpha Sapphire, X and Y. `trainer_party` makes it a beep for each, or turns it off.
+- `Y` says again the last thing pa3ds said.
+- The PC Box says its mode as Start and Select change it.
+- The Y button's menu says each registered key item with the way that uses it, "up Mach Bike".
+- Sorting the Bag with Y says the item you carry and the two it would land between.
+- In X and Y, Snowbelle Gym's four switches are listed by colour, and `P` goes round the gaps in
+  its floors as the switches turn them. The way from the Pokémon League's entrance into its hall
+  is listed, and the Radiant Chamber's platform up to the Champion as an elevator.
+- In X and Y, the Elite Four's and the Champion's chambers are described.
+- Lumiose City's exits say where they go where the game puts no sign up: its alleys by their
+  plaza, "Rouge Plaza", and the doors the game never names by what is behind them, "back alley".
+- In Sun and Moon, trainers are named by their class and name, "Youngster Jimmy", signs by their
+  first line, the things you can check by the first thing they say, and many buildings' doors by
+  the building. The story's people and the townspeople are named by pa3ds, by how they look.
+
+### Changed
+
+- Scenes without words are described as pa3ds ships: `descriptions` under `[pa3ds.ui]` is on in a
+  new settings file. If yours says `false`, set it to `true` to hear them.
+- Each feedback sound plays on a voice of its own, so a cue no longer cuts off the sound before it.
+- A screen's own keys answer with `Shift` held, as `R` and `C` do in a regimen while you charge.
+
+### Fixed
+
+- In Victory Road, `P` no longer walks onto the jumping stones or the launches from the pit's
+  floor.
+- A big boulder says only the ways you can push it, from the sides you can get to.
+- `P` walks you across a building's mat going north where that is the way, as in the Elite Four's
+  rooms.
+- A name is said before the picture built left of it: the Move Reminder's "Sky Attack Flying",
+  the Bag's "erza Skarmory".
+- A count the game draws under its word is said with it, as Head It's total and Berry Picker's
+  berries are, and Head It's numbers are said without the zeros the game pads them with.
+- Touch mode taps a picture in the middle of what it draws, so Super Training's hanging bag is
+  hit.
+- In Simplified Chinese, names and trainer classes are the Chinese games' own.
+
+### Known issues
+
+- To use Pokémon-Amie fully, update Azahar to 2126.2 or newer. Azahar 2126.1 runs Amie without
+  crashing, but pa3ds cannot read which parts of your Pokémon you can pet: the stylus says no
+  parts, and a pet goes where the stylus is rather than to a part.
+- Super Training is still being worked on. So far only the tutorials, Core Training, the six
+  Level 1 regimens and one Level 2 regimen, Graveler's for Defense, have been checked working.
+- The names of your Pokémon's parts in Amie, and the descriptions of its animations, have not
+  been checked by a sighted player yet. In every language but English they are a machine's
+  translation.
+- In X and Y, only Snowbelle Gym's pink switch has been tried, and `P` onto the Radiant Chamber's
+  platform has not been tried in the game yet. The manual's Known issues page has the rest.
+
+## [0.11.0] - 2026-11-05
+
+### Added
+
+- In Head It, `R` says the score, the combo and the time or the misses left: "819, 98-HIT COMBO,
+  Time Left: 23". With the `head_it_score` setting on, the score, the combo and each MISS! are
+  said as they come instead, the score and the combo once while they keep counting up.
+- `feedback_style` is now two settings, `berry_picker_style` and `head_it_style`, and pa3ds
+  carries your choice to each. `head_it_style` can also be `"none"`, for the cue alone with
+  `head_it_cue`.
+- Route 111's fossils are listed under items, by their names in the game: Root Fossil to the west,
+  Claw Fossil to the east.
+
+### Changed
+
+- Head It's cue is timed by each ball itself, and sounds at the moment that heads it at its sweet
+  spot, so taps by the cue score far more. Two balls due together are cued in the order they
+  come.
+- pa3ds takes out of `user\config.toml` the settings it no longer has, and out of
+  `user\keys.toml` the keys bound to something it no longer does, and keeps both files' tables in
+  order with `[azahar]` last. A name in `[azahar]` that Azahar has no setting for is taken out.
+- The field's things are listed about a second sooner after a place loads, and in a Secret Base
+  within two seconds.
+
+### Fixed
+
+- Head It no longer falls behind the balls in long rounds: the score, the combo and each MISS!
+  are left unsaid while balls fall, so the names keep up. The game plays its own sound for a miss.
+- In the mod settings, `head_it_lead` is a box of seconds. It showed as a checkbox, and applying
+  any change set it back to 0.4.
+- In X, Pokémon-Amie's stars are said on the results and the difficulty buttons: "Hard 4 stars".
+- Clerks behind a counter are listed: Lavaridge's herbalist, the Lilycove Department Store's
+  receptionists, Devon's fossil scientist and the Secret Base Guild's two shops.
+- In a Secret Base, `P` walks across Stands, Stairs, Tall Grass, Solid Boards and Pitfall Mats,
+  and through a Breakable Door between its ends.
+- Round Prism Tower, `P` into a street off Centrico Plaza takes you onto the street, where it used
+  to leave you a step short, saying a direction that walked into a wall.
+
 ## [0.10.0] - 2026-11-03
 
 ### Added

@@ -352,7 +352,7 @@ fn test_a_screen_opening_marks_its_pieces_as_coming_with_it() {
     assert_eq!(arrived, words(&[("TEXT SPEED", true), ("SLOW", true)]));
 }
 
-/// The user chose to hear a screen coming back as a screen opening is heard (2026-09-14).
+/// A screen coming back is heard as a screen opening is.
 #[test]
 fn test_a_screen_coming_back_is_heard_as_it_came() {
     let (mut game, work, _group, _value) = settled();
@@ -612,7 +612,7 @@ fn party_slot(game: &mut Game, group: i64) {
     game.sweep();
 }
 
-/// The user: "Torchic male L5 19/19 is fine as is" (2026-09-14).
+/// Kept as it was: "Torchic male L5 19/19 is fine as is".
 #[test]
 fn test_pieces_drawn_side_by_side_are_joined_as_drawn() {
     let mut game = Game::new();
@@ -649,7 +649,7 @@ fn test_a_sign_is_joined_to_the_number_after_it() {
 }
 
 /// The summary's HP hangs every piece from its root, each a panel of its own, and its "/",
-/// the layout file's and never written, was left out: "HP 30 30" (spike 148, Orion 2026-09-30).
+/// the layout file's and never written, was left out: "HP 30 30" (spike 148).
 #[test]
 fn test_the_designer_s_slash_joins_numbers_hanging_straight_from_the_root() {
     let mut game = Game::new();
@@ -686,7 +686,7 @@ fn test_the_designer_s_slash_joins_numbers_hanging_straight_from_the_root() {
 fn summary_panel() -> Vec<ScreenText> {
     [
         ("OT", -195.0, -182.0, 20.0, 12.5),
-        ("Raiden", -68.0, -30.0, 20.0, 12.5),
+        ("Brendan", -68.0, -30.0, 20.0, 12.5),
         ("ID No.", -195.0, -158.0, 0.0, 12.5),
         ("16285", -65.0, -30.0, 0.0, 14.0),
         ("Exp. Points", -195.0, -126.0, -10.0, 12.5),
@@ -710,17 +710,17 @@ fn summary_panel() -> Vec<ScreenText> {
     .collect()
 }
 
-/// Orion, 2026-09-30: "OT: Raiden, ID No.: 16285", to hear where one thing ends.
+/// Asked for: "OT: Brendan, ID No.: 16285", to hear where one thing ends.
 #[test]
 fn test_with_pauses_a_label_is_followed_by_a_colon() {
     assert_eq!(
         join(&summary_panel(), true),
-        "OT: Raiden, ID No.: 16285, Exp. Points: 597, To Next Lv.: 145, \
+        "OT: Brendan, ID No.: 16285, Exp. Points: 597, To Next Lv.: 145, \
          Blaze, Powers up Fire-type moves when the Pokémon is in trouble."
     );
     assert_eq!(
         join(&summary_panel(), false),
-        "OT Raiden ID No. 16285 Exp. Points 597 To Next Lv. 145 \
+        "OT Brendan ID No. 16285 Exp. Points 597 To Next Lv. 145 \
          Blaze Powers up Fire-type moves when the Pokémon is in trouble."
     );
 }
@@ -811,8 +811,8 @@ fn test_the_games_own_labels_are_labels_wherever_they_are_drawn() {
     assert_eq!(join(&[page[1].clone(), touching], false), "Search Level 5");
 }
 
-/// "Potential: 2 stars", "First move: tackle, egg move" under pauses, and spaces otherwise
-/// (Orion, 2026-10-06): the stars are three pictures, filled or not, and the red mark is drawn
+/// "Potential: 2 stars", "First move: tackle, egg move" under pauses, and spaces otherwise:
+/// the stars are three pictures, filled or not, and the red mark is drawn
 /// beside First Move's label, built before it (spike 195).
 #[test]
 fn test_the_dexnav_s_stars_are_counted_and_its_mark_said_after_what_it_marks() {
@@ -886,6 +886,60 @@ fn test_the_dexnav_s_stars_are_counted_and_its_mark_said_after_what_it_marks() {
         join(&said, false),
         "Level Lv.3 Potential 2 stars First Move Helping Hand egg move Held Item Revive"
     );
+}
+
+/// A player heard "Potential 3 stars/!" for a Pokémon of three stars: the red mark drawn
+/// against the third was joined to them as a second type is to the first, and so outlived the
+/// rule that leaves a mark Potential has no word for unsaid.
+#[test]
+fn test_the_dexnav_s_mark_beside_its_stars_is_not_read_as_one_of_them() {
+    let [potential] =
+        <[ScreenText; 1]>::try_from(measured(&[("Potential", 60.0, 110.0, 40.0, 12.5)])).unwrap();
+    let potential = ScreenText {
+        r#box: 0x40,
+        parent: 0x200,
+        label: true,
+        ..potential
+    };
+    let mut stars: IndexMap<i64, ScreenText> = [(0x90, 77.0), (0x94, 91.0), (0x98, 105.0)]
+        .into_iter()
+        .map(|(r#box, left)| {
+            (
+                r#box,
+                ScreenText {
+                    parent: 0x200,
+                    picture: true,
+                    ..ScreenText::placed(
+                        r#box,
+                        pictures::STAR,
+                        false,
+                        left,
+                        left + 16.0,
+                        25.0,
+                        16.0,
+                    )
+                },
+            )
+        })
+        .collect();
+    let mark = ScreenText {
+        parent: 0x200,
+        picture: true,
+        ..ScreenText::placed(0x9C, pictures::SPECIAL, false, 121.0, 137.0, 25.0, 16.0)
+    };
+    stars.insert(mark.r#box, mark);
+    let pieces = screen::side_by_side(&screen::counted_stars(&stars).unwrap());
+    let mut found: IndexMap<i64, ScreenText> = IndexMap::new();
+    found.insert(potential.r#box, potential);
+    found.extend(pieces);
+    let labels: IndexMap<String, String> = [("Potential".to_string(), String::new())]
+        .into_iter()
+        .collect();
+    let mut said: Vec<ScreenText> = screen::by_their_labels(&found, &labels)
+        .into_values()
+        .collect();
+    said.sort_by_key(|piece| piece.r#box);
+    assert_eq!(join(&said, false), "Potential 3 stars");
 }
 
 /// A contest draws a move's appeal as hearts under "Appeal", four for Hold Back (spike 196).
@@ -1008,6 +1062,79 @@ fn test_digits_drawn_side_by_side_are_one_number() {
     assert_eq!(texts, ["11"]);
 }
 
+/// `ScreenText(box, text, False, left, right, row, glyph, parent=7)`, a picture where asked.
+fn grouped(
+    r#box: i64,
+    text: &str,
+    (left, right, row, glyph): (f64, f64, f64, f64),
+    parent: i64,
+    picture: bool,
+) -> ScreenText {
+    ScreenText {
+        parent,
+        picture,
+        ..ScreenText::placed(r#box, text, false, left, right, row, glyph)
+    }
+}
+
+/// Head It's results draw the total in digit pictures under "TOTAL:", right of the score and
+/// bonuses (or_amie_head_it_hard): built first, "TOTAL:" was said before them and the total after,
+/// and each count-up of the total with "BONUS:" on its row.
+#[test]
+fn test_a_count_drawn_under_its_word_is_read_after_it() {
+    let total = grouped(0x30, "TOTAL:", (110.2, 147.8, 40.0, 12.5), 7, false);
+    let score = grouped(0x40, "SCORE:", (-175.0, -137.5, 50.0, 12.5), 7, false);
+    let bonus = grouped(0x50, "BONUS:", (-175.0, -137.5, 4.0, 12.5), 7, false);
+    let count = grouped(0x90, "112", (92.0, 167.0, 0.0, 44.0), 7, true);
+    let found = screen::counts_under_their_words(
+        &[&total, &score, &bonus, &count]
+            .into_iter()
+            .map(|piece| (piece.r#box, piece.clone()))
+            .collect(),
+    );
+    let mut found: Vec<ScreenText> = found.into_values().collect();
+    found.sort_by_key(screen::reading_order);
+    assert_eq!(
+        found,
+        [
+            ScreenText {
+                text: "TOTAL: 112".to_string(),
+                ..total
+            },
+            score,
+            bonus
+        ]
+    );
+}
+
+/// Berry Picker's results draw the berries picked in digit pictures under "Berries", built
+/// before it, and they were said apart, "Berries" then "8" (or_amie_berry_picker_easy).
+#[test]
+fn test_a_count_drawn_under_a_word_without_a_colon_is_its_value_too() {
+    let count = grouped(0x10, "8", (-22.0, 22.0, 0.0, 44.0), 7, true);
+    let berries = grouped(0x20, "Berries", (-21.9, 21.9, 38.0, 12.5), 7, false);
+    let found =
+        screen::counts_under_their_words(&IndexMap::from([(0x10, count), (0x20, berries.clone())]));
+    let found: Vec<ScreenText> = found.into_values().collect();
+    assert_eq!(
+        found,
+        [ScreenText {
+            text: "Berries 8".to_string(),
+            ..berries
+        }]
+    );
+}
+
+/// A word beside the count, or another group's over it, is not its word.
+#[test]
+fn test_a_count_with_no_word_over_it_stays_where_it_is() {
+    let count = grouped(0x10, "8", (-22.0, 22.0, 0.0, 44.0), 7, true);
+    let beside = grouped(0x20, "Berries", (60.0, 100.0, 0.0, 12.5), 7, false);
+    let over = grouped(0x30, "TOTAL:", (-21.9, 21.9, 38.0, 12.5), 9, false);
+    let found = IndexMap::from([(0x10, count), (0x20, beside), (0x30, over)]);
+    assert_eq!(screen::counts_under_their_words(&found), found);
+}
+
 /// A summary hangs Appeal's hearts and Jamming's in one window (movie33).
 #[test]
 fn test_hearts_on_two_rows_of_one_group_are_counted_apart() {
@@ -1037,13 +1164,13 @@ fn test_hearts_on_two_rows_of_one_group_are_counted_apart() {
     assert_eq!(texts, ["1 heart", "2 hearts"]);
 }
 
-/// The results draw each entrant's place as a picture left of "Raiden & Metagross" (spike
-/// 196): "Raiden & Metagross: third place" under pauses (Orion, 2026-10-09).
+/// The results draw each entrant's place as a picture left of "Brendan & Metagross" (spike
+/// 196): "Brendan & Metagross: third place" under pauses.
 #[test]
 fn test_a_contests_place_is_read_after_its_entrant() {
     let names = ScreenText {
         parent: 7,
-        ..ScreenText::placed(0x20, "Raiden & Metagross", false, -75.0, 37.5, -45.0, 12.5)
+        ..ScreenText::placed(0x20, "Brendan & Metagross", false, -75.0, 37.5, -45.0, 12.5)
     };
     let place = ScreenText {
         parent: 7,
@@ -1062,8 +1189,8 @@ fn test_a_contests_place_is_read_after_its_entrant() {
     let mut placed: Vec<ScreenText> = screen::places_last(&found).into_values().collect();
     placed.sort_by_key(|piece| piece.r#box);
     let said = in_rows(placed);
-    assert_eq!(join(&said, true), "Raiden & Metagross: third place");
-    assert_eq!(join(&said, false), "Raiden & Metagross third place");
+    assert_eq!(join(&said, true), "Brendan & Metagross: third place");
+    assert_eq!(join(&said, false), "Brendan & Metagross third place");
 }
 
 /// A status move's power is a dash, and under pauses it read "Power, —" (movie32).
@@ -1079,7 +1206,7 @@ fn test_a_dash_is_a_labels_value() {
 fn test_a_label_with_a_colon_of_its_own_is_followed_by_a_space() {
     let panel = measured(&[
         ("CONTINUE", -136.0, -86.0, 89.0, 12.5),
-        ("Raiden", -60.0, -23.0, 66.0, 12.5),
+        ("Brendan", -60.0, -23.0, 66.0, 12.5),
         ("Petalburg City", -60.0, 28.0, 46.0, 12.5),
         ("Badges:", -134.0, -90.0, 20.0, 12.5),
         ("0", -63.0, -56.0, 20.0, 14.0),
@@ -1088,16 +1215,16 @@ fn test_a_label_with_a_colon_of_its_own_is_followed_by_a_space() {
     ]);
     assert_eq!(
         join(&panel, true),
-        "CONTINUE: Raiden, Petalburg City, Badges: 0, Pokédex: 7"
+        "CONTINUE: Brendan, Petalburg City, Badges: 0, Pokédex: 7"
     );
     // The trainer card: what follows a label's own colon is a value, and labels nothing.
     let card = measured(&[
         ("Name:", -190.0, -150.0, 60.0, 12.5),
-        ("Raiden", -100.0, -60.0, 60.0, 12.5),
+        ("Brendan", -100.0, -60.0, 60.0, 12.5),
         ("ID No.:", 0.0, 40.0, 60.0, 12.5),
         ("16285", 90.0, 130.0, 60.0, 14.0),
     ]);
-    assert_eq!(join(&card, true), "Name: Raiden, ID No.: 16285");
+    assert_eq!(join(&card, true), "Name: Brendan, ID No.: 16285");
 }
 
 /// The Box's summary panel (movie11, 2026-10-01): "ITEM: Potion: Sand Attack" and "Ember:
@@ -1370,7 +1497,7 @@ fn test_words_placed_outside_their_screen_are_silent_until_they_come_onto_it() {
     assert_eq!(game.heard_now(), words(&[("POKÉMON", false)]));
 }
 
-/// A letter deleted from a name only takes a word off the screen (the user, 2026-09-18).
+/// A letter deleted from a name only takes a word off the screen.
 #[test]
 fn test_words_that_leave_the_screen_are_reported_as_they_last_read() {
     let (mut game, _work, _group, value) = settled();
@@ -1392,7 +1519,7 @@ fn test_words_that_leave_the_screen_are_reported_as_they_last_read() {
 
 /// The language screen's list moves its rows rather than rewriting them: moving the cursor to
 /// Spanish brought "Japanese" up onto the top screen, and it was said as newly shown beside the
-/// cursor's "Spanish" (opening.ctm, the user, 2026-09-17; spike 68).
+/// cursor's "Spanish" (opening.ctm, spike 68).
 #[test]
 fn test_words_moving_onto_their_screen_unchanged_have_scrolled_in() {
     let mut game = Game::new();
@@ -1693,8 +1820,8 @@ fn test_a_picture_the_game_names_by_its_image_is_heard_where_it_is() {
     assert_eq!(game.heard(), words(&[("TYPE", false), ("Fire", false)]));
 }
 
-/// Surskit's entry read "Type BugWater", its two type icons joined as drawn (Orion,
-/// 2026-09-29): "Bug/Water".
+/// Surskit's entry read "Type BugWater", its two type icons joined as drawn:
+/// "Bug/Water".
 #[test]
 fn test_two_icons_side_by_side_are_said_with_a_slash_between() {
     let mut game = Game::new();
@@ -1876,7 +2003,7 @@ fn test_the_dexnav_s_mark_is_read_after_the_move_it_marks() {
 }
 
 /// The battle's move list draws the type icon left of the PP in its left column and right of
-/// it in its right one (movie5); both read the type after the name (Orion, 2026-09-29). The
+/// it in its right one (movie5); both read the type after the name. The
 /// Pokédex's TYPE, one row of three in its group, stays where it is drawn.
 #[test]
 fn test_a_moves_type_is_read_after_its_name_on_either_side_of_the_move_list() {
@@ -1917,6 +2044,43 @@ fn test_a_moves_type_is_read_after_its_name_on_either_side_of_the_move_list() {
             piece(4, "40/40", 53.0, 40.0, 9, false),
         ]),
         "Growl Normal PP 40/40"
+    );
+    // A picture built before the name just right of it: the Move Reminder, the Bag's select bar.
+    assert_eq!(
+        read(vec![
+            piece(1, "Flying", -145.0, 15.0, 9, true),
+            piece(2, "Sky Attack", -95.0, 25.0, 9, false),
+            piece(3, "PP", 65.0, 15.0, 9, false),
+            piece(4, "5/5", 103.0, 15.0, 9, false),
+        ]),
+        "Sky Attack Flying PP 5/5"
+    );
+    assert_eq!(
+        read(vec![
+            piece(1, "Skarmory", -156.0, -29.0, 9, true),
+            piece(2, "erza", -101.0, -25.0, 9, false),
+            piece(3, "L20", -151.0, -49.0, 9, false),
+        ]),
+        "erza Skarmory L20"
+    );
+    // Not a level mark, where the picture alone names the Pokémon, nor a move's PP in a battle's
+    // list, its move built before the icon.
+    assert_eq!(
+        read(vec![
+            piece(1, "Mightyena", -160.0, 63.0, 9, true),
+            piece(2, "L", -95.0, 68.0, 9, false),
+            piece(3, "31", -81.0, 68.0, 9, false),
+        ]),
+        "Mightyena L31"
+    );
+    assert_eq!(
+        read(vec![
+            piece(1, "Tackle", -108.0, 61.0, 9, false),
+            piece(2, "Normal", -159.0, 40.0, 9, true),
+            piece(3, "PP", -103.0, 40.0, 9, false),
+            piece(4, "35/35", -63.0, 40.0, 9, false),
+        ]),
+        "Tackle Normal PP 35/35"
     );
     assert_eq!(
         read(vec![

@@ -40,7 +40,7 @@ use crate::core::discovery::{Found, HEAP_SPAN, within};
 use crate::core::memory::Memory;
 use crate::core::pathfind::{self, Cell};
 use crate::core::words::own;
-use crate::games::common::field::chunk::{BLOCKED, CHUNK, Chunk};
+use crate::games::common::field::chunk::{BLOCKED, CHUNK, COUNTER, Chunk};
 use crate::games::common::field::ground::{
     self as common, BLOCK, CRACKED, Far, Grid, Ground, GroundHeight, NO_ZONE, Of, STRENGTH,
     StepWords, Word, pushes, walkable,
@@ -51,14 +51,15 @@ use crate::games::common::field::things::{
     OPENING_SOURCE, POKEMON, STAIRS_SOURCE, TELEPORT_SOURCE, TELEPORTER, TILE_SOURCE,
     TRIGGER_SOURCE, WARP_SOURCE, kind_said, place_source,
 };
-use crate::games::gen6::field::conveyors::Switches;
+use crate::games::gen6::anchors::follow;
+use crate::games::gen6::field::conveyors::{GymFloor, Switches};
 use crate::games::gen6::field::features::{
     DoorReader, Feature, HiddenReader, Hiding, IceReader, SecretBaseReader, Tracked,
 };
 use crate::games::gen6::field::hidden_items::{HIDDEN_ITEM, HiddenItems, Only};
 use crate::games::gen6::field::landform::{
-    Conveyors, Found as Worked, HOLE, Here, Holes, Landform, Matrix, Rides, as_form, beside,
-    cell_number, dropped, holes_found, runs, spread,
+    Conveyors, Found as Worked, HOLE, Here, Holes, Landform, Matrix, Rides, TurningFloor, as_form,
+    beside, cell_number, dropped, holes_found, runs, spread,
 };
 use crate::games::gen6::field::rail::{self, Rails, keep};
 use crate::games::gen6::field::terrain::{FarCells, FarFloors, FarHeights, FarMatrices, Terrain};
@@ -78,7 +79,19 @@ use crate::games::gen6::rom::maps::{ChunkSource, StreetSource};
 use crate::py::{self, PySet, Result};
 
 /// What a sweep looks for. The slot's own shape is `mmodel`'s, as every structure's is.
+///
+/// The Python's docstring for this follows `MAP_IN`'s since `WORK` and the rest came between
+/// them, where it documents nothing; it is kept here, on the constant it names.
 pub const MOVE_MODEL_CLASS: &str = mmodel::CLASS;
+/// Where the field's process holds the field's work (`FieldReader.anchor`, spike 282).
+pub const WORK: i64 = 0x24;
+pub const RECORD_DATA: i64 = 0x08;
+pub const TABLE_HOPS: [i64; 2] = [0x04, 0x84];
+pub const TABLE_IN: i64 = 0x30;
+pub const MAP_HOPS: [i64; 3] = [0x1C, 0x60, 0x88];
+/// From the zone's record to its data and to the zone table, and from the field's process to the
+/// field map, the same in ORAS and X (spike 282).
+pub const MAP_IN: i64 = 0x18;
 
 /// How far over or under the ground it is walked from a warp walked through may stand and still be
 /// an opening and not stairs. Over every room-to-room warp of this kind in ORAS the rise is 0 for
@@ -179,7 +192,7 @@ fn base_tile(kind: i64) -> Option<&'static str> {
 }
 
 /// What the decorating cursor is on where nothing stands and nothing is in the way: the game says
-/// nothing as it moves from one such cell to the next (the user's word, 2026-10-02).
+/// nothing as it moves from one such cell to the next.
 pub const BLANK: &str = "blank";
 
 /// What the decorating cursor is on where the cell table has the cell blocked and no decoration,
@@ -265,6 +278,8 @@ pub struct FieldReader {
     landings: HashSet<i64>,
     /// What the game has of its own to list: ORAS's berry spots and ash piles.
     features: Vec<Rc<dyn Feature>>,
+    /// Where the field's work holds the current zone's record (`anchor`).
+    zone_record: i64,
     /// The game's rotating doors, or None in a game without them.
     doors: Option<Rc<dyn DoorReader>>,
     /// The sprites of the game's invisible blockers (`Game.blockers`).
@@ -306,8 +321,12 @@ pub struct FieldReader {
     works: Rc<Works>,
     /// (zone, a warp's slot) -> the work and value it is taken at (`Game.armed_warps`).
     armed_warps: IndexMap<(i64, i64), (i64, i64)>,
-    /// Whether each zone's belts are turned round by its switch (`landform.Conveyors`).
+    /// The flags saying which version's story the save plays (`Game.version_flags`).
+    version_flags: Option<(i64, i64)>,
+    /// What each zone's switches have turned (`landform.Conveyors`, `landform.TurningFloor`).
     switches: Option<Switches>,
+    /// What a Gym's module turns and shuts (`maps.gym_floor`).
+    gym_floor: Option<GymFloor>,
     /// The hidden items still to be found, where the Extra lists them (spike 249).
     hidden_items: Option<HiddenItems>,
     /// (zone, sprite) of the move models that are a barrier's beam (`Game.barriers`).
@@ -315,6 +334,8 @@ pub struct FieldReader {
     /// (zone, a trigger's script) -> the category and kind it is listed as, and for an exit into
     /// another place, the zone it leads to (`Game.triggers`).
     triggers: IndexMap<(i64, i64), (String, String, Option<i64>)>,
+    /// (zone, the zone it leads to) of each trigger listed as an exit into another place.
+    trigger_exits: HashSet<(i64, i64)>,
     /// (zone, a trigger's script) of the triggers that give an item (`Game.hidden_triggers`).
     hidden_triggers: HashSet<(i64, i64)>,
     /// Sprite -> the move that clears the thing drawn as it (`Game.clears`).
@@ -356,7 +377,7 @@ pub struct FieldReader {
     /// Where the game keeps the sprite a move model is drawn with (`mmodel.drawn_as`).
     drawn: i64,
     /// Where the game's things' and Pokémon's models start (`Game.models`).
-    model_starts: Option<(i64, i64)>,
+    model_starts: Option<(Option<i64>, i64)>,
     /// Where the player's model says what they move as (`Game.form`).
     form: Option<i64>,
     /// What each kind of use tile is: the game's own word where it has one, the PC's out of
@@ -507,12 +528,16 @@ impl FieldReader {
             hidden_items: hidden_items(me),
             works,
             armed_warps: game.armed_warps.clone(),
+            version_flags: game.version_flags,
             switches: {
                 let states: IndexSet<(&'static str, i64)> = game
                     .landforms
                     .iter()
-                    .filter_map(as_form::<Conveyors>)
-                    .map(|form| form.state)
+                    .filter_map(|form| {
+                        as_form::<Conveyors>(form)
+                            .map(|form| form.state)
+                            .or_else(|| as_form::<TurningFloor>(form).map(|form| form.state))
+                    })
                     .collect();
                 if states.is_empty() {
                     None
@@ -520,10 +545,12 @@ impl FieldReader {
                     Some(Switches::new(memory.clone(), states))
                 }
             },
+            gym_floor: text.gym_floor.clone(),
             zones: ZoneTable::new(memory.clone(), text.zone_table.clone()),
             warp_words: game.warps.clone(),
             landings: game.landings.clone(),
             features,
+            zone_record: game.zone_record,
             doors: game.doors.map(|make| make(memory.clone())),
             blockers: game.blockers.clone(),
             elevators: game.elevators.clone(),
@@ -542,6 +569,11 @@ impl FieldReader {
             secret_bases,
             barriers: game.barriers.clone(),
             triggers: game.triggers.clone(),
+            trigger_exits: game
+                .triggers
+                .iter()
+                .filter_map(|(&(zone, _), known)| known.2.map(|to| (zone, to)))
+                .collect(),
             hidden_triggers: game.hidden_triggers.clone(),
             clears: game.clears.clone(),
             ambushes: game.ambushes.clone(),
@@ -734,6 +766,7 @@ impl FieldReader {
             ),
         };
         let (bike, acro) = (mmodel::on_bike(&head, form)?, mmodel::acro(&head, form)?);
+        let settling = mmodel::just_built(&head)?;
         self.on_rail.set(mmodel::on_rail(&head)?);
         // One map's streets for the whole poll, the sweep's as the grid is (#18). Without the ROM
         // the sweep keeps no files, and only the field map's own let the last map's lines go.
@@ -756,6 +789,7 @@ impl FieldReader {
                 place: Some(mmodel::place(&head)?),
                 surfing: mmodel::surfing(&head, form)?,
                 height: self.height.get(),
+                settling,
                 heading: match behind {
                     None => None,
                     Some(behind) => Some(pathfind::nearest(behind)?),
@@ -771,6 +805,7 @@ impl FieldReader {
                 on_rail: true,
                 on_bike: bike,
                 height: self.height.get(),
+                settling,
                 ..Field::new(zone, cell)
             }));
         };
@@ -784,6 +819,7 @@ impl FieldReader {
             bearing,
             on_bike: bike,
             height: self.height.get(),
+            settling,
             ..Field::new(zone, at)
         }))
     }
@@ -962,6 +998,12 @@ impl FieldReader {
             cliffs,
             ladders,
             doors,
+            mats: r#where
+                .interactables
+                .iter()
+                .filter(|item| item.place_kind() == Some(WARP_SOURCE) && item.code == WARP_OUT)
+                .flat_map(|item| item.cells())
+                .collect(),
             level,
             ice,
             ground_height,
@@ -1204,7 +1246,19 @@ impl FieldReader {
                 ..Interactable::new(category, kind, r#box.0)
             });
         }
-        Ok(out)
+        // Exits of one kind into one zone that touch are one, as warps are (`_exits`): the
+        // Radiant Chamber's lift is four triggers round its platform. In the table's order still.
+        // Python's key is the tuple (kind, zone, height, home); its parts written out here.
+        let mut listed = joined(out, &|item| {
+            (item.category == "exits").then(|| {
+                format!(
+                    "{}|{:?}|{:?}|{:?}",
+                    item.kind, item.zone, item.height, item.home
+                )
+            })
+        });
+        listed.sort_by_key(|item| item.source);
+        Ok(listed)
     }
 
     /// `where` with everything worth walking to in its zone listed.
@@ -1293,6 +1347,18 @@ impl FieldReader {
                     self.warp(i as i64, record, at, home)?,
                     arrives(record, home, &warps)?,
                 );
+                if home
+                    .zip(warp.zone)
+                    .is_some_and(|exit| self.trigger_exits.contains(&exit))
+                    && shape.is_none()
+                    && buried(&chunk_at, &warp.cells())?
+                {
+                    // Walled in, where only a script puts the player: the Radiant Chamber's door,
+                    // whose lift is listed in its place (`Game.triggers`). Not every walled-in
+                    // warp: arriving in Sootopolis City, the last place's chunks walled in every
+                    // door for a poll (as_cave_of_origin).
+                    continue;
+                }
                 // A pad into its own zone is a teleporter P walks through, landing as high as the
                 // warp it comes out at (`Ground.teleports`, spike 265).
                 let landing = match out {
@@ -1310,7 +1376,11 @@ impl FieldReader {
                     ..warp
                 });
             }
-            items.extend(exits(found, &|zone| self.zones.place_index(zone))?);
+            items.extend(exits(
+                found,
+                &|zone| self.zones.place_index(zone),
+                Some(&|one, other| self.played(one, other)),
+            )?);
         }
         items.extend(self.boulders(people.clone(), r#where.zone, data.as_ref(), home)?);
         items.extend(self.edges(r#where.zone, !r#where.on_rail, true)?);
@@ -1544,11 +1614,11 @@ impl FieldReader {
     }
 
     /// The decorations set down in a Secret Base, among the signs by the game's names for them,
-    /// each one thing over its cells: set down, the Stairs and the desks were not listed at all
-    /// (the user, 2026-10-10). The Invisible Doll is not, as the game hides it.
+    /// each one thing over its cells: set down, the Stairs and the desks were not listed at all.
+    /// The Invisible Doll is not, as the game hides it.
     ///
     /// Those of one name that touch are one thing: every base's five Welcome Mats in a line were
-    /// listed five times (the user, 2026-10-10). Apart, they stay apart, so the way to one does not
+    /// listed five times. Apart, they stay apart, so the way to one does not
     /// end on the floor between them.
     fn placed(&self, zone: i64) -> Result<Vec<Interactable>> {
         let Some(bases) = &self.secret_bases else {
@@ -1610,8 +1680,8 @@ impl FieldReader {
 
     /// What makes furniture records that touch one thing (`_joined`): their script, which the
     /// game runs whichever of them the player faces, as round Seafloor Cavern's submarine, four
-    /// records saying "“Submarine Explorer 1” is painted on the hull" and listed as four signs
-    /// (Orion, 2026-10-13). The ROM has 33 such pairs in 12 zones. An elevator's door is two
+    /// records saying "“Submarine Explorer 1” is painted on the hull" and listed as four signs.
+    /// The ROM has 33 such pairs in 12 zones. An elevator's door is two
     /// records with a shared script each (`Game.elevators`), both of which run the elevator.
     ///
     /// Python's key is the script or `ELEVATOR`, an int or a str; here both are text, which no
@@ -1680,6 +1750,56 @@ impl FieldReader {
             };
         }
         listed
+    }
+
+    /// Take what the field's process leads to and no class names, each checked by its shape
+    /// (spike 282), where none is known that holds: the current zone's data, held where the
+    /// zone's record keeps it; the zone table, inside an object the record leads to; and the
+    /// field map, inside one the game's data leads to. Returns those taken, for the log: the
+    /// moment the field can be listed, a second before the sweep 1.5 s after the field starts
+    /// would find them.
+    ///
+    /// ```text
+    /// process  +0x24 -> the field's work  +0xF4, X's +0xE4 -> the zone's record
+    /// record   +0x08 -> the zone's data     +0x04 +0x84 -> the zone table, 0x30 in
+    /// process  +0x1C -> the manager  +0x60 -> the game's data  +0x88 -> the field map,
+    ///          0x18 in
+    /// ```
+    pub fn anchor(&self, process: i64) -> Result<Vec<String>> {
+        let mut taken: Vec<String> = Vec::new();
+        let record = follow(&*self.memory, process, &[WORK, self.zone_record])?;
+        if let Some(record) = record {
+            let holder = record + RECORD_DATA;
+            if self.current()?.is_none()
+                && read_zone(&*self.memory, u32(&self.memory.read(holder, 4)?, 0)?)?.is_some()
+            {
+                *self.holder.borrow_mut() = Some(Holder {
+                    address: holder,
+                    files: IndexMap::new(),
+                });
+                taken.push("zone data".to_string());
+            }
+            let table = follow(&*self.memory, record, &TABLE_HOPS)?;
+            if let Some(table) = table
+                && self.zones.take(table + TABLE_IN)?
+            {
+                taken.push("zone table".to_string());
+            }
+        }
+        let game = follow(&*self.memory, process, &MAP_HOPS)?;
+        let stale = match self.map.get() {
+            None => true,
+            Some(map) => !fieldmap::valid(&*self.memory, map)?,
+        };
+        if stale
+            && let Some(game) = game
+            && fieldmap::valid(&*self.memory, game + MAP_IN)?
+        {
+            self.map.set(Some(game + MAP_IN));
+            self.read_map()?;
+            taken.push("field map".to_string());
+        }
+        Ok(taken)
     }
 
     /// Why to sweep now rather than on schedule, or None.
@@ -1871,7 +1991,7 @@ impl FieldReader {
                 }
             }
         }
-        out.extend(exits(found, &|zone| self.zones.place_index(zone))?);
+        out.extend(exits(found, &|zone| self.zones.place_index(zone), None)?);
         // Off North Boulevard into Magenta Plaza's alley only the way back was listed: the alley
         // ends on the plaza, which is walked on the grid and is on no line (spike 251).
         for (point, cell, ground) in self.rails.ends(corridor)? {
@@ -2119,7 +2239,11 @@ impl FieldReader {
         Ok(data)
     }
 
-    /// Every model in use but the player's, with its head, in the pool's order.
+    /// Every model in use but the player's, with its head, in the pool's order; none the
+    /// game has hidden (`mmodel.hidden`), which is neither listed nor in the way. The Secret
+    /// Base Guild hides four round Aarune filled with the pals of the player's own Secret Base,
+    /// and they were listed until 2026-11-12, one on the player's own cell
+    /// (or_secret_base_guild_bug).
     ///
     /// Python's generator reads each head as its loop comes to it; so does this iterator, so the
     /// reads a loop makes of each model come between the heads, as there.
@@ -2128,10 +2252,10 @@ impl FieldReader {
         models.into_iter().filter_map(move |model| {
             let other = || -> Result<Option<(i64, Vec<u8>)>> {
                 let head = self.memory.read(model, mmodel::HEAD)?;
-                Ok(
-                    (mmodel::in_use(&head)? && mmodel::index_of(&head)? != mmodel::PLAYER_INDEX)
-                        .then_some((model, head)),
-                )
+                Ok((mmodel::in_use(&head)?
+                    && mmodel::index_of(&head)? != mmodel::PLAYER_INDEX
+                    && !mmodel::hidden(&head)?)
+                .then_some((model, head)))
             };
             other().transpose()
         })
@@ -2234,6 +2358,24 @@ impl FieldReader {
             }
         }
         Ok(out)
+    }
+
+    /// Which of two twin zones the save's story plays (`Game.version_flags`): the higher
+    /// where the first flag is set, the lower where the second is; None in a game without
+    /// twins, in a save with neither, and before a sweep has found the works. Read only where
+    /// two warps on one cell lead to two places, so that no other listing reads the flags.
+    fn played(&self, one: i64, other: i64) -> Result<Option<i64>> {
+        let Some((higher, lower)) = self.version_flags else {
+            return Ok(None);
+        };
+        if self.works.flag(higher)? == Some(true) {
+            return Ok(Some(one.max(other)));
+        }
+        Ok(if self.works.flag(lower)? == Some(true) {
+            Some(one.min(other))
+        } else {
+            None
+        })
     }
 
     /// What the zone's models drawn as nothing stand in for, by their records' indices: the
@@ -2420,8 +2562,8 @@ impl FieldReader {
     /// along the shared border that can be walked across.
     ///
     /// The border is a run of blocks, and most of it is trees: Littleroot's north side is 40 cells
-    /// wide and the way onto Route 101 is 3 of them (the user, 2026-09-22, asking for the walkable
-    /// cells rather than the whole border). A cell is a way across when neither side of it is
+    /// wide and the way onto Route 101 is 3 of them (the walkable cells were asked for rather than
+    /// the whole border). A cell is a way across when neither side of it is
     /// blocked in the chunks loaded now, or the ROM's where none is, and each run of such cells is
     /// an exit of its own, the same runs whatever is loaded: Route 8's border to Cyllage City split
     /// in two as the chunk north of it unloaded, and P's way to the gap became a way to the new
@@ -2699,7 +2841,7 @@ impl FieldReader {
                 ..warp
             });
         }
-        out.extend(exits(found_exits, &|zone| self.zones.place_of(zone))?);
+        out.extend(exits(found_exits, &|zone| self.zones.place_of(zone), None)?);
         for record in read_records(&memory, &found, NPC)? {
             let here = (zone, u16(&record, NPC_INDEX)?);
             if built.as_ref().is_some_and(|built| !built.contains(&here.1)) {
@@ -2905,10 +3047,11 @@ impl FieldReader {
             rails: &self.rails,
             files: self.terrain.files.borrow().1.clone(),
             natives: &self.natives,
-            turned: Box::new(|state| match &self.switches {
-                None => Ok(false),
-                Some(switches) => Ok(switches.turned(state)? == Some(true)),
+            turned: Box::new(|state, size| match &self.switches {
+                None => Ok(None),
+                Some(switches) => switches.turned(state, size),
             }),
+            gym_floor: self.gym_floor.as_ref(),
             terrain: &self.terrain,
             zones: &self.zones,
         }
@@ -3011,12 +3154,17 @@ fn laid(
 /// player's secret team in the walls of its far corner until each is registered, and they were
 /// listed as six people there with no way to them (spike 154). Ground only a ridden Pokémon
 /// crosses, of a kind of `rides`, is no wall: once its chunk was loaded, Route 9's rocks on the
-/// spikes and the Rhyhorn ridden over them were left out (spike 238).
+/// spikes and the Rhyhorn ridden over them were left out (spike 238). Nor is a counter, which a
+/// clerk behind it is talked to across: Lavaridge's herbalist, the Lilycove Department Store's
+/// receptionists, Devon's fossil scientist and the Secret Base Guild's two shops each stand in
+/// walls but for the counter in front, and went unlisted (a player's report, spike 233).
 fn walled_in(chunks: &[Rc<Chunk>], cell: Cell, rides: &HashSet<i64>) -> Result<bool> {
     let wall = |near: Cell| -> Result<bool> {
         match chunks.iter().find(|chunk| chunk.holds(near)) {
             None => Ok(false),
-            Some(chunk) => Ok(!chunk.walkable(near)? && !rides.contains(&chunk.kind(near)?)),
+            Some(chunk) => Ok(!chunk.walkable(near)?
+                && !rides.contains(&chunk.kind(near)?)
+                && chunk.kind(near)? != COUNTER),
         }
     };
     let (x, z) = cell;
@@ -3151,8 +3299,8 @@ fn over(item: &Interactable) -> i64 {
 
 /// `items` less every sign whose cells a sign above it covers (`_over`): the Azurill Doll in
 /// Littleroot is a doll drawn, a furniture record in front of it saying "It's an Azurill Doll!",
-/// and the cabinet under it, and was listed three times in one cell (Orion, 2026-10-14; spike
-/// 211). A sign that reaches past what covers it, a shelf longer than what stands on it, stays.
+/// and the cabinet under it, and was listed three times in one cell (spike 211). A sign that
+/// reaches past what covers it, a shelf longer than what stands on it, stays.
 /// A trigger is no layer of a spot: it is stepped on, not read, and on a floor of its own, as
 /// Laverre Gym's teleporter at (29, 1) on its middle floor is under the cells of a bureau's
 /// record, which has no floor (spike 258).
@@ -3186,7 +3334,7 @@ fn layered(item: &Interactable) -> bool {
 /// first of several from one place. Anistar City Gym's lobby carpet puts the player on one of
 /// three tracks of one joint, the cell it is in once the lobby's street is laid onto them: it is
 /// listed, where the Gym appears, and carries the player nowhere (spike 264). Each carries them
-/// back too: the module lists one way of most, and Khai stepping back onto the first one's
+/// back too: the module lists one way of most, and a player stepping back onto the first one's
 /// landing was put on its start, three times (2026-10-30).
 pub(crate) fn rail_teleporters(
     teleports: &[rail::Teleport],
@@ -3233,7 +3381,7 @@ pub(crate) fn rail_teleporters(
 /// one script, an elevator's door two side by side, and three stand-ins in a row in front of
 /// Groudon (spike 209). An item is never split: a warp across a diagonal street covers cells
 /// touching only at their corners, and grouped by its cells it was listed once a cell, under one
-/// key, and round Prism Tower `L` went back and forth between two exits (Khai, 2026-10-27).
+/// key, and round Prism Tower `L` went back and forth between two exits.
 fn joined(
     items: Vec<Interactable>,
     key: &dyn Fn(&Interactable) -> Option<String>,
@@ -3301,29 +3449,47 @@ fn joined(
 /// `place` covers already, which is said alike and walked to alike. Lumiose's streets go on into
 /// the next through three warps a cell apart, "warp to Centrico Plaza here", "1 east" and "1
 /// west", and the Tower of Mastery's stairs up are three side by side twice over, to zones 0xb7
-/// and 0xb9, both the Tower. A game takes one of two warps on one cell by a rule of its own:
-/// Lilycove's way into the hideout is Team Aqua's and Team Magma's on the same cells, and Omega
-/// Ruby's is Magma's, the second; so warps into two places both stay (spike 251).
+/// and 0xb9, both the Tower. A game takes one of two warps on one cell into two places by the
+/// story its save plays: Lilycove's way into the hideout is Team Aqua's and Team Magma's on the
+/// same cells, and Omega Ruby's is Magma's, the second (spike 251). `played` says which of the
+/// two zones is the story's, and only its warp is listed; where it says neither, both stay
+/// (`Game.version_flags`, spike 212).
 fn exits(
     warps: Vec<Interactable>,
     place: &dyn Fn(i64) -> Result<Option<i64>>,
+    played: Option<&dyn Fn(i64, i64) -> Result<Option<i64>>>,
 ) -> Result<Vec<Interactable>> {
     let mut kept: Vec<Interactable> = Vec::new();
     for item in warps {
         let cells: HashSet<Cell> = item.cells().into_iter().collect();
+        // Indices into `kept` rather than the items, so that `kept.index(twin)` is the twin's.
+        let under: Vec<usize> = (0..kept.len())
+            .filter(|&i| {
+                kept[i].kind == item.kind && cells.is_subset(&kept[i].cells().into_iter().collect())
+            })
+            .collect();
         let mut covered = false;
-        for other in &kept {
-            if other.kind == item.kind
-                && cells.is_subset(&other.cells().into_iter().collect())
-                && place(other.zone.unwrap_or(0))? == place(item.zone.unwrap_or(0))?
-            {
+        for &i in &under {
+            if place(kept[i].zone.unwrap_or(0))? == place(item.zone.unwrap_or(0))? {
                 covered = true;
                 break;
             }
         }
-        if !covered {
-            kept.push(item);
+        if covered {
+            continue;
         }
+        let twin = under.iter().copied().find(|&i| kept[i].zone.is_some());
+        if let (Some(played), Some(twin)) = (played, twin)
+            && let (Some(twin_zone), Some(zone)) = (kept[twin].zone, item.zone)
+            && zone != 0
+            && let Some(story) = played(twin_zone, zone)?
+        {
+            if story == zone {
+                kept[twin] = item;
+            }
+            continue;
+        }
+        kept.push(item);
     }
     // Python's key is the tuple (kind, zone, height, home); its parts written out here.
     Ok(joined(kept, &|item| {

@@ -22,7 +22,7 @@ use crate::core::memory::{Cache, Memory};
 use crate::core::names::Names;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
-use crate::games::common::field::keys::{ITEM_NEXT, MODE_TOGGLE, PATHFIND};
+use crate::games::common::field::keys::{ENEMY_SIDE, ITEM_NEXT, MODE_TOGGLE, OUR_SIDE, PATHFIND};
 use crate::games::common::field::things::{Interactable, WARP_SOURCE};
 use crate::games::common::session::Ways;
 use crate::games::common::touch::Target;
@@ -156,7 +156,7 @@ fn test_the_place_is_said_on_arriving_and_not_on_walking_into_a_building() {
 
 /// ADR-0042: a part of a place in parts is said as the player walks into it, from another
 /// place or the next part, and not on walking out of a house back into it; and an exit into a
-/// part says the part, the way out of a house of the place too (Orion, 2026-10-31: "way out to
+/// part says the part, the way out of a house of the place too ("way out to
 /// South Side" said nothing of where). Here the town's two zones are given parts of their own.
 #[test]
 fn test_a_part_of_a_place_is_said_walking_into_it_and_by_the_exits_into_it() {
@@ -269,7 +269,7 @@ fn test_a_thing_of_another_part_is_said_with_its_part() {
 }
 
 /// ADR-0041: what P says of each thing listed is logged where a tape replay asks for it, read
-/// inside what it gives; a recording and a player's run log none (Orion, 2026-10-29).
+/// inside what it gives; a recording and a player's run log none.
 #[test]
 fn test_a_tape_replay_logs_ps_ways_at_each_listing_and_any_other_run_never() {
     let town = Town::new();
@@ -313,9 +313,9 @@ fn test_a_tape_replay_logs_ps_ways_at_each_listing_and_any_other_run_never() {
     assert_eq!(made(None), Vec::<String>::new());
 }
 
-/// `[pa3ds.navigation] guide_to_hidden`, on by default (Orion, movie26): a find, not every
+/// `[pa3ds.navigation] guide_to_hidden`, on by default (movie26): a find, not every
 /// poll it stays up; a faint, then the next search's find, is a find again; and what the
-/// detector turns up is no search's, "not a random Poochyena!" (Orion, movie27), but for the
+/// detector turns up is no search's, "not a random Poochyena!" (movie27), but for the
 /// DexNav's in touch mode.
 #[test]
 fn test_a_hidden_pokemon_is_guided_to_as_a_search_finds_it_and_once() {
@@ -346,7 +346,7 @@ fn test_a_hidden_pokemon_is_guided_to_as_a_search_finds_it_and_once() {
         made.poll_field().unwrap();
     }
     assert_eq!(finds(), 2);
-    // In touch mode, at the DexNav, the DexNav's (Orion, 2026-10-07); still not the AreaNav's.
+    // In touch mode, at the DexNav, the DexNav's; still not the AreaNav's.
     made.navigator.borrow_mut().press(MODE_TOGGLE).unwrap();
     made.navigator.borrow_mut().press(MODE_TOGGLE).unwrap();
     for (cell, found_by) in [((95, 175), 2), ((96, 175), 1)] {
@@ -359,7 +359,7 @@ fn test_a_hidden_pokemon_is_guided_to_as_a_search_finds_it_and_once() {
 }
 
 /// A battle or a scene unloads the map and runs with the field's models still in memory: after
-/// Groudon's capture the keys listed it in the cave left behind (Orion, 2026-10-12). While the map
+/// Groudon's capture the keys listed it in the cave left behind. While the map
 /// is still loaded under another screen the list is read, and P finds no way; and the item chosen
 /// is kept for when the field comes back.
 #[test]
@@ -393,6 +393,21 @@ fn test_there_is_no_map_once_another_screen_has_unloaded_it() {
             "no map",
             walked[1].as_str()
         ]
+    );
+}
+
+/// A battle has begun seconds before the game draws either side, at "Go!", and R said "no
+/// battle" through them (a player's report).
+#[test]
+fn test_r_in_a_battle_before_its_sides_are_drawn_says_so_and_not_no_battle() {
+    let (made, backend) = profile(&Town::new(), no_text(), None, no_log());
+    made.navigator.borrow_mut().press(OUR_SIDE).unwrap();
+    made.apps.borrow_mut().running = Some(BATTLE.to_string());
+    made.navigator.borrow_mut().press(OUR_SIDE).unwrap();
+    made.navigator.borrow_mut().press(ENEMY_SIDE).unwrap();
+    assert_eq!(
+        backend.spoken(),
+        ["no battle", "nothing shown yet", "nothing shown yet"]
     );
 }
 
@@ -459,7 +474,7 @@ fn test_the_roms_door_name_is_a_doors_and_never_a_signs() {
     assert_eq!(named.place(TOWN, 0), None);
 }
 
-/// Khai, 2026-10-28: Lumiose's five gates were each "warp to Lumiose Gate".
+/// Lumiose's five gates were each "warp to Lumiose Gate".
 #[test]
 #[allow(clippy::identity_op)]
 fn test_a_warp_into_a_gate_is_called_the_gate_and_the_place_beyond_it() {
@@ -476,7 +491,7 @@ fn test_a_warp_into_a_gate_is_called_the_gate_and_the_place_beyond_it() {
     );
 }
 
-/// The user, 2026-09-24: nothing said the gap north of Littleroot leads to Route 101. The
+/// Nothing said the gap north of Littleroot leads to Route 101. The
 /// place is the zone table's index for each side and the ROM's word for it; the house behind the
 /// first door shares the town's place, and the second door's zone has no place at all.
 #[test]
@@ -709,8 +724,8 @@ fn test_soaring_the_way_the_player_faces_is_said_once_a_turn_stops() {
 /// `[pa3ds.amie] head_it_cue` reaches Head It as the game's "!" (`CUE_SOUND`), in the left
 /// ear for the left Pokémon, both for the middle and the right for the right (ADR-0025 as
 /// amended 2026-11-01), and nothing is cued with the setting off: the spike that timed the cue
-/// turned it on itself, and so never went through the setting (Orion, 2026-11-01: "it didn't
-/// cue me at all").
+/// turned it on itself, and so never went through the setting ("it didn't cue me
+/// at all").
 ///
 /// Python's fakes the sounds and plays the cue toward each column; `Clips` here plays through
 /// this machine's sound device, so the cue is found and not played, and where each column's is
@@ -748,7 +763,44 @@ fn test_head_its_cue_is_the_games_exclamation_once_the_setting_is_on() {
                 ..Options::default()
             },
         );
-        let head_it = made.subscreens.ticked[0].clone();
+        let head_it = made.subscreens.head_it.clone();
         assert_eq!(head_it.borrow().cue.is_some(), on, "on {on}");
     }
+}
+
+/// One model draws both of Route 111's fossils, and the game names them only as the item
+/// taken: west the Root Fossil, east the Claw Fossil, listed under items (a player's report,
+/// spike 233). Their names are the ROM's, in the player's language.
+#[test]
+fn test_route_111s_fossils_are_called_the_items_they_are_from_the_rom() -> Result<()> {
+    use crate::games::common::field::things::{MODEL_SOURCE, place_source};
+    use crate::games::gen6::profile::game_place;
+
+    let mut items = vec![String::new(); 101];
+    items[99] = "Wurzelfossil".to_string();
+    items[100] = "Klauenfossil".to_string();
+    let text = GameText {
+        items,
+        ..GameText::default()
+    };
+    let mut called = Vec::new();
+    for record in [3, 4, 5] {
+        called.push(game_place(
+            &text,
+            &oras::game().items_at,
+            None,
+            0x23,
+            place_source(MODEL_SOURCE, record)?,
+        ));
+    }
+    assert_eq!(
+        called,
+        [
+            Some("Wurzelfossil".to_string()),
+            Some("Klauenfossil".to_string()),
+            None
+        ]
+    );
+    assert!(oras::game().pickups.contains(&oras::FOSSIL));
+    Ok(())
 }

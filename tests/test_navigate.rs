@@ -24,7 +24,8 @@ use crate::games::common::field::keys::{
     BERRIES, BERRY_PICKER, CATEGORY_NEXT, CATEGORY_PREVIOUS, COORDINATES, DEFAULT_BINDINGS,
     DEFAULT_CONTEXTS, DIRECTION, EAST, ENEMY_SIDE, ITEM_COORDINATES, ITEM_NEXT, ITEM_PREVIOUS,
     ITEM_READ, LIST, MODE_TOGGLE, NORTH, OUR_SIDE, PATH_NEXT, PATH_PREVIOUS, PATHFIND, PATHFIND_HM,
-    PATHFIND_OFF, POKEMON, RENAME, RENAME_SPEAKER, SOUTH, TOUCH, WEST, bound_keys, context_keys,
+    PATHFIND_OFF, POKEMON, RENAME, RENAME_SPEAKER, REPEAT, SOUTH, TOUCH, WEST, bound_keys,
+    context_keys,
 };
 use crate::games::common::field::navigate::{
     DoorSign, LeadsTo, Navigator, Options, Part, Sides, Street,
@@ -693,7 +694,7 @@ fn test_unsorted_the_list_keeps_the_tables_order_as_the_player_walks() {
     );
 }
 
-/// Orion, 2026-09-30: "Nurse, 2 west 1 north, 1 of 9", and a setting for each.
+/// Asked for: "Nurse, 2 west 1 north, 1 of 9", and a setting for each.
 #[test]
 fn test_the_place_in_the_list_may_follow_the_way_or_be_left_out() {
     let mut after = navigator(Want {
@@ -762,7 +763,7 @@ fn boulders() -> Field {
     }
 }
 
-/// Orion, 2026-10-11: what it can do, not what it is doing, and the push that drops it.
+/// What it can do, not what it is doing, and the push that drops it.
 #[test]
 fn test_a_big_boulder_says_the_ways_it_can_be_pushed_after_the_way_to_it() {
     let mut rig = navigator(on(boulders()));
@@ -781,7 +782,7 @@ fn test_a_big_boulder_says_the_ways_it_can_be_pushed_after_the_way_to_it() {
     );
 }
 
-/// Orion, 2026-10-11: which boulders have been pushed, with the way to it as a teleporter's
+/// Which boulders have been pushed, with the way to it as a teleporter's
 /// way out is, the place in the list before or after them both; off unless asked for, since the
 /// game never shows where one started.
 #[test]
@@ -849,7 +850,7 @@ fn hills() -> Field {
     }
 }
 
-/// Orion, 2026-10-13: Mauville Hills' doors are named by their plates, and each plate
+/// Mauville Hills' doors are named by their plates, and each plate
 /// listed beside its door said the name a second time. A person is never taken for one.
 #[test]
 fn test_a_sign_saying_only_its_doors_name_is_left_out_unless_asked_for() {
@@ -882,6 +883,37 @@ fn test_a_category_is_said_with_how_many_things_are_in_it() {
     assert_eq!(said(&rig.backend), ["exits, 2", "interactables, 1"]);
 }
 
+/// or_secret_base_guild_bug: for the first poll in the Secret Base Guild the game had built
+/// its models and not yet hidden the pals of the player's own Secret Base, and the list counted
+/// 13, then 9. A key then waits for the next poll, and answers anyway after half a second.
+#[test]
+fn test_a_key_pressed_before_the_zones_models_are_set_up_waits_for_them() {
+    let now = Rc::new(Slot::new(0.0));
+    let clock = now.clone();
+    let settling = || Field {
+        settling: true,
+        ..town()
+    };
+    let mut rig = navigator(Want {
+        clock: Rc::new(move || clock.get()),
+        ..on(settling())
+    });
+    rig.press(CATEGORY_PREVIOUS);
+    assert!(said(&rig.backend).is_empty());
+    assert_eq!(rig.nav.held().as_deref(), Some(CATEGORY_PREVIOUS));
+    *rig.field.r#where.borrow_mut() = Some(town());
+    let held = rig.nav.held().unwrap();
+    rig.press(&held);
+    assert_eq!(said(&rig.backend), ["people, 2"]);
+    assert_eq!(rig.nav.held(), None);
+    *rig.field.r#where.borrow_mut() = Some(settling());
+    rig.press(CATEGORY_NEXT);
+    now.set(0.6);
+    rig.press(CATEGORY_NEXT);
+    assert_eq!(last(&rig.backend), "all, 5");
+    assert_eq!(rig.nav.held(), None);
+}
+
 #[test]
 fn test_empty_categories_are_skipped_either_way() {
     let mut rig = navigator(Want::default());
@@ -912,7 +944,7 @@ fn test_items_are_said_with_their_place_nearest_first_and_wrap() {
 }
 
 /// ADR-0042: a thing of another part of the player's place says which, after the way to it,
-/// so its compass word is not taken for the way (Orion, 2026-10-31): the door here stands in
+/// so its compass word is not taken for the way: the door here stands in
 /// "the next part", and the edge says nothing more.
 #[test]
 fn test_a_thing_in_another_part_says_the_part_after_its_bearing() {
@@ -997,7 +1029,7 @@ fn test_c_says_the_players_cell_and_off_the_map_no_map() {
     );
 }
 
-/// Orion, 2026-10-15: the cells of the thing the keys are on, as C says the player's, for
+/// The cells of the thing the keys are on, as C says the player's, for
 /// picturing the map; an edge 40 cells wide by the cells it spans.
 #[test]
 fn test_shift_c_says_where_the_chosen_thing_is_by_the_cells_it_spans() {
@@ -1020,7 +1052,7 @@ fn test_shift_c_says_where_the_chosen_thing_is_by_the_cells_it_spans() {
 
 /// `[pa3ds.navigation] show_y`: y after x and z, in the game's own units, rounded, for the
 /// player and for a thing whose height is read; none where it is not, as for a sign. Last,
-/// as length, width and height go (Orion, 2026-10-15).
+/// as length, width and height go.
 #[test]
 fn test_show_y_says_how_high_the_player_and_the_thing_stand_where_known() {
     let door = Interactable {
@@ -1062,7 +1094,7 @@ fn test_show_y_says_how_high_the_player_and_the_thing_stand_where_known() {
 
 /// A thing further above or below the player than it is walked up to from says how far, in
 /// the game's units, whatever `show_y` says: an item ball under a cliff was "1 north" alone to a
-/// player on top, who could not pick it up (Orion, 2026-10-24). Nearer, or with no height, it
+/// player on top, who could not pick it up. Nearer, or with no height, it
 /// says nothing more.
 #[test]
 fn test_a_thing_more_than_two_cells_above_or_below_says_how_far() {
@@ -1123,7 +1155,7 @@ fn test_a_key_answer_interrupts() {
     assert!(default_interrupts().contains(&Category::Key));
 }
 
-/// K tracked one person and then, a few steps on, another (the user, 2026-09-21).
+/// K tracked one person and then, a few steps on, another.
 #[test]
 fn test_the_chosen_person_stays_chosen_as_walking_reorders_the_list() {
     let mut rig = navigator(Want::default());
@@ -1170,7 +1202,7 @@ fn route_101() -> LeadsTo {
     })
 }
 
-/// The user, 2026-09-24: nothing said that the gap north of Littleroot leads to Route 101.
+/// Nothing said that the gap north of Littleroot leads to Route 101.
 /// The door into a house of the town leads nowhere new, and says nothing more.
 #[test]
 fn test_an_exit_into_another_place_says_the_place() {
@@ -1341,7 +1373,7 @@ fn test_without_the_games_words_an_exit_is_what_it_is() {
 
 // Direction mode.
 
-/// The user's example (2026-09-21): M into direction mode, then O for north.
+/// An example: M into direction mode, then O for north.
 #[test]
 fn test_standing_south_of_a_door_o_says_door_1_north() {
     let mut rig = navigator(Want::default());
@@ -1373,7 +1405,7 @@ fn test_a_direction_cycles_its_side_nearest_first_and_wraps() {
     );
 }
 
-/// The edge 13 north and the person 12 north are beyond it (the user, 2026-09-21: 10).
+/// The edge 13 north and the person 12 north are beyond it (2026-09-21: 10).
 #[test]
 fn test_a_direction_looks_ten_cells_each_way_and_no_further() {
     let mut rig = navigator(Want {
@@ -1521,7 +1553,7 @@ fn test_the_toggle_switches_mode_and_a_key_means_what_its_mode_says() {
     assert_eq!(rig.nav.mode(), LIST);
 }
 
-/// The user's ask (2026-09-22): the shaking-tail Pokémon under a category of its own.
+/// Asked for: the shaking-tail Pokémon under a category of its own.
 #[test]
 fn test_a_hidden_pokemon_is_its_own_category_after_items() {
     let grass = Field {
@@ -1589,7 +1621,7 @@ fn street() -> Field {
     }
 }
 
-/// The user's example (2026-09-24): "5 east, 2 north", and at the end of the 5 east, north.
+/// An example: "5 east, 2 north", and at the end of the 5 east, north.
 /// The door is solid, so the way ends in front of it, and says it there.
 #[test]
 fn test_p_says_the_way_leg_by_leg_and_the_next_leg_at_each_turn() {
@@ -1761,7 +1793,7 @@ fn sea_band() -> Vec<Cell> {
 }
 
 /// Route 109: P walked the player into the sea, where the blocked bit is clear
-/// (omega_ruby_surf.ctm, the user, 2026-09-28). P goes round the water; Shift and P crosses it,
+/// (omega_ruby_surf.ctm). P goes round the water; Shift and P crosses it,
 /// and says the move as the leg on the water begins.
 #[test]
 fn test_p_keeps_to_land_and_shift_p_says_the_leg_to_surf_when_the_player_reaches_it() {
@@ -1789,7 +1821,7 @@ fn test_p_keeps_to_land_and_shift_p_says_the_leg_to_surf_when_the_player_reaches
 }
 
 /// The Cave of Origin: P to Steven, across the water, went to where the cave came nearest him as
-/// the crow flies, the other way (Orion, 2026-10-30). Where Shift and P reaches the thing, P says
+/// the crow flies, the other way. Where Shift and P reaches the thing, P says
 /// its way as far as the first step that needs the move, and the move.
 #[test]
 fn test_where_only_shift_p_reaches_a_thing_p_goes_to_where_the_hm_is_needed() {
@@ -1836,8 +1868,8 @@ fn one_chunk(rig: &Rig) {
 }
 
 /// The Safari Zone: P said the Acro Bike alone where Surf was needed further on, and a player
-/// who went for the bike would have passed it before learning they needed Surf too (Orion,
-/// 2026-11-01). P names every move or bike the way needs, in the order it needs them.
+/// who went for the bike would have passed it before learning they needed Surf too.
+/// P names every move or bike the way needs, in the order it needs them.
 #[test]
 fn test_p_says_every_move_shift_p_s_whole_way_needs_before_the_player_sets_out() {
     let mut rig = navigator(Want {
@@ -1854,7 +1886,7 @@ fn test_p_says_every_move_shift_p_s_whole_way_needs_before_the_player_sets_out()
     );
 }
 
-/// Orion, 2026-11-01: where the way needs moves and somebody stands in it as well, P says both,
+/// Where the way needs moves and somebody stands in it as well, P says both,
 /// "requires Acro Bike and Surf, Team Magma Grunt in the way", going as far as the first.
 #[test]
 fn test_p_says_what_the_way_needs_and_who_stands_in_it_where_both_stop_it() {
@@ -1977,6 +2009,48 @@ fn test_shift_p_jumps_the_shore_onto_the_water_and_off_it() {
     assert_eq!(last(&rig.backend), "2 south");
 }
 
+/// Water is listed under obstacles at its patch's edge cell nearest the player (2026-11-12):
+/// P walks up to the edge nearest they can reach, facing it, where A starts Surf, and Shift and
+/// P goes no further. In Ever Grande City the edge nearest was water beside a rock in the pond,
+/// and P said "then can't continue, requires Surf", Shift and P "Surf 2 east", where the shore
+/// was walked up to (or_water_pathfinding_weirdness). Here a rock stands before the shore's
+/// nearest cell.
+#[test]
+fn test_p_to_water_walks_up_to_the_shore_surf_jumps() {
+    let edge: Vec<Cell> = (80..120)
+        .flat_map(|x| [176, 178].into_iter().map(move |z| (x, z)))
+        .collect();
+    let water = Interactable {
+        source: 22 << 32,
+        shape: edge.clone(),
+        faced: true,
+        ..Interactable::new("obstacles", "water", (100, 176))
+    };
+    let here = street();
+    let mut interactables = here.interactables.clone();
+    interactables.push(water);
+    let across = Field {
+        interactables,
+        ..Field::new(here.zone, (100, 173))
+    };
+    let mut blocked = house_front();
+    blocked.push((100, 175));
+    let mut rig = navigator(Want {
+        blocked,
+        sea: cells(80..120, 177),
+        ..on(across)
+    });
+    *rig.field.shore.borrow_mut() = edge.into_iter().collect();
+    rig.press(CATEGORY_NEXT);
+    rig.press(CATEGORY_NEXT);
+    rig.press(PATHFIND);
+    assert_eq!(tail(&rig.backend, 2), ["obstacles, 1", "1 east, 2 south"]);
+    rig.press_key("shift+p");
+    assert_eq!(last(&rig.backend), "1 east, 2 south");
+    step(&mut rig, &[(101, 173), (101, 174), (101, 175)]);
+    assert_eq!(last(&rig.backend), "water, 1 south");
+}
+
 /// X's Route 8 (x_route-8-3.ctm, spike 235): a mud pit's stones are blocked in the cell table, and
 /// the player hops from the launch at the pit's edge onto one two cells on, over the mud, then from
 /// stone to stone and onto the launch on the far side, each hop one move. P took the pit for a
@@ -2019,6 +2093,81 @@ fn test_p_hops_across_a_mud_pit_from_stone_to_stone() {
     );
     step(&mut rig, &[(100, 175)]);
     assert_eq!(last(&rig.backend), "person, 1 east");
+}
+
+/// X's Victory Road (x_victory_road_stones): its stones stand in a pit whose
+/// floor is open, and a stone is blocked to a player walking there. P walked the player into one,
+/// "7 east" from (21, 49) with a stone at (22, 49).
+#[test]
+fn test_p_walks_round_a_stone_standing_in_open_floor() {
+    let across = Field {
+        interactables: vec![Interactable {
+            source: 0x08D1E9A8,
+            ..Interactable::new("people", "person", (95, 175))
+        }],
+        ..Field::new(street().zone, (90, 175))
+    };
+    let mut rig = navigator(Want {
+        blocked: vec![(95, 175)],
+        ..on(across)
+    });
+    *rig.field.stones.borrow_mut() = [(92, 175)].into_iter().collect();
+    rig.press(PATHFIND);
+    let way = guidance(&rig);
+    assert!(way.is_some() && !path_of(&way).contains(&(92, 175)));
+}
+
+/// Victory Road's launches stand on the pit's rim, over the floor between them and the
+/// stones: the player at (44, 59), between the stone at (44, 58) and the launch at (44, 60),
+/// pressed south onto the launch and did not move.
+#[test]
+fn test_p_never_steps_onto_a_launch_from_the_floor_hopped_over() {
+    let across = Field {
+        interactables: vec![Interactable {
+            source: 0x08D1E9A8,
+            ..Interactable::new("people", "person", (96, 175))
+        }],
+        ..Field::new(street().zone, (91, 178))
+    };
+    let mut blocked: Vec<Cell> = (160..200).filter(|&z| z != 175).map(|z| (92, z)).collect();
+    blocked.push((96, 175));
+    let mut rig = navigator(Want {
+        blocked,
+        ..on(across)
+    });
+    *rig.field.stones.borrow_mut() = [(90, 175)].into_iter().collect();
+    *rig.field.launches.borrow_mut() = [(92, 175)].into_iter().collect();
+    rig.press(PATHFIND);
+    let way = guidance(&rig);
+    assert!(way.is_none() || !path_of(&way).contains(&(92, 175)));
+}
+
+/// Victory Road's stones stand two apart over open floor, not mud: P hops them from the
+/// launch at the pit's edge, over the floor between, as on Route 8.
+#[test]
+fn test_p_hops_from_stone_to_stone_over_open_floor() {
+    let across = Field {
+        interactables: vec![Interactable {
+            source: 0x08D1E9A8,
+            ..Interactable::new("people", "person", (101, 175))
+        }],
+        ..Field::new(street().zone, (90, 175))
+    };
+    let mut blocked: Vec<Cell> = (92..99)
+        .flat_map(|x| (160..200).filter(|&z| z != 175).map(move |z| (x, z)))
+        .collect();
+    blocked.push((101, 175));
+    let mut rig = navigator(Want {
+        blocked,
+        ..on(across)
+    });
+    let stones: HashSet<Cell> = [(93, 175), (95, 175), (97, 175)].into_iter().collect();
+    *rig.field.stones.borrow_mut() = stones.clone();
+    *rig.field.launches.borrow_mut() = [(91, 175), (99, 175)].into_iter().collect();
+    rig.press(PATHFIND);
+    let way = guidance(&rig);
+    assert_eq!(last(&rig.backend), "10 east");
+    assert!(way.is_some() && stones.iter().all(|stone| path_of(&way).contains(stone)));
 }
 
 /// A band of spiky ground across the chunk.
@@ -2729,7 +2878,7 @@ fn test_p_swings_on_a_vine_from_the_end_of_a_platform_to_the_next_ones() {
     );
 }
 
-/// Khai, climbing Coumarine Gym guided by P (spike 250): every press said all 17 vines to
+/// Climbing Coumarine Gym guided by P (spike 250): every press said all 17 vines to
 /// Ramos and the legs between them, again after every step. The way is said as far as its
 /// first vine, and then how many more it rides.
 #[test]
@@ -3223,7 +3372,7 @@ fn test_p_stopped_past_a_walls_ledge_by_somebody_says_who_is_in_the_way() {
 /// Ever Grande City: the waterfall is a row of blocked water, and Waterfall carries the player up
 /// over it, from (51, 52) to (51, 50); they came back down over it with no question
 /// (omega_ruby_waterfall.ctm, spike 170). Shift and P climbs it, saying the move, and goes down it
-/// without; P from the water stops at it either way (the user, 2026-10-05).
+/// without; P from the water stops at it either way.
 #[test]
 fn test_shift_p_climbs_a_waterfall_and_goes_down_it_and_p_keeps_off_it() {
     let falls: HashSet<Cell> = (80..120).map(|x| (x, 178)).collect();
@@ -3485,7 +3634,7 @@ fn switch() -> Interactable {
 }
 
 /// X's Poké Ball Factory: past a Team Flare Grunt on the walkway, the way to the north-east room
-/// is a belt the switch turns round, and Khai, stuck at the Grunt, pressed the switch and heard
+/// is a belt the switch turns round, and a player, stuck at the Grunt, pressed the switch and heard
 /// nothing new (2026-10-29, spike 259). Where the belts as they run lead nowhere and a way goes by
 /// the switch, P says the way to it first; pressed, the way on is said. Nothing past the switch
 /// is unreachable.
@@ -3738,9 +3887,9 @@ fn rooms() -> Vec<Cell> {
         .collect()
 }
 
-/// Lysandre Labs: P's way to a Grunt in a room a pad leads to was "then can't continue" (Khai,
-/// 2026-10-30, spike 265). A pad's warp into its own zone is a teleporter P walks through, and its
-/// partner does nothing until stepped off; Ctrl and P reaches past it.
+/// Lysandre Labs: P's way to a Grunt in a room a pad leads to was "then can't continue"
+/// (spike 265). A pad's warp into its own zone is a teleporter P walks through,
+/// and its partner does nothing until stepped off; Ctrl and P reaches past it.
 #[test]
 fn test_p_walks_through_a_teleporter_pad_onto_its_partner() {
     let beyond = grunt((104, 172));
@@ -3811,9 +3960,9 @@ fn pass() -> Field {
     }
 }
 
-/// Jagged Pass: P to the Hiker up the sandy slope (the user, 2026-10-03). On foot P goes round
-/// it; on the bike it rides straight up; Shift and P on foot says the leg up it with the bike, as
-/// the player reaches the slope.
+/// Jagged Pass: P to the Hiker up the sandy slope. On foot P goes round it, and Shift and P
+/// too, either bike being hard to steer by ear; with no way round, Shift and P on foot says the
+/// leg up it with the bike, as the player reaches the slope; on the bike P rides up it.
 #[test]
 fn test_p_rides_up_a_slope_only_on_the_bike_and_shift_p_says_the_bike_on_foot() {
     let mut rig = navigator(Want {
@@ -3821,9 +3970,16 @@ fn test_p_rides_up_a_slope_only_on_the_bike_and_shift_p_says_the_bike_on_foot() 
         slopes: slope(),
         ..on(pass())
     });
-    rig.press(PATHFIND);
-    let way = path_of(&guidance(&rig));
-    assert!(!way.iter().any(|cell| slope().contains(cell)));
+    for shifted in [false, true] {
+        if shifted {
+            rig.press_key("shift+p");
+        } else {
+            rig.press(PATHFIND);
+        }
+        let way = path_of(&guidance(&rig));
+        assert!(!way.iter().any(|cell| slope().contains(cell)));
+    }
+    one_chunk(&rig);
     rig.press_key("shift+p");
     assert_eq!(last(&rig.backend), "2 north, Mach Bike 5 north, 7 north");
     step(&mut rig, &[(95, 174), (95, 173)]);
@@ -3836,8 +3992,8 @@ fn test_p_rides_up_a_slope_only_on_the_bike_and_shift_p_says_the_bike_on_foot() 
     assert_eq!(last(&rig.backend), "14 north");
 }
 
-/// The Safari Zone: on the Acro Bike P said to go north up a slope only the Mach Bike climbs
-/// (Orion, 2026-11-01). The model says which bike is ridden (or_which_bike, spike 271), and P
+/// The Safari Zone: on the Acro Bike P said to go north up a slope only the Mach Bike climbs.
+/// The model says which bike is ridden (or_which_bike, spike 271), and P
 /// takes only that bike's ground; both where it is not known.
 #[test]
 fn test_p_on_the_acro_bike_rides_up_no_slope_and_on_the_mach_bike_along_no_rail() {
@@ -3858,6 +4014,7 @@ fn test_p_on_the_acro_bike_rides_up_no_slope_and_on_the_mach_bike_along_no_rail(
         acro: Some(false),
         ..pass()
     });
+    one_chunk(&rig);
     rig.press(PATHFIND);
     assert_eq!(last(&rig.backend), "14 north");
     let mut rig = railed((95, 175), true);
@@ -3874,8 +4031,8 @@ fn test_p_on_the_acro_bike_rides_up_no_slope_and_on_the_mach_bike_along_no_rail(
 }
 
 /// Jagged Pass: the player hopped north up the bumpy slope at (49, 30) on the Acro Bike, from
-/// (49, 31) to (49, 29) (the user, 2026-10-03). On foot P goes round it; Shift and P hops it,
-/// said as the bunny hop it takes (or_safari_zone, spike 267).
+/// (49, 31) to (49, 29). P goes round it, and Shift and P too where a way round goes; with
+/// none, Shift and P hops it, said as the bunny hop it takes (or_safari_zone, spike 267).
 #[test]
 fn test_shift_p_hops_up_a_bumpy_slope_and_says_a_bunny_hop() {
     let mut rig = navigator(Want {
@@ -3883,9 +4040,16 @@ fn test_shift_p_hops_up_a_bumpy_slope_and_says_a_bunny_hop() {
         ..on(pass())
     });
     *rig.field.bumpy.borrow_mut() = HashSet::from([(95, 170)]);
-    rig.press(PATHFIND);
-    let way = path_of(&guidance(&rig));
-    assert!(!way.contains(&(95, 170)));
+    for shifted in [false, true] {
+        if shifted {
+            rig.press_key("shift+p");
+        } else {
+            rig.press(PATHFIND);
+        }
+        let way = path_of(&guidance(&rig));
+        assert!(!way.contains(&(95, 170)));
+    }
+    one_chunk(&rig);
     rig.press_key("shift+p");
     assert_eq!(last(&rig.backend), "4 north, bunny hop 2 north, 8 north");
 }
@@ -3907,6 +4071,7 @@ fn test_p_on_the_bike_hops_down_a_bumpy_slope() {
         })
     });
     *rig.field.bumpy.borrow_mut() = HashSet::from([(95, 170)]);
+    one_chunk(&rig);
     rig.press(PATHFIND);
     assert_eq!(last(&rig.backend), "7 south, bunny hop 2 south, 6 south");
 }
@@ -4118,7 +4283,7 @@ fn test_p_says_to_line_up_first_where_a_corner_would_catch_a_player_off_the_line
 }
 
 /// Stopped off the line before the gap: "a little west", once, then "lined up" as soon as
-/// the player is on it, sneaking or not (Orion, 2026-10-11).
+/// the player is on it, sneaking or not.
 #[test]
 fn test_guiding_says_which_way_to_line_up_once_stopped_and_lined_up_once_there() {
     let now = Rc::new(Slot::new(0.0));
@@ -4210,7 +4375,7 @@ fn loose() -> Field {
     }
 }
 
-/// Orion, 2026-10-11: P left him south of a boulder that moved only east, with no way to
+/// P left the player south of a boulder that moved only east, with no way to
 /// tell how to get round to its west. P goes to the nearest side it can be pushed from and says
 /// the push; comma and period choose another, and P goes there, round the boulder.
 #[test]
@@ -4241,6 +4406,74 @@ fn test_p_goes_to_a_side_a_boulder_is_pushed_from_and_comma_and_period_choose_wh
             "push east into a hole, 2 of 2",
             "item ball, 2 of 2, 9 east 7 south",
             "one way to it"
+        ]
+    );
+}
+
+/// A big boulder filling a path two cells wide, the player against its east side.
+fn filled_path(pushes: &[&'static str]) -> Field {
+    Field {
+        interactables: vec![Interactable {
+            size: (2, 2),
+            code: BIG_BOULDER,
+            source: 0x08D1F458,
+            move_model: true,
+            pushes: Some(pushes.iter().map(|&way| (way, false)).collect()),
+            ..Interactable::new("obstacles", "object", (95, 177))
+        }],
+        ..Field::new(street().zone, (97, 178))
+    }
+}
+
+/// `PATH_WALLS`.
+fn path_walls() -> Vec<Cell> {
+    let mut walls: Vec<Cell> = (80..120).flat_map(|x| [176, 179].map(|z| (x, z))).collect();
+    walls.extend(
+        [80, 119]
+            .into_iter()
+            .flat_map(|x| [177, 178].map(|z| (x, z))),
+    );
+    walls
+}
+
+/// Fiery Path (or_boulder_pathfinding_glitch): from its east side, "moveable east or west",
+/// and P had no way to push it east. Only the sides the player can get to count.
+#[test]
+fn test_a_boulder_filling_a_path_moves_only_the_way_it_can_be_got_behind() {
+    let mut rig = navigator(Want {
+        blocked: path_walls(),
+        ..on(filled_path(&["east", "west"]))
+    });
+    rig.press(ITEM_READ);
+    rig.press(PATH_NEXT);
+    rig.press(PATHFIND);
+    assert_eq!(
+        said(&rig.backend),
+        [
+            "object, 1 of 1, 1 west, moveable west",
+            "push west, 1 of 1",
+            "to push west: object, 1 west"
+        ]
+    );
+}
+
+/// Shift and P said "to push east: Strength 2 west, 1 west" from a boulder's east side: a way
+/// through it to where it is pushed from. Every way it moves is still said, none being open.
+#[test]
+fn test_no_way_to_a_boulders_far_side_goes_through_the_boulder() {
+    let mut rig = navigator(Want {
+        blocked: path_walls(),
+        ..on(filled_path(&["east"]))
+    });
+    rig.press(ITEM_READ);
+    rig.press_key("shift+p");
+    rig.press(PATHFIND);
+    assert_eq!(
+        said(&rig.backend),
+        [
+            "object, 1 of 1, 1 west, moveable east",
+            "no path to object, object in the way",
+            "no path to object"
         ]
     );
 }
@@ -4333,7 +4566,7 @@ fn test_p_goes_round_a_big_boulder_and_shift_p_pushes_through_all_of_it() {
 }
 
 /// Team Magma's Hideout listed every teleporter of the place, most in rooms the player was not
-/// in (Orion, 2026-10-11). Walled into the pen, the item ball and the person are hidden, and the
+/// in. Walled into the pen, the item ball and the person are hidden, and the
 /// boulder in its wall is not; pressed again, all are listed, as they are when pa3ds starts.
 #[test]
 fn test_ctrl_p_hides_what_shift_p_finds_no_way_to_and_shows_it_again() {
@@ -4381,7 +4614,7 @@ fn test_ctrl_p_hides_a_big_boulder_whose_push_sides_shift_p_finds_no_way_to() {
 }
 
 /// Seafloor Cavern (movie36): a boulder pushed the wrong way can shut the way it was pushed to
-/// open, so Shift and P goes round one however far that is (Orion, 2026-10-11).
+/// open, so Shift and P goes round one however far that is.
 #[test]
 fn test_shift_p_goes_round_a_big_boulder_wherever_a_way_round_lies() {
     let mut rig = navigator(Want {
@@ -4587,8 +4820,8 @@ fn test_beside_the_thing_p_says_where_it_is() {
     assert!(!rig.nav.guiding());
 }
 
-/// The user, 2026-10-03: "find a path to the closest it can be before saying can't
-/// continue", where P on Route 119 said "no path to edge" and nothing more.
+/// Asked for: "find a path to the closest it can be before saying can't continue", where P
+/// on Route 119 said "no path to edge" and nothing more.
 #[test]
 fn test_with_no_way_there_p_goes_as_near_as_it_can_and_says_it_can_t_continue() {
     let ring: Vec<Cell> = (98..103)
@@ -4605,14 +4838,14 @@ fn test_with_no_way_there_p_goes_as_near_as_it_can_and_says_it_can_t_continue() 
     rig.press(PATHFIND);
     assert_eq!(
         said(&rig.backend),
-        ["people, 1", "4 south, 7 east, then can't continue"]
+        ["people, 1", "5 south, 7 east, then can't continue"]
     );
-    let mut walked: Vec<Cell> = (176..180).map(|z| (90, z)).collect();
-    walked.extend((91..98).map(|x| (x, 179)));
+    let mut walked: Vec<Cell> = (176..181).map(|z| (90, z)).collect();
+    walked.extend((91..98).map(|x| (x, 180)));
     step(&mut rig, &walked);
     assert_eq!(
         from(&rig.backend, 2),
-        ["7 east", "can't continue, person, 3 east 1 south"]
+        ["7 east", "can't continue, person, 3 east"]
     );
     assert!(!rig.nav.guiding());
 }
@@ -4714,7 +4947,7 @@ fn test_floor_over_floor_each_is_walked_as_itself_and_joined_by_the_stairs() {
 
 /// X's Poké Ball Factory: its walkway at 90 crosses over a belt at 18, and P's ways off the
 /// walkway were none, the belt carrying the player off it into nothing; the player stuck in the
-/// factory's east room heard "can't continue" for both doors up there (Khai, 2026-10-29, spike
+/// factory's east room heard "can't continue" for both doors up there (spike
 /// 259). A belt carries the player on its own floor, the ground's, and on no floor above it.
 #[test]
 fn test_a_walkway_over_a_conveyor_belt_is_walked_across_and_the_belt_carries_only_below() {
@@ -4756,8 +4989,8 @@ fn test_a_walkway_over_a_conveyor_belt_is_walked_across_and_the_belt_carries_onl
 }
 
 /// X's Poké Ball Factory: the floor at (1, 20) is 36 under the switch's at (1, 21), and P's way
-/// stepped straight up it, "1 south, 15 north", Khai pressing south and hearing it again (Khai,
-/// 2026-10-29, spike 259). Along one floor a step rises no more than a stair's: the way goes up the
+/// stepped straight up it, "1 south, 15 north", the player pressing south and hearing it again
+/// (spike 259). Along one floor a step rises no more than a stair's: the way goes up the
 /// ramp beside it.
 #[test]
 fn test_along_one_floor_a_step_up_a_wall_is_not_taken_and_a_ramp_beside_it_is() {
@@ -4789,7 +5022,7 @@ fn test_along_one_floor_a_step_up_a_wall_is_not_taken_and_a_ramp_beside_it_is() 
 }
 
 /// x_tower_2 (spike 248): the Tower of Mastery's ramp curves round its statue, and P said each
-/// curve of it as a leg of its own, "4 south-east, 9 south, 5 south-west, 11 west", which Khai
+/// curve of it as a leg of its own, "4 south-east, 9 south, 5 south-west, 11 west", which was
 /// walked a key at a time, where one key held carries the player round. A run up a ramp is one
 /// leg, said the way the ramp goes where it starts, whichever way the way zig-zags across it.
 #[test]
@@ -4864,7 +5097,7 @@ fn test_a_ladder_climbs_from_one_floor_onto_another() {
     assert_eq!(last(&rig.backend), "7 east");
 }
 
-/// movie47 (Orion, 2026-10-15): in Victory Road, a stacked ground, Ctrl and P hid none of the
+/// movie47: in Victory Road, a stacked ground, Ctrl and P hid none of the
 /// 8 things Shift and P fell short of, its walk taking a step onto any floor of a cell. Outside
 /// Sky Pillar Zinnia's terrace stands 108 over the player's, and is hidden until the stair up to
 /// it is there (spike 193).
@@ -4959,7 +5192,7 @@ fn pond_under_a_bridge(rig: &Rig) {
     }
 }
 
-/// or_route-120 (Khai, 2026-10-28): Route 120's bridges are decks at 0 over a pond at -63, and a
+/// or_route-120: Route 120's bridges are decks at 0 over a pond at -63, and a
 /// stacked ground read each cell's water off its ground, the pond: P on foot towards Fortree City
 /// stopped at a bridge, "then can't continue", and Shift and P crossed with Surf.
 #[test]
@@ -4985,7 +5218,7 @@ fn test_a_bridge_over_water_is_walked_on_foot_and_never_surfed() {
     assert_eq!(said(&rig.backend), ["12 east", "12 east", "6 east"]);
 }
 
-/// or_acro_bike_pathfinding (Orion, 2026-10-31): on Route 119 Shift and P's way crossed a
+/// or_acro_bike_pathfinding: on Route 119 Shift and P's way crossed a
 /// bridge's deck and later surfed back under it, and the deck's cell it crossed again on the
 /// river said "8 east, Surf 1 east, 15 east": water was looked for by cell, not by the floor.
 #[test]
@@ -5263,6 +5496,33 @@ fn test_somebody_the_way_goes_round_is_not_in_the_way() {
     );
 }
 
+/// The Secret Base Guild listed a hidden Swimmer on the player's own cell, and P to the Fairy
+/// Tale Girl beside them failed: the way as far as whoever stood in it first was no cells at all
+/// (or_secret_base_guild_bug). Walled on her other three sides, as Aarune and the tables did.
+#[test]
+fn test_somebody_on_the_players_own_cell_is_not_in_the_way() {
+    let swimmer = Interactable {
+        source: 0x08D1F000,
+        move_model: true,
+        ..Interactable::new("people", "Swimmer", (90, 175))
+    };
+    let girl = Interactable {
+        source: 0x08D1FAB0,
+        move_model: true,
+        ..Interactable::new("people", "Girl", (91, 175))
+    };
+    let mut rig = navigator(Want {
+        blocked: vec![(91, 174), (92, 175), (91, 176)],
+        ..on(Field {
+            interactables: vec![swimmer, girl],
+            ..Field::new(0x134, (90, 175))
+        })
+    });
+    rig.press(ITEM_NEXT);
+    rig.press(PATHFIND);
+    assert_eq!(said(&rig.backend), ["Girl, 2 of 2, 1 east", "Girl, 1 east"]);
+}
+
 /// Spike 161: Fortree Gym's doors stand across its ways, and are walked through by walking into
 /// an arm, which turns the door. A wall with one gap, a door's arm standing across it.
 #[test]
@@ -5300,7 +5560,7 @@ fn town_and_hidden() -> Field {
     where_
 }
 
-/// Orion, movie26: out of touch mode and along the list to it took long enough to lose it.
+/// movie26: out of touch mode and along the list to it took long enough to lose it.
 #[test]
 fn test_a_hidden_pokemon_found_is_guided_to_and_p_is_on_it() {
     let r#where = town_and_hidden();
@@ -5405,7 +5665,7 @@ fn test_p_again_that_finds_no_way_keeps_the_way_being_walked_and_says_the_rest()
 
 /// or_pathfinding_through_multiple_entrances: from Verdanturf Town's east end the way to its
 /// houses goes out onto Route 117 and back, and "10 east" led the player out of the town with
-/// no word of why. Orion asked for "10 east into Route 117" (2026-10-24). A leg between two
+/// no word of why; asked for: "10 east into Route 117". A leg between two
 /// zones of one place says nothing more.
 #[test]
 fn test_a_leg_into_another_place_says_it() {
@@ -5471,7 +5731,7 @@ fn bound(mode: &str, key: &str) -> &'static str {
     keys[key].as_str()
 }
 
-/// ADR-0022 as amended 2026-10-29 (Orion): a screen's own keys are taken from Azahar only while
+/// ADR-0022 as amended 2026-10-29: a screen's own keys are taken from Azahar only while
 /// it runs, so a number that is a button elsewhere stays one there.
 #[test]
 fn test_berry_pickers_number_row_is_taken_only_while_it_runs() {
@@ -5520,7 +5780,7 @@ fn test_the_users_keys_map_to_the_actions() {
             "{mode}"
         );
     }
-    let mut expected: HashSet<String> = "iojlk[];'prc,.u"
+    let mut expected: HashSet<String> = "iojlk[];'prc,.uy"
         .chars()
         .map(|key| key.to_string())
         .collect();
@@ -5564,6 +5824,7 @@ fn test_the_users_keys_map_to_the_actions() {
         assert_eq!(bound(mode, "c"), COORDINATES, "{mode}");
         assert_eq!(bound(mode, "shift+c"), ITEM_COORDINATES, "{mode}");
         assert_eq!(bound(mode, "alt+p"), PATHFIND_OFF, "{mode}");
+        assert_eq!(bound(mode, "y"), REPEAT, "{mode}");
     }
 }
 
@@ -5864,7 +6125,7 @@ fn holding_navigator(
     (nav, held, backend)
 }
 
-/// ADR-0009 as amended 2026-10-28 (Orion): in touch mode on a screen that drags, Pokémon-Amie's,
+/// ADR-0009 as amended 2026-10-28: in touch mode on a screen that drags, Pokémon-Amie's,
 /// Shift alone picks up and lets go as it comes up, or with `drag` "toggle" one press picks up and
 /// the next lets go; elsewhere Shift alone drags nothing, and touch mode keeps its keys with
 /// Shift.
@@ -5905,7 +6166,7 @@ fn test_shift_alone_drags_on_the_screens_that_drag_held_or_tapped() {
     }
 }
 
-/// ADR-0009 as amended 2026-10-29 and 2026-11-01 (Orion): drag is bound as any action is,
+/// ADR-0009 as amended 2026-10-29 and 2026-11-01: drag is bound as any action is,
 /// Shift alone as it ships; bound to a key of the player's, held or tapped as `drag` says, with
 /// Shift or without, Shift alone drags nothing. Where nothing drags the key says so, a key the
 /// player chose that would otherwise be heard doing nothing.
@@ -6013,6 +6274,30 @@ fn test_r_says_our_side_again_and_shift_r_the_enemys() {
         [
             ("Blaze♂ L10 20/30".to_string(), true),
             ("Zigzagoon♂ L2 50%".to_string(), true)
+        ]
+    );
+}
+
+/// In any mode, off the map too; before anything is said, it says so.
+#[test]
+fn test_y_says_the_last_line_again_whatever_said_it() {
+    let backend = Rc::new(Recorder::default());
+    let speech = Rc::new(Speech::plain(backend.clone()));
+    let mut nav = Navigator::new(
+        Rc::new(FakeField::new(None, &[], &[], &[], &[])),
+        speech.clone(),
+        Rc::new(|_line: &str| {}),
+        Options::default(),
+    );
+    nav.press(REPEAT).unwrap();
+    speech.say("Will you\ntrade?", Category::Dialogue);
+    nav.press(REPEAT).unwrap();
+    assert_eq!(
+        heard(&backend),
+        [
+            ("nothing said yet".to_string(), true),
+            ("Will you trade?".to_string(), false),
+            ("Will you trade?".to_string(), true)
         ]
     );
 }

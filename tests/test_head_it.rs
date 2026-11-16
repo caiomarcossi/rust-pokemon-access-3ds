@@ -10,9 +10,11 @@ use super::fake_layouts::FakeLayouts;
 use super::fake_memory::{CODE, FakeClasses, FakeMemory};
 use super::test_battle::record_of;
 use crate::core::rtti::ClassNames;
-use crate::games::common::field::keys::{DEFAULT_CONTEXTS, HEAD_IT, HEADERS};
+use crate::games::common::field::keys::{DEFAULT_CONTEXTS, HEAD_IT, HEADERS, SCORE_KEY};
 use crate::games::common::layout::Layouts;
-use crate::games::common::touch::Target;
+use crate::games::common::layout_file::LayoutFile;
+use crate::games::common::screen::ScreenText;
+use crate::games::common::touch::{FileOf, OnScreen, Target};
 use crate::games::common::{lyt, pokemon};
 use crate::games::gen6::rom::cries::Crier;
 use crate::games::gen6::subscreen::berry_picker::Touching;
@@ -65,8 +67,12 @@ struct Given {
     clock: Rc<dyn Fn() -> f64>,
     cry: Option<Crier>,
     instead: bool,
+    named: bool,
     frames: head_it::Frames,
     sleep: Rc<dyn Fn(f64)>,
+    file_of: FileOf,
+    on_screen: OnScreen,
+    lead: f64,
 }
 
 impl Default for Given {
@@ -76,8 +82,12 @@ impl Default for Given {
             clock: Rc::new(|| 0.0),
             cry: None,
             instead: false,
+            named: true,
             frames: Rc::new(|| Ok(None)),
             sleep: Rc::new(|_seconds| {}),
+            file_of: Rc::new(|_root| None),
+            on_screen: Rc::new(Vec::new),
+            lead: head_it::LEAD,
         }
     }
 }
@@ -93,8 +103,12 @@ fn game_given(given: Given) -> Game {
         clock,
         cry,
         instead,
+        named,
         frames,
         sleep,
+        file_of,
+        on_screen,
+        lead,
     } = given;
     let memory = FakeMemory::new();
     let classes = FakeClasses::new(memory.clone());
@@ -141,23 +155,24 @@ fn game_given(given: Given) -> Game {
         Rc::new(ClassNames::new(memory.clone(), CODE)),
         fake.layouts.clone(),
         Rc::new(move |pane: i64| Ok(drawn.get(&pane).map(|image| image.to_string()))),
-        Rc::new(|found: &pokemon::Pokemon| named(found.species)),
+        Rc::new(|found: &pokemon::Pokemon| self::named(found.species)),
         cue,
-        head_it::LEAD,
+        lead,
         clock,
         cry,
         instead,
+        named,
         frames,
         sleep,
+        Rc::new(|app: &str| (app == head_it::APP).then_some(APP)),
+        file_of,
+        on_screen,
     );
     memory.u32(APP, &[classes.add(head_it::APP)]);
     memory.u32(APP + head_it::PHASE, &[head_it::FALLING]);
     found
         .track(
-            &IndexMap::from([
-                (MODEL, head_it::MODEL.to_string()),
-                (APP, head_it::APP.to_string()),
-            ]),
+            &IndexMap::from([(MODEL, head_it::MODEL.to_string())]),
             false,
         )
         .unwrap();
@@ -225,7 +240,7 @@ fn test_a_ball_missing_from_one_poll_is_the_same_ball_and_from_two_is_gone() {
     }
 }
 
-/// A player's request (Orion, 2026-11-02): the Pokémon's own cry where its name is said.
+/// A player's request: the Pokémon's own cry where its name is said.
 #[test]
 fn test_a_ball_plays_its_pokemons_cry_toward_its_column_with_its_name_or_in_its_place() {
     let cried: Rc<RefCell<Vec<(i64, f64)>>> = Rc::new(RefCell::new(Vec::new()));
@@ -262,6 +277,20 @@ fn test_a_ball_plays_its_pokemons_cry_toward_its_column_with_its_name_or_in_its_
     })
     .found;
     assert_eq!(heard(&mut silent, head_it::APP), ["Ralts"]);
+}
+
+/// Players, 2026-11-04: `head_it_style` "none", the "!" and nothing else.
+#[test]
+fn test_a_ball_is_only_logged_for_a_player_who_asks_for_the_cue_alone() {
+    let mut found = game_given(Given {
+        named: false,
+        ..Given::default()
+    })
+    .found;
+    assert_eq!(
+        found.poll(Some(head_it::APP)).unwrap(),
+        [(head_it::LOG.to_string(), "Ralts".to_string(), None)]
+    );
 }
 
 #[test]
@@ -324,7 +353,7 @@ fn test_no_ball_is_said_nor_pokemon_offered_before_balls_fall_or_once_they_have(
     }
 }
 
-/// As Berry Picker's are (Orion, 2026-11-01: "the same precedent as berry picker"): its keys'
+/// As Berry Picker's are (2026-11-01: "the same precedent as berry picker"): its keys'
 /// order, 8, 9 and 0, the one not yet up among them, said once in the opening and again in each
 /// Play Again's.
 #[test]
@@ -360,202 +389,301 @@ fn cued() -> (
     (cued, cue, now, clock)
 }
 
-/// The game's "!", `LEAD` before the ball reaches `SWEET`, once a ball, with its column
-/// (Orion, 2026-10-31: an aid, off as it ships; 2026-11-01, the game's sound and a lead a player
-/// can tap in). A ball speeds up as it falls, as on as_amie_head_it's tape, so it is cued by how
-/// fast it speeds up too: taken to fall on at its speed, this one was cued at 0.29 s, 0.1 s late,
-/// half the time a tap heads it in.
-#[test]
-fn test_the_cue_sounds_the_lead_before_a_ball_falling_faster_and_faster_reaches_it() {
-    let (cued, cue, now, clock) = cued();
-    let mut game = game_with(Some(cue), clock);
-    heard(&mut game.found, head_it::APP);
-    assert!(game.found.ticking(Some(head_it::APP)));
-    // 300 above `SWEET` at 200 a second, 1,000 faster each second: there at 0.6 s, so due 0.4 s
-    // ahead at 0.2. Ticks of a sixtieth, each height read twice, as a tick between two frames
-    // reads one again, which times nothing.
-    for tick in 0..36 {
-        let at = tick as f64 / 60.0;
-        place(
-            &game.memory,
-            game.panes[0],
-            0.0,
-            (head_it::SWEET + 300.0 - 200.0 * at - 500.0 * at * at) as f32,
-        );
-        for again in [0.0, 0.005] {
-            now.set(at + again);
-            game.found.tick().unwrap();
+const BALLS: i64 = 0x08B40000;
+/// The round's `Ball`, and the record of the ball falling in the tests.
+const RECORD: i64 = BALLS + head_it::BALL_RECORDS + 3 * head_it::BALL_SIZE;
+
+/// `struct.pack("<2f", a, b)`.
+fn pair(a: f64, b: f64) -> Vec<u8> {
+    let mut packed = (a as f32).to_le_bytes().to_vec();
+    packed.extend((b as f32).to_le_bytes());
+    packed
+}
+
+/// A ball and its record `n` steps into a fall down the middle from `top`, where it fell
+/// `speed`, each step `rise` faster: by default as Unlimited's fastest fell (`step(memory, pane,
+/// n)`).
+fn step(memory: &FakeMemory, pane: i64, n: i64, top: f64, speed: f64, rise: f64) {
+    let k = n as f64;
+    let height = top - speed * k - rise * k * (k + 1.0) / 2.0;
+    place(memory, pane, 0.0, height as f32);
+    memory.write(RECORD + head_it::SPEED, &pair(speed + rise * k, rise));
+    memory.write(RECORD + head_it::ACROSS, &pair(0.0, height));
+}
+
+/// `step`'s defaults: from 477.6 at 2.4 a step, 1 faster each.
+const FASTEST: (f64, f64, f64) = (477.6, 2.4, 1.0);
+
+/// `falling(...)`'s keyword arguments, each as the Python defaults it.
+struct Fall {
+    idle: bool,
+    giant: bool,
+    as_read: bool,
+    gaps: Vec<f64>,
+    delays: Vec<f64>,
+}
+
+impl Default for Fall {
+    fn default() -> Self {
+        Fall {
+            idle: false,
+            giant: false,
+            as_read: false,
+            gaps: vec![0.01, 0.04, 0.025, 0.03],
+            delays: vec![0.0, 0.02, 0.005, 0.015, 0.025],
         }
     }
-    assert_eq!(cued.borrow().len(), 1);
-    let (when, column) = cued.borrow()[0];
-    assert!(
-        (0.2..=0.2 + 1.0 / 60.0).contains(&when) && column == 1,
-        "{when} {column}"
-    );
 }
 
-/// Live, a tick read a ball about 300 too low once in a while, the next back in line, and the
-/// cue sounded at once, 0.66 s early (spike 273); a ball read after a stall, far lower but no
-/// lower than it could have fallen, is followed on.
-#[test]
-fn test_a_height_misread_far_below_the_ball_is_skipped() {
-    let (cued, cue, now, clock) = cued();
-    let mut game = game_with(Some(cue), clock.clone());
-    heard(&mut game.found, head_it::APP);
-    // 300 above `SWEET` at a steady 500 a second, due 0.4 s ahead at 0.2; read 300 too low at 0.1.
-    for tick in 0..36 {
-        now.set(tick as f64 / 60.0);
-        let height = head_it::SWEET + 300.0 - 500.0 * now.get();
-        place(
-            &game.memory,
-            game.panes[0],
-            0.0,
-            (if tick == 6 { height - 300.0 } else { height }) as f32,
-        );
-        game.found.tick().unwrap();
-    }
-    assert_eq!(cued.borrow().len(), 1);
-    let when = cued.borrow()[0].0;
-    assert!((0.2..=0.2 + 1.0 / 60.0).contains(&when), "{when}");
-    let mut stalled = game_with(Some(Rc::new(|_column: i64| {})), clock);
-    heard(&mut stalled.found, head_it::APP);
-    for (at, height) in [(0.0, 400.0f32), (0.03, 385.0), (0.7, 35.0)] {
-        now.set(at);
-        place(&stalled.memory, stalled.panes[0], 0.0, height);
-        stalled.found.tick().unwrap();
-    }
-    place(&stalled.memory, stalled.panes[0], 10500.0, 480.0);
-    stalled.layouts.refresh();
-    // Gone once missing from two polls.
-    assert_eq!(stalled.found.poll(Some(head_it::APP)).unwrap(), []);
-    assert_eq!(
-        stalled.found.poll(Some(head_it::APP)).unwrap(),
-        [(
-            head_it::LOG.to_string(),
-            "no cue for a ball gone by, its last heights 400 at 0.00, 385 at 0.03, 35 at 0.70"
-                .to_string(),
-            None
-        )]
-    );
-}
-
-/// Live, a height changes once a frame, a thirtieth of a second, and is read up to a frame
-/// later, and a ball's first read can be the spare balls' 480 (spike 273): its whole fall is
-/// fitted, that read left out, and the cue sounds at the read nearest its moment.
-#[test]
-fn test_a_ball_read_at_uneven_times_with_a_stale_first_height_is_cued_within_a_frame() {
-    let (cued, cue, now, clock) = cued();
-    let mut game = game_with(Some(cue), clock);
-    heard(&mut game.found, head_it::APP);
-    // From 400 at 120 a second, 450 faster each second, as the live runs' balls fell: at `SWEET`
-    // at 1.035 s, so due 0.4 s ahead at 0.635. Each frame's height read 0 to 25 ms after it was
-    // drawn, in a pattern that repeats every 5; the first read 480.
-    for frame in 0..40 {
-        let drawn = frame as f64 / 30.0;
-        let height = if frame == 0 {
-            480.0
-        } else {
-            400.0 - 120.0 * drawn - 225.0 * drawn.powf(2.0)
-        };
-        place(&game.memory, game.panes[0], 0.0, height as f32);
-        now.set(drawn + [0.0, 0.025, 0.01, 0.02, 0.005][frame % 5]);
-        game.found.tick().unwrap();
-    }
-    assert_eq!(cued.borrow().len(), 1);
-    let when = cued.borrow()[0].0;
-    assert!((when - 0.635).abs() <= 1.0 / 30.0, "{when}");
-}
-
-/// Spike 277: a cue sounded at the read nearest its moment was up to half a tick off. Each
-/// height is timed by the frame the ball stepped on, by the game's count of frames, and the cue
-/// waits for its moment: timed by the frame each height was read in, this one was 25 ms
-/// early.
-#[test]
-fn test_a_ball_timed_by_the_games_frames_is_cued_at_its_moment_however_late_it_is_read() {
-    let (cued, cue, now, clock) = cued();
-    let counted = Rc::new(Cell::new(0i64));
-    let mut game = game_given(Given {
-        cue: Some(cue),
-        clock,
+/// A ball down the middle whose record the round's `Ball` holds, cued `lead` ahead: when its
+/// cue sounded and for which column, each wait for it, and its moment. From 477.6, 2.4 a step
+/// and 1 faster each, a step every other frame, as Unlimited's fastest fell: 490.6 above
+/// `SWEET`, it is there 28.56 steps on, at 0.955 s. With `giant`, the giant ball after time up
+/// as Omega Ruby's and X's fell, from 469.2 at 3.6 a step, 0.6 faster each: at `GIANT_SWEET`
+/// 28.99 steps on, at 0.969 s. Each tick reads `gaps` after the last, `delays` into a frame, by
+/// default 10 to 40 ms and 0 to 25; with `idle`, a tick half a second before read it as the spare
+/// balls' 480; with `as_read`, each height is timed by the frame it was read in.
+fn falling(lead: f64, fall: Fall) -> (Vec<(f64, i64)>, Vec<f64>, f64) {
+    let cued: Rc<RefCell<Vec<(f64, i64)>>> = Rc::new(RefCell::new(Vec::new()));
+    let now = Rc::new(Cell::new(-0.5));
+    let slept: Rc<RefCell<Vec<f64>>> = Rc::new(RefCell::new(Vec::new()));
+    let counted = Rc::new(Cell::new(-30i64));
+    let Game {
+        mut found,
+        memory,
+        panes,
+        layouts,
+    } = game_given(Given {
+        cue: {
+            let (cued, now) = (cued.clone(), now.clone());
+            Some(Rc::new(move |column: i64| {
+                cued.borrow_mut().push((now.get(), column))
+            }))
+        },
+        clock: {
+            let now = now.clone();
+            Rc::new(move || now.get())
+        },
         frames: {
             let counted = counted.clone();
             Rc::new(move || Ok(Some(counted.get())))
         },
+        sleep: {
+            let (slept, now) = (slept.clone(), now.clone());
+            Rc::new(move |seconds: f64| {
+                slept.borrow_mut().push(seconds);
+                now.set(now.get() + seconds);
+            })
+        },
+        lead,
+        ..Given::default()
+    });
+    memory.u32(RECORD, &[3]);
+    found
+        .track(&IndexMap::from([(BALLS, head_it::BALL.to_string())]), true)
+        .unwrap();
+    let (mut pane, mut falls) = (panes[0], FASTEST);
+    if fall.giant {
+        // Time up: the ball down the middle gone, the giant ball falling there.
+        place(&memory, panes[0], 10500.0, 480.0);
+        (pane, falls) = (panes[1], (469.2, 3.6, 0.6));
+        place(&memory, pane, 0.0, 469.2);
+        layouts.refresh();
+    }
+    heard(&mut found, head_it::APP);
+    if fall.idle {
+        place(&memory, pane, 0.0, 480.0);
+        found.tick().unwrap();
+    }
+    let mut tick = 0.0;
+    for tock in 0..36 {
+        tick += fall.gaps[tock % fall.gaps.len()];
+        counted.set(py::int(tick * head_it::FRAME_RATE).unwrap());
+        let (top, speed, rise) = falls;
+        step(
+            &memory,
+            pane,
+            py::floordiv(counted.get(), 2),
+            top,
+            speed,
+            rise,
+        );
+        // Python's `max(now, x)`: the first unless the second is strictly greater.
+        let read = tick + fall.delays[tock % fall.delays.len()];
+        if read > now.get() {
+            now.set(read);
+        }
+        if fall.as_read {
+            found.parity = [0, 0];
+        }
+        found.tick().unwrap();
+    }
+    let expected = (if fall.giant { 28.9906 } else { 28.5581 }) * head_it::STEP - lead;
+    (cued.take(), slept.take(), expected)
+}
+
+/// The game's "!", `LEAD` before the ball reaches `SWEET`, once a ball, with its column
+/// (an aid, off as it ships; then the game's sound and a lead a player
+/// can tap in). The game's own record of the ball says how far it falls at its next step and how
+/// much faster each makes it (spike 273): past about 100 hits a ball falls in under a second,
+/// and fitted to the heights read of its first 0.2 s, as the cue was timed before, a third or
+/// more of such a ball's cues came early.
+#[test]
+fn test_the_cue_sounds_the_lead_before_a_ball_reaches_its_sweet_spot_by_its_own_record() {
+    let (cued, _, expected) = falling(0.4, Fall::default());
+    assert_eq!(
+        cued.iter().map(|&(_, column)| column).collect::<Vec<_>>(),
+        [1]
+    );
+    assert!((cued[0].0 - expected).abs() <= 0.002, "{cued:?} {expected}");
+}
+
+/// Spike 277: a cue sounded at the read nearest its moment was up to half a tick off. Each
+/// height is timed by the frame the ball stepped on, every other one on the parity most of the
+/// round's steps were first read on (spike 273), and the cue waits for its moment: timed by the
+/// frame each height was read in, this one, read 17 to 33 ms apart, was a frame late. A ball is
+/// cued from its second read, 0.8 s ahead too, within the frame the clock knows its first by.
+#[test]
+fn test_a_ball_is_timed_by_the_frame_it_stepped_on_however_late_it_is_read() {
+    let uneven = || Fall {
+        gaps: vec![0.017, 0.033, 0.029],
+        delays: vec![0.0],
+        ..Fall::default()
+    };
+    let (cued, _, expected) = falling(0.4, uneven());
+    assert!((cued[0].0 - expected).abs() <= 0.002, "{cued:?} {expected}");
+    let (cued, _, expected) = falling(
+        0.4,
+        Fall {
+            as_read: true,
+            ..uneven()
+        },
+    );
+    assert!(cued[0].0 - expected >= 0.016, "{cued:?} {expected}");
+    let (cued, _, expected) = falling(0.8, Fall::default());
+    let late = cued[0].0 - expected;
+    assert!((0.0..=1.0 / 60.0).contains(&late), "{cued:?} {expected}");
+}
+
+/// A ball cued from its first read, the tick before half a second back, waited for its cue's
+/// moment in the tick, 0.29 s, and live 0.3 to 0.7 s, the screen waiting with it (spike 273):
+/// the next tick is taken to come no later than `TICK`.
+#[test]
+fn test_a_cue_due_further_off_than_a_tick_is_not_waited_for_in_the_tick() {
+    let (cued, slept, expected) = falling(
+        0.6,
+        Fall {
+            idle: true,
+            ..Fall::default()
+        },
+    );
+    assert!((cued[0].0 - expected).abs() <= 0.002, "{cued:?} {expected}");
+    // Python's `max(slept)`, which raises with nothing slept.
+    let most = slept
+        .iter()
+        .copied()
+        .reduce(|most, each| if each > most { each } else { most })
+        .expect("a wait");
+    assert!(most <= head_it::TICK, "{slept:?}");
+}
+
+/// Two balls falling together, both due before the next tick, the one found second due
+/// first: cued in the order they were found, the first was waited for and the second sounded
+/// 15 ms late.
+#[test]
+fn test_balls_due_in_one_tick_are_cued_in_the_order_they_are_due() {
+    let (cued, cue, now, clock) = cued();
+    let Game {
+        mut found,
+        memory,
+        panes,
+        layouts,
+    } = game_given(Given {
+        cue: Some(cue),
+        clock,
         sleep: {
             let now = now.clone();
             Rc::new(move |seconds: f64| now.set(now.get() + seconds))
         },
         ..Given::default()
     });
-    heard(&mut game.found, head_it::APP);
-    // The ball moves every other frame, from 400 at 120 a second, 450 faster each second: at
-    // `SWEET` at 1.0346 s, so due 0.4 s ahead at 0.6346. Each tick reads 10 to 40 ms after the
-    // last, 0 to 25 ms into a frame, in patterns that repeat.
-    let mut tick = 0.0;
-    for step in 0..60 {
-        tick += [0.01, 0.04, 0.025, 0.03][step % 4];
-        counted.set(py::int(tick * head_it::FRAME_RATE).unwrap());
-        let moved = (counted.get() / 2 * 2) as f64 / head_it::FRAME_RATE;
-        place(
-            &game.memory,
-            game.panes[0],
-            0.0,
-            (400.0 - 120.0 * moved - 225.0 * moved.powf(2.0)) as f32,
-        );
-        // Python's `max(now, x)`: the first unless the second is strictly greater.
-        let read = tick + [0.0, 0.02, 0.005, 0.015, 0.025][step % 5];
-        if read > now.get() {
-            now.set(read);
+    let right = BALLS + head_it::BALL_RECORDS + 4 * head_it::BALL_SIZE;
+    memory.u32(RECORD, &[3]);
+    memory.u32(right, &[4]);
+    found
+        .track(&IndexMap::from([(BALLS, head_it::BALL.to_string())]), true)
+        .unwrap();
+    place(&memory, panes[2], 100.0, 320.3);
+    layouts.refresh();
+    heard(&mut found, head_it::APP);
+    // 20 a step, steady: at the second tick the middle one is 254.2 above `SWEET`, the right
+    // one 245.3, so due 15 ms after and before the next tick.
+    for (at, above) in [(0.0, 20.0), (0.03, 0.0)] {
+        now.set(at);
+        for (pane, at_record, x, height) in [
+            (panes[0], RECORD, 0.0, head_it::SWEET + 254.2 + above),
+            (panes[2], right, 100.0, head_it::SWEET + 245.3 + above),
+        ] {
+            place(&memory, pane, x as f32, height as f32);
+            memory.write(at_record + head_it::SPEED, &pair(20.0, 0.0));
+            memory.write(at_record + head_it::ACROSS, &pair(x, height));
         }
-        game.found.tick().unwrap();
+        found.tick().unwrap();
     }
-    assert_eq!(cued.borrow().len(), 1);
-    let when = cued.borrow()[0].0;
-    assert!((when - 0.6346).abs() <= 0.003, "{when}");
+    let due: Vec<f64> = [245.3, 254.2]
+        .iter()
+        .map(|left| 0.03 + left / 20.0 * head_it::STEP - head_it::LEAD)
+        .collect();
+    let cued = cued.borrow();
+    assert_eq!(
+        cued.iter().map(|&(_, column)| column).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert_eq!(cued.len(), due.len());
+    assert!(
+        cued.iter()
+            .zip(&due)
+            .all(|(&(at, _), moment)| (at - moment).abs() < 1e-6),
+        "{cued:?} {due:?}"
+    );
 }
 
 /// Bigger, it is headed higher (spike 273, live): cued for the others' `SWEET`, its "!" came
-/// late, and Orion's tap the lead after it missed (or_amie_head_it_normal).
+/// late, and a player's tap the lead after it missed (or_amie_head_it_normal). Its record is one of
+/// the round's twenty, stepping as the others do (spike 273, live on Hard).
 #[test]
 fn test_the_giant_ball_is_cued_the_lead_before_its_own_sweet_spot() {
-    let (cued, cue, now, clock) = cued();
-    let mut game = game_with(Some(cue), clock);
-    // Time up: the ball down the middle gone, the giant ball falling there at a steady 500 a
-    // second, at `GIANT_SWEET` at 0.6 s, so due 0.4 s ahead at 0.2.
-    place(&game.memory, game.panes[0], 10500.0, 480.0);
-    place(
-        &game.memory,
-        game.panes[1],
-        0.0,
-        (head_it::GIANT_SWEET + 300.0) as f32,
+    let (cued, _, expected) = falling(
+        0.4,
+        Fall {
+            giant: true,
+            ..Fall::default()
+        },
     );
-    game.layouts.refresh();
-    heard(&mut game.found, head_it::APP);
-    for tick in 0..36 {
-        now.set(tick as f64 / 60.0);
-        place(
-            &game.memory,
-            game.panes[1],
-            0.0,
-            (head_it::GIANT_SWEET + 300.0 - 500.0 * now.get()) as f32,
-        );
-        game.found.tick().unwrap();
-    }
-    assert_eq!(cued.borrow().len(), 1);
-    let when = cued.borrow()[0].0;
-    assert!((0.2..=0.2 + 1.0 / 60.0).contains(&when), "{when}");
+    assert_eq!(
+        cued.iter().map(|&(_, column)| column).collect::<Vec<_>>(),
+        [1]
+    );
+    assert!((cued[0].0 - expected).abs() <= 0.002, "{cued:?} {expected}");
 }
 
-/// A ball gone by with no cue is logged, never said, with its last heights.
+/// Headed back up, its record's speed stands where it was, 22.2 the giant ball's (spike 273,
+/// live). A ball gone by with no cue is logged, never said, with its last heights.
 #[test]
 fn test_a_ball_headed_back_up_is_not_cued_and_without_the_cue_nothing_is_followed() {
     let (cued, cue, now, clock) = cued();
     let mut on = game_with(Some(cue), clock);
+    on.memory.u32(RECORD, &[3]);
+    on.found
+        .track(&IndexMap::from([(BALLS, head_it::BALL.to_string())]), true)
+        .unwrap();
     heard(&mut on.found, head_it::APP);
     for (at, height) in [(0.0, 60.0f32), (0.1, 120.0), (0.2, 180.0)] {
         now.set(at);
         place(&on.memory, on.panes[0], 0.0, height);
+        on.memory.write(RECORD + head_it::SPEED, &pair(22.2, 0.6));
+        on.memory
+            .write(RECORD + head_it::ACROSS, &pair(0.0, f64::from(height)));
         on.found.tick().unwrap();
     }
     assert!(cued.borrow().is_empty());
@@ -614,6 +742,7 @@ fn test_a_pokemons_key_taps_it() {
             ("8".to_string(), HEADERS[0].to_string()),
             ("9".to_string(), HEADERS[1].to_string()),
             ("0".to_string(), HEADERS[2].to_string()),
+            ("r".to_string(), SCORE_KEY.to_string()),
         ])
     );
     let app = Some(head_it::APP);
@@ -634,7 +763,235 @@ fn test_a_pokemons_key_taps_it() {
     assert_eq!(touched.tapped, ["Ralts", "rowan"]);
 }
 
-/// Orion, 2026-11-01: learnt while playing, but never used in the round, as a lead changed
+const SCORE_ROOT: i64 = 0x14C00000;
+const STATUS_ROOT: i64 = 0x14D00000;
+const HIT_ROOT: i64 = 0x14E00000;
+
+/// Head It's three layouts of words, known by a picture each, as or_amie_head_it_normal's tape
+/// drew them: `FILES.get`.
+fn files(root: i64) -> Option<Rc<LayoutFile>> {
+    let picture = match root {
+        SCORE_ROOT => ("v", "scorewindow.bclim"),
+        STATUS_ROOT => ("0", "win_heading.bclim"),
+        HIT_ROOT => ("b", "hit01.bclim"),
+        _ => return None,
+    };
+    Some(Rc::new(LayoutFile::without_frames(
+        vec!["RootPane".to_string()],
+        IndexMap::from([(picture.0.to_string(), vec![picture.1.to_string()])]),
+    )))
+}
+
+/// Words in a pane of that name, hanging from a pane of the parent's name.
+#[allow(clippy::too_many_arguments)]
+fn words(
+    memory: &FakeMemory,
+    r#box: i64,
+    name: &str,
+    text: &str,
+    root: i64,
+    parent: i64,
+    parent_name: &str,
+    left: f64,
+) -> ScreenText {
+    for (pane, called) in [(r#box, name), (parent, parent_name)] {
+        if pane != 0 {
+            let mut raw = called.as_bytes().to_vec();
+            raw.resize(lyt::NAME_SIZE as usize, 0);
+            memory.write(pane + lyt::NAME, &raw);
+        }
+    }
+    ScreenText {
+        root,
+        parent,
+        ..ScreenText::placed(
+            r#box,
+            text,
+            false,
+            left,
+            left + (8 * text.chars().count()) as f64,
+            0.0,
+            10.0,
+        )
+    }
+}
+
+/// Players, 2026-11-04: unsaid as they come, said on R with the clock or the
+/// chances left; not the results' "Poké Puffs received!" in the score's layout, nor the high
+/// score beside the clock. The combo is shown for a second after each hit, and said until a
+/// miss ends it.
+#[test]
+fn test_the_score_its_combo_and_a_miss_are_the_rounds_score_and_a_key_says_them() {
+    let shown: Rc<RefCell<Vec<ScreenText>>> = Rc::new(RefCell::new(Vec::new()));
+    let Game { found, memory, .. } = game_given(Given {
+        file_of: Rc::new(files),
+        on_screen: {
+            let shown = shown.clone();
+            Rc::new(move || shown.borrow().clone())
+        },
+        ..Given::default()
+    });
+    let score = words(
+        &memory,
+        SCORE_ROOT + 0x100,
+        "2",
+        "819",
+        SCORE_ROOT,
+        0,
+        "",
+        0.0,
+    );
+    let combo = words(
+        &memory,
+        SCORE_ROOT + 0x200,
+        "7",
+        "98-HIT COMBO",
+        SCORE_ROOT,
+        0,
+        "",
+        0.0,
+    );
+    let puffs = words(
+        &memory,
+        SCORE_ROOT + 0x300,
+        "2t",
+        "Poké Puffs received!",
+        SCORE_ROOT,
+        0,
+        "",
+        0.0,
+    );
+    let clock = words(
+        &memory,
+        STATUS_ROOT + 0x100,
+        "4",
+        "Time Left: 23",
+        STATUS_ROOT,
+        STATUS_ROOT + 0x80,
+        "5m",
+        0.0,
+    );
+    let high = words(
+        &memory,
+        STATUS_ROOT + 0x200,
+        "3h",
+        "0",
+        STATUS_ROOT,
+        STATUS_ROOT + 0x180,
+        "3a",
+        0.0,
+    );
+    let missed = words(
+        &memory,
+        HIT_ROOT + 0x100,
+        "23",
+        "MISS!",
+        HIT_ROOT,
+        0,
+        "",
+        0.0,
+    );
+    let app = Some(head_it::APP);
+    assert_eq!(
+        [&score, &combo, &puffs, &clock, &high, &missed]
+            .map(|each| found.scored(each, app).unwrap()),
+        [true, true, false, false, false, true]
+    );
+    assert!(!found.scored(&score, Some(OTHER)).unwrap());
+    let found = Rc::new(RefCell::new(found));
+    let keys = head_it::HeadItKeys::new(found.clone(), Rc::new(|why: &str| why.to_string()));
+    let mut touched = Touched::default();
+    assert_eq!(
+        keys.press(SCORE_KEY, app, &mut touched).unwrap(),
+        "no score"
+    );
+    *shown.borrow_mut() = vec![high.clone(), clock.clone(), combo, score.clone(), puffs];
+    heard(&mut found.borrow_mut(), head_it::APP);
+    assert_eq!(
+        keys.press(SCORE_KEY, app, &mut touched).unwrap(),
+        "819, 98-HIT COMBO, Time Left: 23"
+    );
+    *shown.borrow_mut() = vec![high.clone(), clock.clone(), score.clone()];
+    heard(&mut found.borrow_mut(), head_it::APP);
+    assert_eq!(
+        keys.press(SCORE_KEY, app, &mut touched).unwrap(),
+        "819, 98-HIT COMBO, Time Left: 23"
+    );
+    *shown.borrow_mut() = vec![high, clock, score.clone(), missed];
+    heard(&mut found.borrow_mut(), head_it::APP);
+    assert_eq!(
+        keys.press(SCORE_KEY, app, &mut touched).unwrap(),
+        "819, Time Left: 23"
+    );
+    *shown.borrow_mut() = vec![
+        words(
+            &memory,
+            STATUS_ROOT + 0x300,
+            "0",
+            "Chances:",
+            STATUS_ROOT,
+            STATUS_ROOT + 0x280,
+            "5j",
+            0.0,
+        ),
+        words(
+            &memory,
+            STATUS_ROOT + 0x400,
+            "5k",
+            "2",
+            STATUS_ROOT,
+            STATUS_ROOT + 0x280,
+            "5j",
+            64.0,
+        ),
+        score,
+    ];
+    assert_eq!(found.borrow().score(app).unwrap(), "819, Chances:2");
+    assert_eq!(found.borrow().score(Some(OTHER)).unwrap(), "");
+}
+
+/// A screen reader said "053" as "zero five three": the score, the clock
+/// and the results' points are unpadded, and words of other layouts, a trainer's "ID No. 01234",
+/// are left as they are.
+#[test]
+fn test_the_rounds_numbers_are_said_without_the_zeros_they_are_padded_with() {
+    let Game { found, memory, .. } = game_given(Given {
+        file_of: Rc::new(files),
+        ..Given::default()
+    });
+    let at = |r#box: i64, name: &str, text: &str, root: i64| {
+        words(&memory, r#box, name, text, root, 0, "", 0.0)
+    };
+    let score = at(SCORE_ROOT + 0x100, "2", "000", SCORE_ROOT);
+    let points = at(STATUS_ROOT + 0x100, "6c", "053", STATUS_ROOT);
+    let clock = at(STATUS_ROOT + 0x200, "4", "Time Left: 01", STATUS_ROOT);
+    let high = at(STATUS_ROOT + 0x300, "3h", "HIGH SCORE:0", STATUS_ROOT);
+    let total = at(STATUS_ROOT + 0x400, "6t", "TOTAL: 100", STATUS_ROOT);
+    let other = ScreenText {
+        root: 0x14F00000,
+        ..ScreenText::new(0x500, "ID No. 01234", false)
+    };
+    let reworded = found.reworded(
+        [score, points, clock, high, total, other]
+            .into_iter()
+            .map(|p| (p.r#box, p))
+            .collect(),
+    );
+    let texts: Vec<String> = reworded.into_values().map(|p| p.text).collect();
+    assert_eq!(
+        texts,
+        [
+            "0",
+            "53",
+            "Time Left: 1",
+            "HIGH SCORE:0",
+            "TOTAL: 100",
+            "ID No. 01234"
+        ]
+    );
+}
+
+/// Learnt while playing, but never used in the round, as a lead changed
 /// mid-round throws off the player's own sense of it; said at the results as pa3ds's, for the
 /// setting. A key answers its column's last cue within `ANSWER`: one later, or a second press,
 /// is no answer.
@@ -651,23 +1008,23 @@ fn test_at_the_results_pa3ds_says_its_estimate_of_the_lead_from_each_answered_cu
     let keys = head_it::HeadItKeys::new(found.clone(), Rc::new(|why: &str| why.to_string()));
     let mut touched = Touched::default();
     let app = Some(head_it::APP);
+    memory.u32(RECORD, &[3]);
+    found
+        .borrow_mut()
+        .track(&IndexMap::from([(BALLS, head_it::BALL.to_string())]), true)
+        .unwrap();
     let heard = || heard(&mut found.borrow_mut(), head_it::APP);
     heard();
+    let (top, speed, rise) = FASTEST;
     let mut start = 0.0;
     for delay in [0.30, 0.40, 0.55, 1.5] {
-        // The ball down the middle again from 300 above `SWEET`, cued 0.4 s ahead, 0.2 s in.
-        place(&memory, panes[0], 0.0, (head_it::SWEET + 300.0) as f32);
+        // The ball down the middle again from the top, cued 0.4 s ahead, 0.5 s in.
+        step(&memory, panes[0], 0, top, speed, rise);
         layouts.refresh();
         heard();
-        for tick in 0..15 {
-            let at = tick as f64 / 60.0;
-            now.set(start + at);
-            place(
-                &memory,
-                panes[0],
-                0.0,
-                (head_it::SWEET + 300.0 - 200.0 * at - 500.0 * at * at) as f32,
-            );
+        for tick in 0..36 {
+            now.set(start + tick as f64 / 60.0);
+            step(&memory, panes[0], tick / 2, top, speed, rise);
             found.borrow_mut().tick().unwrap();
         }
         now.set(cued.borrow().last().unwrap().0 + delay);

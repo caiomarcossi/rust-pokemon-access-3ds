@@ -427,7 +427,7 @@ impl Ord for Entry<'_> {
 /// `diagonal` says a step can be diagonal (`slants`), closing one cell each way for a step's
 /// price, so the estimate counts the further of the two alone: counting both, it overstated, and
 /// a way across Santalune Gym's web or along Lumiose's slanted streets might not have been the
-/// cheapest (Orion, 2026-10-30).
+/// cheapest.
 ///
 /// `part` says which zone a cell is in, where the map has several: of the cheapest ways, `_chosen`
 /// keeps the ones crossing into another fewest times (ADR-0042).
@@ -562,10 +562,10 @@ pub fn find(
         node: first.clone(),
     });
     order += 1;
-    // On the goals' floor first, then nearest the goals' box, then cheapest: the box is the
-    // goals for an edge's gap or a cell beside a thing, which is what a way that falls short is
-    // walked to, and the floor under a thing is not beside it.
-    let mut nearest = (!arrives(start, state)?, estimate(start), 0, first.clone());
+    // Every place the player could stop, for a way that falls short to end on the one on the
+    // goals' floor first, then nearest the goals, then cheapest: the floor under a thing is not
+    // beside it.
+    let mut stopped: Vec<(bool, i64, Node)> = vec![(!arrives(start, state)?, 0, first.clone())];
     // Python's `math.inf`: none found yet.
     let mut best: Option<i64> = None;
     while let Some(Entry { key, node }) = frontier.pop() {
@@ -604,11 +604,8 @@ pub fn find(
                 Some(stops) => stops(cell, now)?,
             }
         {
-            // `min` keeps the first of equals, so a later node replaces it only by being less,
-            // and between equal estimates and costs the states themselves are compared, as tuples.
-            let candidate = (!arrives(cell, now)?, estimate(cell), cost, node.clone());
-            if candidate < nearest {
-                nearest = candidate;
+            if *closest {
+                stopped.push((!arrives(cell, now)?, cost, node.clone()));
             }
             if let Some(&face) = goals.get(&cell)
                 && arrives(cell, now)?
@@ -672,11 +669,59 @@ pub fn find(
         let chosen = chosen(&came, &first, &ARRIVED, *part)?;
         return Ok(Some(back(&chosen, &chosen[&ARRIVED])));
     }
-    Ok(if *closest {
-        Some(back(&chosen(&came, &first, &nearest.3, *part)?, &nearest.3))
-    } else {
-        None
-    })
+    if !*closest {
+        return Ok(None);
+    }
+    let gap = gap_of(goals.keys().copied());
+    // `min` keeps the first of equals, so a later node replaces it only by being less, and
+    // between equal gaps and costs the states themselves are compared, as tuples.
+    let mut end: Option<(bool, i64, i64, &Node)> = None;
+    for (off, cost, node) in &stopped {
+        let candidate = (*off, gap(node.0), *cost, node);
+        if end.as_ref().is_none_or(|end| candidate < *end) {
+            end = Some(candidate);
+        }
+    }
+    let end = end.expect("the start is a place the player could stop").3;
+    Ok(Some(back(&chosen(&came, &first, end, *part)?, end)))
+}
+
+/// How many steps a cell is from the nearest of `goals`, walls aside. The box round them is
+/// no measure of it: the shore round a pond holds the pond, and every cell of it, nowhere near
+/// a shore, was as near as the shore itself (or_water_pathfinding_weirdness).
+///
+/// Python's is `_gap`, which hands back a function it caches; this one caches in a map of its
+/// own. Python's `math.inf` before any row is measured is `i64::MAX`: `goals` is never empty.
+fn gap_of(goals: impl IntoIterator<Item = Cell>) -> impl Fn(Cell) -> i64 {
+    let mut rows: IndexMap<i64, Vec<i64>> = IndexMap::new();
+    for (x, z) in goals {
+        rows.entry(z).or_default().push(x);
+    }
+    for xs in rows.values_mut() {
+        xs.sort();
+    }
+    let cache: RefCell<HashMap<Cell, i64>> = RefCell::new(HashMap::new());
+    move |cell: Cell| {
+        if let Some(&known) = cache.borrow().get(&cell) {
+            return known;
+        }
+        let (x, z) = cell;
+        let mut nearest = i64::MAX;
+        for (&row, xs) in &rows {
+            if (row - z).abs() < nearest {
+                let i = xs.partition_point(|&known| known < x);
+                let across = [i.wrapping_sub(1), i]
+                    .into_iter()
+                    .filter(|&j| j < xs.len())
+                    .map(|j| (xs[j] - x).abs())
+                    .min()
+                    .expect("a row has a cell");
+                nearest = nearest.min((row - z).abs() + across);
+            }
+        }
+        cache.borrow_mut().insert(cell, nearest);
+        nearest
+    }
 }
 
 /// Note a way into `onward` from `node` at `price`: the cheapest yet, or as cheap as the
@@ -722,7 +767,7 @@ fn relax<'a>(
 /// straight furthest, the first of `STEPS` and `DIAGONALS` where two go as far. So of ways that
 /// cost the same P says the one whose legs run longest first, "5 east, 2 north", by a rule of
 /// its own rather than the order the search went in: any search that finds every cheapest way
-/// into each place says the same way (Orion, 2026-10-30).
+/// into each place says the same way.
 fn chosen<'a>(
     came: &HashMap<Node<'a>, Vec<Node<'a>>>,
     first: &Node<'a>,
@@ -892,22 +937,20 @@ fn moves(
         }
     }
     for (direction, (dx, dz)) in STEPS {
-        let mut step = (cell.0 + dx, cell.1 + dz);
-        let mut steps = 1;
-        let unfit = |way: Option<&str>| way.is_some_and(|way| way != direction);
-        if !can_walk(step)? {
-            if !r#box.holds(step) || (down(step)? != Some(direction) && !over(step)?) {
-                continue;
-            }
-            step = (step.0 + dx, step.1 + dz);
-            steps = 2;
-            if !can_walk(step)? {
-                continue;
-            }
-        } else if unfit(down(step)?) || unfit(down(cell)?) || !joined(cell, step)? {
-            continue;
+        let step = (cell.0 + dx, cell.1 + dz);
+        let fits = |way: Option<&str>| way.is_none_or(|way| way == direction);
+        let walked = can_walk(step)?;
+        if walked && fits(down(step)?) && fits(down(cell)?) && joined(cell, step)? {
+            each(direction, step, 1)?;
         }
-        each(direction, step, steps)?;
+        // What `over` says is jumped may be open, as the floor between two of Victory Road's
+        // stones is: hopped over all the same.
+        if r#box.holds(step) && (over(step)? || (!walked && down(step)? == Some(direction))) {
+            let landing = (step.0 + dx, step.1 + dz);
+            if can_walk(landing)? {
+                each(direction, landing, 2)?;
+            }
+        }
     }
     for (direction, (dx, dz)) in DIAGONALS {
         let step = (cell.0 + dx, cell.1 + dz);
@@ -1421,8 +1464,9 @@ thread_local! {
 }
 
 /// Say every way of the compass from here on as the pad key that walks it, where up walks the
-/// player `turn` quarters clockwise from north: in Parfum Palace's garden right walked Khai
-/// north and up west, 3 (x_route-6-4.ctm, 2026-10-20). North is the way up walks, as in Sun.
+/// player `turn` quarters clockwise from north: in Parfum Palace's garden right walked the
+/// player north and up west, 3 (x_route-6-4.ctm, 2026-10-20). North is the way up walks, as in
+/// Sun.
 pub fn walked(turn: i64) {
     TURNED.with(|held| held.set(py::modulo(turn, 4)));
 }

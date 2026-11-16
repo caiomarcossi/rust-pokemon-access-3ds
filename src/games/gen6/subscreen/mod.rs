@@ -10,7 +10,8 @@
 //! these it has, by the same name, for the app running, and nothing in any other app:
 //!
 //! - `classes`, what the heap is swept for to find its objects, and `track(found, adding)`, what a
-//!   sweep found of them, by class;
+//!   sweep found of them, by class; an app's own process is not swept for, but handed to the
+//!   readers that read it (`process`, the running app's `apps.RunningApp.process`);
 //! - `name(picture, running)`, what touch mode calls a picture of its screen's;
 //! - `targets(running)`, the targets it offers touch mode at points no pane places, beside the
 //!   touch areas;
@@ -26,7 +27,12 @@
 //!   says;
 //! - `ticking(running)` and `tick()`, what it follows every tick rather than every screen poll:
 //!   Head It's balls, for its cue;
-//! - `holding(running)`, whether its round holds the heap's whole sweep off: Head It's.
+//! - `holding(running)`, whether its round holds the heap's whole sweep off: Head It's;
+//! - `scored(piece, running)`, whether words on its screen are its score, left unsaid as they
+//!   come unless the player asks: Head It's;
+//! - `reworded(found)`, the screen's words as they are said, which the screen text reader asks of
+//!   every poll's in any app, so each reader rewords only what it knows for its own: the Switch
+//!   screen's rows, Head It's numbers.
 //!
 //! A new one is built here and put in the tuples of what it answers, in the order it is asked in:
 //! touch mode names a picture by the first reader with a name for it, and offers targets in order.
@@ -37,12 +43,14 @@
 //!
 //! Bound by:
 //! - ADR-0009: touch mode offers targets in the subscreens' apps that need a touch, Shift alone
-//!   drags only in Pokémon-Amie's, and Berry Picker's drag is made on letting go.
+//!   drags in Pokémon-Amie's and holds a charge in Super Training's rounds, and Berry Picker's drag
+//!   is made on letting go.
 //!
 //! Python asks each reader by the same name, duck-typed; here each answer is a trait, implemented
 //! for the `RefCell` a reader is shared in, and the tuples are lists of them.
 
 pub mod amie;
+pub mod amie_switch;
 pub mod berry_picker;
 pub mod head_it;
 pub mod puzzle;
@@ -53,22 +61,27 @@ use std::rc::Rc;
 
 use indexmap::{IndexMap, IndexSet};
 
-use crate::core::config::{Amie, STYLE_CRY, STYLE_NAME};
+use crate::core::config::{Amie, CRYING, STYLE_CRY, STYLE_NONE};
 use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Category;
 use crate::games::common::layout::Layouts;
 use crate::games::common::pokemon;
-use crate::games::common::touch::{ImageOf, Target};
+use crate::games::common::screen::ScreenText;
+use crate::games::common::touch::{FileOf, ImageOf, OnScreen, Target};
 use crate::games::gen6::game::Game;
 use crate::games::gen6::rom::archives::GameText;
 use crate::games::gen6::rom::cries::Crier;
 use crate::py::{self, Result};
-use amie::{AmiePage, Goods, Puffs};
-use berry_picker::{BerryKeys, BerryPicker, Touching};
+use amie::{AmiePage, Goods, Moods, Puffs, StylusKeys};
+use amie_switch::SwitchScreen;
+use berry_picker::{BerryKeys, BerryPicker, Process, Touching};
 use head_it::{Cue, Frames, HeadIt, HeadItKeys};
 use puzzle::TilePuzzle;
-use super_training::{Bags, Goals, Round, TrainingPage, Waiting};
+use super_training::{
+    Bags, CoreTraining, Gains, Goals, Medals, Round, RoundOptions, TrainingKeys, TrainingPage,
+    Waiting,
+};
 
 /// The subscreens' apps touch mode offers targets in (ADR-0009 as amended 2026-10-29), beside the
 /// field whose bottom screen they are: Pokémon-Amie, its decorate screen and its games, and Super
@@ -82,8 +95,17 @@ pub const TOUCHED: [&str; 7] = [
     super_training::MENU,
     super_training::SPARRING,
 ];
-/// The apps where Shift alone drags, Pokémon-Amie's, the only ones that drag (ADR-0009).
-pub const DRAGS: [&str; 5] = amie::SCREENS;
+/// The apps where Shift alone drags (ADR-0009): Pokémon-Amie's, and Super Training's rounds, where
+/// it is the stylus held on a goal to charge a shot. A `frozenset` in Python, only ever tested for
+/// membership.
+pub const DRAGS: [&str; 6] = [
+    amie::SCREENS[0],
+    amie::SCREENS[1],
+    amie::SCREENS[2],
+    amie::SCREENS[3],
+    amie::SCREENS[4],
+    super_training::SPARRING,
+];
 
 /// A reader handed what a sweep found of its objects, by class.
 pub trait Tracked {
@@ -107,9 +129,14 @@ pub trait Pictured {
     fn offer(&self, running: Option<&str>) -> Result<IndexMap<i64, String>>;
 }
 
-/// A reader saying what it has as its screen changes.
+/// A reader saying what it has as its screen changes. Touch mode, which the navigator owns, is
+/// handed to `poll` for a reader that moves a target of its own: Amie's stylus.
 pub trait Polled {
-    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>>;
+    fn poll(
+        &self,
+        running: Option<&str>,
+        touch: &mut dyn Touching,
+    ) -> Result<Vec<(String, String, Option<Category>)>>;
 }
 
 /// A reader describing a picture the game shows without words.
@@ -117,10 +144,70 @@ pub trait Described {
     fn describe(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>>;
 }
 
+/// A reader following something every tick rather than every screen poll: Head It's balls and
+/// a Balloon Bot's.
+pub trait Ticked {
+    fn ticking(&self, running: Option<&str>) -> bool;
+    fn tick(&self) -> Result<()>;
+}
+
+/// A reader whose round holds the heap's whole sweep off while it plays.
+pub trait Holding {
+    fn holding(&self, running: Option<&str>) -> bool;
+}
+
+macro_rules! ticked {
+    ($($reader:ty),*) => {$(
+        impl Ticked for RefCell<$reader> {
+            fn ticking(&self, running: Option<&str>) -> bool {
+                self.borrow().ticking(running)
+            }
+            fn tick(&self) -> Result<()> {
+                self.borrow_mut().tick()
+            }
+        }
+        impl Holding for RefCell<$reader> {
+            fn holding(&self, running: Option<&str>) -> bool {
+                self.borrow().holding(running)
+            }
+        }
+    )*};
+}
+ticked!(HeadIt, Round);
+
+/// A reader rewording the screen's words as they are said, only what it knows for its own.
+pub trait Rewording {
+    fn reworded(&self, found: IndexMap<i64, ScreenText>) -> Result<IndexMap<i64, ScreenText>>;
+}
+
+impl Rewording for RefCell<SwitchScreen> {
+    fn reworded(&self, found: IndexMap<i64, ScreenText>) -> Result<IndexMap<i64, ScreenText>> {
+        self.borrow().reworded(found)
+    }
+}
+
+impl Rewording for RefCell<HeadIt> {
+    fn reworded(&self, found: IndexMap<i64, ScreenText>) -> Result<IndexMap<i64, ScreenText>> {
+        Ok(self.borrow().reworded(found))
+    }
+}
+
+impl Rewording for Medals {
+    fn reworded(&self, found: IndexMap<i64, ScreenText>) -> Result<IndexMap<i64, ScreenText>> {
+        Medals::reworded(self, found)
+    }
+}
+
+impl Rewording for Gains {
+    fn reworded(&self, found: IndexMap<i64, ScreenText>) -> Result<IndexMap<i64, ScreenText>> {
+        Gains::reworded(self, found)
+    }
+}
+
 /// A screen's own keys: the table of the keys file they are in while it runs, and the line a
 /// key's action says. Touch mode, which the navigator owns, is handed to `press`.
 pub trait Keyed {
-    fn context(&self, running: Option<&str>) -> Option<&'static str>;
+    fn context(&self, running: Option<&str>) -> Result<Option<&'static str>>;
     fn press(
         &self,
         action: &str,
@@ -130,8 +217,23 @@ pub trait Keyed {
 }
 
 impl Keyed for RefCell<BerryKeys> {
-    fn context(&self, running: Option<&str>) -> Option<&'static str> {
-        self.borrow().context(running)
+    fn context(&self, running: Option<&str>) -> Result<Option<&'static str>> {
+        Ok(self.borrow().context(running))
+    }
+
+    fn press(
+        &self,
+        action: &str,
+        running: Option<&str>,
+        touch: &mut dyn Touching,
+    ) -> Result<String> {
+        self.borrow_mut().press(action, running, touch)
+    }
+}
+
+impl Keyed for RefCell<StylusKeys> {
+    fn context(&self, running: Option<&str>) -> Result<Option<&'static str>> {
+        Ok(self.borrow().context(running))
     }
 
     fn press(
@@ -145,8 +247,8 @@ impl Keyed for RefCell<BerryKeys> {
 }
 
 impl Keyed for HeadItKeys {
-    fn context(&self, running: Option<&str>) -> Option<&'static str> {
-        HeadItKeys::context(self, running)
+    fn context(&self, running: Option<&str>) -> Result<Option<&'static str>> {
+        Ok(HeadItKeys::context(self, running))
     }
 
     fn press(
@@ -156,6 +258,21 @@ impl Keyed for HeadItKeys {
         touch: &mut dyn Touching,
     ) -> Result<String> {
         HeadItKeys::press(self, action, running, touch)
+    }
+}
+
+impl Keyed for TrainingKeys {
+    fn context(&self, running: Option<&str>) -> Result<Option<&'static str>> {
+        TrainingKeys::context(self, running)
+    }
+
+    fn press(
+        &self,
+        action: &str,
+        running: Option<&str>,
+        _touch: &mut dyn Touching,
+    ) -> Result<String> {
+        TrainingKeys::press(self, action, running)
     }
 }
 
@@ -263,20 +380,88 @@ fn said(lines: Vec<(String, String, Category)>) -> Vec<(String, String, Option<C
 }
 
 impl Polled for RefCell<Round> {
-    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>> {
-        Ok(said(self.borrow_mut().poll(running)?))
+    fn poll(
+        &self,
+        running: Option<&str>,
+        touch: &mut dyn Touching,
+    ) -> Result<Vec<(String, String, Option<Category>)>> {
+        self.borrow_mut().poll_with(running, &|| touch.holding())
+    }
+}
+
+impl Polled for Goals {
+    fn poll(
+        &self,
+        running: Option<&str>,
+        touch: &mut dyn Touching,
+    ) -> Result<Vec<(String, String, Option<Category>)>> {
+        Goals::poll(self, running, Some(touch))
+    }
+}
+
+impl Polled for RefCell<CoreTraining> {
+    fn poll(
+        &self,
+        running: Option<&str>,
+        touch: &mut dyn Touching,
+    ) -> Result<Vec<(String, String, Option<Category>)>> {
+        self.borrow_mut().poll_with(running, &|| touch.tapped())
     }
 }
 
 impl Polled for RefCell<BerryPicker> {
-    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>> {
+    fn poll(
+        &self,
+        running: Option<&str>,
+        _touch: &mut dyn Touching,
+    ) -> Result<Vec<(String, String, Option<Category>)>> {
         Ok(said(self.borrow_mut().poll(running)?))
     }
 }
 
 impl Polled for RefCell<HeadIt> {
-    fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>> {
+    fn poll(
+        &self,
+        running: Option<&str>,
+        _touch: &mut dyn Touching,
+    ) -> Result<Vec<(String, String, Option<Category>)>> {
         self.borrow_mut().poll(running)
+    }
+}
+
+impl Polled for RefCell<StylusKeys> {
+    fn poll(
+        &self,
+        running: Option<&str>,
+        touch: &mut dyn Touching,
+    ) -> Result<Vec<(String, String, Option<Category>)>> {
+        self.borrow().poll(running, touch)
+    }
+}
+
+impl Polled for RefCell<Moods> {
+    fn poll(
+        &self,
+        running: Option<&str>,
+        touch: &mut dyn Touching,
+    ) -> Result<Vec<(String, String, Option<Category>)>> {
+        self.borrow_mut().poll(running, touch)
+    }
+}
+
+impl Polled for RefCell<AmiePage> {
+    fn poll(
+        &self,
+        running: Option<&str>,
+        _touch: &mut dyn Touching,
+    ) -> Result<Vec<(String, String, Option<Category>)>> {
+        Ok(self.borrow_mut().poll(running))
+    }
+}
+
+impl Named for RefCell<SwitchScreen> {
+    fn name(&self, picture: i64, running: Option<&str>) -> Result<Option<String>> {
+        self.borrow().name(picture, running)
     }
 }
 
@@ -293,14 +478,15 @@ pub struct Subscreens {
     polled: Vec<Rc<dyn Polled>>,
     described: Vec<Rc<dyn Described>>,
     keyed: Vec<Rc<dyn Keyed>>,
-    /// Head It alone follows something every tick, so its readers are kept as they are, not
-    /// as a trait of one: a test reaches its cue through them, as Python's does.
-    pub(crate) ticked: Vec<Rc<RefCell<HeadIt>>>,
-    holding: Vec<Rc<RefCell<HeadIt>>>,
+    ticked: Vec<Rc<dyn Ticked>>,
+    holding: Vec<Rc<dyn Holding>>,
+    rewording: Vec<Rc<dyn Rewording>>,
+    /// Head It, which a test reaches its cue through, as Python's does through `_ticked[0]`.
+    pub(crate) head_it: Rc<RefCell<HeadIt>>,
 }
 
 /// `yours`: a Pokémon of the player's by the nickname they gave it, or else as the game calls its
-/// species and form (Orion, 2026-10-16).
+/// species and form.
 fn yours(text: &GameText, found: &pokemon::Pokemon) -> Option<String> {
     if found.nicknamed && !found.nickname.is_empty() {
         return Some(found.nickname.clone());
@@ -310,7 +496,7 @@ fn yours(text: &GameText, found: &pokemon::Pokemon) -> Option<String> {
 
 /// `short`: a Pokémon of the player's by its nickname, or else its species alone, with no form:
 /// Berry Picker's, where "Pikachu Rock Star wants Pinap Berry" took half a second against a
-/// Pokémon's two (Orion, 2026-10-29), and Head It's, against a ball's fall.
+/// Pokémon's two, and Head It's, against a ball's fall.
 fn short(text: &GameText, found: &pokemon::Pokemon) -> Option<String> {
     if found.nicknamed && !found.nickname.is_empty() {
         return Some(found.nickname.clone());
@@ -335,17 +521,56 @@ impl Subscreens {
         cue: Option<Cue>,
         cry: Option<Crier>,
         frames: Frames,
-        reads_beside_gpu: bool,
+        drawn: Option<Rc<dyn Memory>>,
+        process: Process,
+        file_of: FileOf,
+        on_screen: OnScreen,
+        party: Rc<dyn Fn() -> Option<i64>>,
+        running: Rc<dyn Fn() -> Option<String>>,
+        bag_hit: Rc<dyn Fn()>,
+        bag_finished: Rc<dyn Fn()>,
+        shot_fired: Rc<dyn Fn(&str)>,
+        block_now: Rc<dyn Fn(&str)>,
+        block_lead: f64,
+        exact_stats: bool,
     ) -> Subscreens {
-        // The Pokémon-Amie page draws its Pokémon's icon, and says nothing of whose; Amie itself is
-        // stroked by a slide over it, aimed by a picture the GPU draws, where the emulator lets
-        // that be read (`Rpc.reads_beside_gpu`).
-        let page = Rc::new(RefCell::new(AmiePage::with_aim(
+        let short: berry_picker::Name = {
+            let text = text.clone();
+            Rc::new(move |found: &pokemon::Pokemon| short(&text, found))
+        };
+        // The Pokémon-Amie page draws its Pokémon's icon, and says nothing of whose; Amie itself
+        // has its Pokémon beckoned, and petted with a stylus over a picture of its parts the GPU
+        // draws, read through `drawn` where the emulator lets that be read.
+        let page = AmiePage::with_aim(
             memory.clone(),
             names.clone(),
             text.species.clone(),
+            short.clone(),
             game.amie,
-            reads_beside_gpu,
+            drawn,
+            game.amie_player,
+        )
+        .shared();
+        // Its own keys, the arrows, move the stylus, saying the part it comes onto, and keep it
+        // there as the Pokémon moves, for touch mode to rub there.
+        let stylus_keys = Rc::new(RefCell::new(StylusKeys::new(
+            page.clone(),
+            wrong.clone(),
+            text.amie_numbers.clone(),
+        )));
+        // Its Switch screen draws the three numbers as rows of icons, and names each row alone.
+        // and the party's buttons draw each member's icon, and say nothing of whose.
+        let switch = Rc::new(RefCell::new(SwitchScreen::new(
+            memory.clone(),
+            names.clone(),
+            layouts.clone(),
+            image_of.clone(),
+            text.amie_numbers.clone(),
+            party,
+            {
+                let text = text.clone();
+                Rc::new(move |found: &pokemon::Pokemon| yours(&text, found))
+            },
         )));
         // Amie's decorate screen draws its Poké Puffs, and says nothing of which.
         let puffs = Rc::new(RefCell::new(Puffs::new(
@@ -379,24 +604,34 @@ impl Subscreens {
             text.species.clone(),
             game.training,
         )));
-        let goals = Rc::new(Goals::new(layouts.clone(), image_of.clone()));
+        // It draws a "!" over its Pokémon when a bag is finished, and says nothing of it; and its
+        // regimen menu writes the Pokémon's medals "x 0" beside a picture of one.
+        let core = Rc::new(RefCell::new(CoreTraining::with(
+            training.clone(),
+            layouts.clone(),
+            {
+                let text = text.clone();
+                Rc::new(move |found: &pokemon::Pokemon| yours(&text, found))
+            },
+            bag_hit,
+            bag_finished,
+            // When touch mode last tapped is asked of it as the page is polled (`Polled`).
+            Rc::new(|| f64::NEG_INFINITY),
+        )));
+        let medals = Rc::new(Medals::new(running.clone()));
         // A message on the bottom screen waits for a tap on no button: Super Training's welcome.
         let waiting = Rc::new(Waiting::new(layouts.clone(), image_of.clone()));
         // And the training bags in its page's list, pictures with no touch area of their own.
         let bags = Rc::new(Bags::new(layouts.clone(), image_of.clone(), images.clone()));
         // Both of Amie's games below can say a Pokémon by its own cry, toward its side, in its
-        // name's place or with it (`[pa3ds.amie] feedback_style`, a player's request, Orion
-        // 2026-11-02).
-        let crying = if settings.feedback_style != STYLE_NAME {
-            cry
-        } else {
-            None
-        };
-        let instead = settings.feedback_style == STYLE_CRY;
+        // name's place or with it, each as the player asks (`[pa3ds.amie] berry_picker_style`,
+        // `head_it_style`, a player's request; a style a game, 2026-11-04).
+        let (berry, head) = (
+            settings.berry_picker_style.as_str(),
+            settings.head_it_style.as_str(),
+        );
         // Amie's Berry Picker draws the berry each Pokémon wants in a bubble, and says nothing of
         // who wants which.
-        let short: berry_picker::Name =
-            Rc::new(move |found: &pokemon::Pokemon| short(&text, found));
         let berry_picker = Rc::new(RefCell::new(BerryPicker::with_settings(
             memory.clone(),
             names.clone(),
@@ -407,8 +642,13 @@ impl Subscreens {
             Rc::new(py::time::monotonic),
             settings.berry_first,
             settings.one_at_a_time,
-            crying.clone(),
-            instead,
+            if CRYING.contains(&berry) {
+                cry.clone()
+            } else {
+                None
+            },
+            berry == STYLE_CRY,
+            process.clone(),
         )));
         // Its own keys, a berry's and a Pokémon's, heard as the drag's own sounds are and the
         // game's error sound, or said where they are off.
@@ -429,15 +669,46 @@ impl Subscreens {
             if settings.head_it_cue { cue } else { None },
             settings.head_it_lead,
             Rc::new(py::time::monotonic),
-            crying,
-            instead,
+            if CRYING.contains(&head) { cry } else { None },
+            head == STYLE_CRY,
+            head != STYLE_NONE,
             frames,
             Rc::new(py::time::sleep),
+            process,
+            file_of,
+            on_screen,
         )));
-        // And its own keys, a Pokémon's, which tap it.
-        let head_keys = Rc::new(HeadItKeys::new(head_it.clone(), wrong));
-        // A round says its score, clock and banners, and warns of a Bot's shot.
-        let sparring = Rc::new(RefCell::new(Round::new(layouts, image_of, memory, None)));
+        // And its own keys, a Pokémon's, which tap it, and the score's.
+        let head_keys = Rc::new(HeadItKeys::new(head_it.clone(), wrong.clone()));
+        // A round says its score, clock and banners, and warns of a Bot's shot. Whether the
+        // press is held is asked of touch mode as the round is polled (`Polled`).
+        let sparring = Rc::new(RefCell::new(Round::with(
+            layouts.clone(),
+            image_of.clone(),
+            memory,
+            RoundOptions {
+                shot_fired: Some(shot_fired),
+                block_now: Some(block_now),
+                lead: block_lead,
+                ..RoundOptions::default()
+            },
+        )));
+        // A barrier is offered where a shot will meet it, by how far the round's Pokémon stands.
+        let goals = Rc::new(Goals::with_flight(layouts.clone(), image_of.clone(), {
+            let sparring = sparring.clone();
+            Rc::new(move || sparring.borrow().flight())
+        }));
+        // And R says what the page and a round draw and do not say.
+        let training_keys = Rc::new(TrainingKeys::new(
+            core.clone(),
+            training.clone(),
+            sparring.clone(),
+            text.training_stats.clone(),
+            exact_stats,
+            layouts,
+            image_of,
+            wrong,
+        ));
         let tracked: Vec<Rc<dyn Tracked>> = vec![
             page.clone(),
             puffs.clone(),
@@ -452,17 +723,47 @@ impl Subscreens {
             .iter()
             .flat_map(|reader| reader.classes().iter().copied())
             .collect();
+        let gains = Rc::new(Gains::new(
+            running,
+            &text.training_stats,
+            &text.training_gains,
+        ));
+        // The page first: Amie's `Player` is read afresh for each poll as the others ask.
+        let mut polled: Vec<Rc<dyn Polled>> = vec![
+            page.clone(),
+            core,
+            goals.clone(),
+            sparring.clone(),
+            berry_picker.clone(),
+            head_it.clone(),
+            stylus_keys.clone(),
+        ];
+        if settings.descriptions {
+            polled.push(Rc::new(RefCell::new(Moods::new(
+                page.clone(),
+                settings.fidgets,
+            ))));
+        }
         Subscreens {
             classes: classes.into_iter().collect(),
             tracked,
-            named: vec![page.clone(), training, puffs, goods, puzzle.clone()],
+            named: vec![
+                switch.clone(),
+                page.clone(),
+                training,
+                puffs,
+                goods,
+                puzzle.clone(),
+            ],
             offering: vec![page, goals, berry_picker.clone(), head_it.clone()],
             pictured: vec![waiting, bags],
-            polled: vec![sparring, berry_picker.clone(), head_it.clone()],
+            polled,
             described: vec![puzzle.clone()],
-            keyed: vec![berry_keys, head_keys],
-            ticked: vec![head_it.clone()],
-            holding: vec![head_it],
+            keyed: vec![berry_keys, head_keys, stylus_keys, training_keys],
+            ticked: vec![head_it.clone(), sparring.clone()],
+            holding: vec![head_it.clone(), sparring.clone()],
+            rewording: vec![switch, head_it.clone(), medals, gains],
+            head_it,
             puzzle,
             berry_picker,
         }
@@ -521,8 +822,13 @@ impl Subscreens {
     }
 
     /// The table of the keys file of the screen running, where it has keys of its own.
-    pub fn context(&self, running: Option<&str>) -> Option<&'static str> {
-        self.keyed.iter().find_map(|keys| keys.context(running))
+    pub fn context(&self, running: Option<&str>) -> Result<Option<&'static str>> {
+        for keys in &self.keyed {
+            if let Some(context) = keys.context(running)? {
+                return Ok(Some(context));
+            }
+        }
+        Ok(None)
     }
 
     /// Answer one of the screen's own keys, with the line to say.
@@ -532,51 +838,76 @@ impl Subscreens {
         running: Option<&str>,
         touch: &mut dyn Touching,
     ) -> Result<String> {
-        match self
-            .keyed
-            .iter()
-            .find(|keys| keys.context(running).is_some())
-        {
-            Some(keys) => keys.press(action, running, touch),
-            None => Ok(String::new()),
+        for keys in &self.keyed {
+            if keys.context(running)?.is_some() {
+                return keys.press(action, running, touch);
+            }
         }
+        Ok(String::new())
     }
 
     /// What each screen says now, as (what the log calls it, the line, its category), one
     /// of None only logged.
-    pub fn poll(&self, running: Option<&str>) -> Result<Vec<(String, String, Option<Category>)>> {
+    pub fn poll(
+        &self,
+        running: Option<&str>,
+        touch: &mut dyn Touching,
+    ) -> Result<Vec<(String, String, Option<Category>)>> {
         let mut said = Vec::new();
         for reader in &self.polled {
-            said.extend(reader.poll(running)?);
+            said.extend(reader.poll(running, touch)?);
         }
         Ok(said)
     }
 
     /// Whether a screen follows something every tick now (`tick`).
     pub fn ticking(&self, running: Option<&str>) -> bool {
-        self.ticked
-            .iter()
-            .any(|reader| reader.borrow().ticking(running))
+        self.ticked.iter().any(|reader| reader.ticking(running))
     }
 
     /// Follow what each screen follows every tick: Head It's balls, for its cue.
     pub fn tick(&self, running: Option<&str>) -> Result<()> {
         for reader in &self.ticked {
-            let ticking = reader.borrow().ticking(running);
-            if ticking {
-                reader.borrow_mut().tick()?;
+            if reader.ticking(running) {
+                reader.tick()?;
             }
         }
         Ok(())
+    }
+
+    /// Whether one of Amie's games is mid-play, its numbers the play's and left unsaid
+    /// (`screen_announce`): a Tile Puzzle with a piece away from home.
+    pub fn playing(&self, running: Option<&str>) -> Result<bool> {
+        Ok(running == Some(puzzle::APP) && self.puzzle.borrow().playing()?)
+    }
+
+    /// Whether words on the screen are a game's score, what comes at every hit or miss, left
+    /// unsaid unless the player asks and never a clock (`screen_announce`): Head It's score, its
+    /// "79-HIT COMBO" and its "MISS!", which at a long Unlimited round's pace, a ball a second,
+    /// queued up behind the balls' names, so that the names came later and later (players,
+    /// 2026-11-04; spike 273's `--again`). Not its chances left, "Chances:2", nor its clock.
+    pub fn scored(&self, piece: &ScreenText, running: Option<&str>) -> Result<bool> {
+        self.head_it.borrow().scored(piece, running)
+    }
+
+    /// The words on the screen as they are said, each reader rewording them in turn: the
+    /// Switch screen's labels with their rows, and Head It's numbers without the zeros it pads
+    /// them with.
+    pub fn reworded(
+        &self,
+        mut found: IndexMap<i64, ScreenText>,
+    ) -> Result<IndexMap<i64, ScreenText>> {
+        for reader in &self.rewording {
+            found = reader.reworded(found)?;
+        }
+        Ok(found)
     }
 
     /// Whether a screen's round holds the heap's whole sweep off: a second of nothing else
     /// read, every 30 s, left a ball of Head It's without its cue and a key pressed for one
     /// tapping late (spike 273, live).
     pub fn holding(&self, running: Option<&str>) -> bool {
-        self.holding
-            .iter()
-            .any(|reader| reader.borrow().holding(running))
+        self.holding.iter().any(|reader| reader.holding(running))
     }
 
     /// Whether touch mode's drag is made only as it is let go, straight from where it was

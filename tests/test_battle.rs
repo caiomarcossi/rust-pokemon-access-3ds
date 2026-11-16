@@ -4,6 +4,7 @@
 //! name buffers as `gfl::str::StrBuf` holds them with the gender sign inside the string, and the
 //! gauge that says which Pokémon each panel shows, as battles2.ctm built them.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -330,7 +331,7 @@ fn strings(texts: &[&str]) -> Vec<String> {
 }
 
 /// battles2.ctm: with Emrys and Blaze in the party, the wild Poochyena was said as "Blaze♀ L3
-/// 100%", the second name in the heap being the party's second Pokémon (the user, 2026-09-17).
+/// 100%", the second name in the heap being the party's second Pokémon.
 #[test]
 fn test_the_enemy_is_named_by_its_gauge_whatever_the_party_holds() {
     let mut battle = Battle::with(
@@ -345,7 +346,7 @@ fn test_the_enemy_is_named_by_its_gauge_whatever_the_party_holds() {
 }
 
 /// The Chinese fan Omega Ruby writes a plate's ♂ as the font's U+E08E, and its battles said
-/// nothing, either side, nor on a key (movie2_route103 on it, Orion, 2026-10-18).
+/// nothing, either side, nor on a key (movie2_route103 on it).
 #[test]
 fn test_a_plate_signed_with_the_fonts_own_glyph_is_said_with_the_sign() {
     let mut battle = Battle::with(
@@ -465,7 +466,7 @@ fn test_a_gauge_whose_memory_another_object_has_taken_is_dropped() {
 }
 
 /// The enemy's panel comes on a poll or two ahead of the player's, and the enemy was said
-/// first in one battle and second in the next, which heard as a race (Orion, 2026-09-29).
+/// first in one battle and second in the next, which heard as a race.
 #[test]
 fn test_our_side_is_said_before_the_enemys_as_a_battle_opens() {
     let mut battle = Battle::new();
@@ -629,7 +630,7 @@ fn test_the_player_is_said_again_when_its_hp_changes() {
 }
 
 /// The player's panel leaves the screen while the player's Pokémon attacks and the enemy's
-/// stays, draining: the reading waited for both sides' turns (Orion, 2026-09-29; spike 144).
+/// stays, draining: the reading waited for both sides' turns (spike 144).
 #[test]
 fn test_the_enemy_is_said_as_the_hit_lands_while_the_players_panel_is_away() {
     let mut battle = Battle::new();
@@ -655,7 +656,7 @@ fn test_the_players_panel_with_its_level_alone_is_not_an_enemy() {
 }
 
 /// The Wurmple's gauge read 0 for 2.5 s before its panel left (movie2), and shift and R said
-/// it at 29% on the victory screen, the last reading said (Orion, 2026-09-29).
+/// it at 29% on the victory screen, the last reading said.
 #[test]
 fn test_the_enemys_drop_to_nothing_is_said_before_its_panel_goes() {
     let mut battle = Battle::new();
@@ -671,7 +672,7 @@ fn test_the_enemys_drop_to_nothing_is_said_before_its_panel_goes() {
 }
 
 /// The enemy's bar read 48, 30, 27 twenty milliseconds later, then 0, for one Ember (spike 54).
-/// Speaking those would say 62% and then 0% a moment later (the user, 2026-09-16).
+/// Speaking those would say 62% and then 0% a moment later.
 #[test]
 fn test_a_draining_bar_is_only_said_where_it_stops() {
     let mut battle = Battle::new();
@@ -739,8 +740,8 @@ fn test_a_panel_outside_the_hp_box_is_not_an_enemy() {
     );
 }
 
-/// Screen text said the box as it slid in, "5 18/ 20 3", on top of this reader's own line (the
-/// user, 2026-09-16). A level arriving alone later, as the second battle's "6" did, is still the
+/// Screen text said the box as it slid in, "5 18/ 20 3", on top of this reader's own line.
+/// A level arriving alone later, as the second battle's "6" did, is still the
 /// box's.
 #[test]
 fn test_the_hp_box_is_left_to_this_reader_once_found() {
@@ -965,4 +966,82 @@ fn test_a_status_condition_in_a_panel_is_said_after_its_reading() {
         settle(&mut battle, &pieces),
         strings(&["Torchic♀ L5 20/20"])
     );
+}
+
+const TRAY_ROOT: i64 = 0x14CE8000;
+
+/// The tray of balls a trainer battle opens with (spike 285): a top-screen layout, the player's
+/// panel on the left and the opponent's on the right, each a tray picture and six slots.
+fn tray(theirs: i64, mine: i64) -> (FakeLayouts, HashMap<i64, String>) {
+    let memory = FakeMemory::new();
+    let classes = FakeClasses::new(memory.clone());
+    let picture = classes.add(lyt::PICTURE_CLASS);
+    let fake = FakeLayouts::new(&memory, &classes);
+    let (work, root) = fake.screen_with(TRAY_ROOT, true, false);
+    fake.project(work, 400.0);
+    let mut images: HashMap<i64, String> = HashMap::new();
+    for (side, (x, balls)) in [(-120.0f32, mine), (120.0f32, theirs)]
+        .into_iter()
+        .enumerate()
+    {
+        let panel = TRAY_ROOT + 0x1000 + side as i64 * 0x1000;
+        fake.pane(panel, root);
+        memory.write(panel + fake.shape.x, &x.to_le_bytes());
+        for slot in 0..7 {
+            let pane = panel + 0x100 * (slot + 1);
+            fake.pane_with_vtable(pane, panel, Some(picture));
+            let image = if slot == 0 {
+                hp::TRAY
+            } else if slot <= balls {
+                "ball_normal.bclim"
+            } else {
+                hp::EMPTY
+            };
+            images.insert(pane, image.to_string());
+        }
+    }
+    fake.track().unwrap();
+    (fake, images)
+}
+
+/// Spike 285, x_battle-count.ctm: Youngster Jayden's tray held two balls beside the player's
+/// six, told once, after "You are challenged by Youngster Jayden!" and once it has held for a
+/// poll.
+#[test]
+fn test_a_trainers_count_is_the_balls_in_the_right_hand_tray_after_the_first_page() {
+    let (fake, images) = tray(2, 6);
+    let mut party = hp::OpponentsParty::new(
+        fake.layouts.clone(),
+        Rc::new(move |pane| Ok(images.get(&pane).cloned())),
+    );
+    party.begin();
+    assert_eq!(party.poll().unwrap(), None);
+    party.paged();
+    let polled: Vec<Option<i64>> = (0..3).map(|_| party.poll().unwrap()).collect();
+    assert_eq!(polled, [None, Some(2), None]);
+}
+
+/// A wild battle draws no tray: nothing is told, and the layouts are walked for it only
+/// `TRAY_POLLS` screen polls after the first page.
+#[test]
+fn test_a_battle_with_no_tray_is_looked_at_only_for_a_while() {
+    let (fake, _images) = tray(1, 6);
+    let calls: Rc<RefCell<Vec<i64>>> = Rc::new(RefCell::new(Vec::new()));
+    let mut party = hp::OpponentsParty::new(fake.layouts.clone(), {
+        let calls = calls.clone();
+        Rc::new(move |pane| {
+            calls.borrow_mut().push(pane);
+            Ok(None)
+        })
+    });
+    party.begin();
+    party.paged();
+    let polled: Vec<Option<i64>> = (0..hp::TRAY_POLLS + 5)
+        .map(|_| party.poll().unwrap())
+        .collect();
+    assert_eq!(polled, vec![None; (hp::TRAY_POLLS + 5) as usize]);
+    let looked = calls.borrow().len();
+    party.paged();
+    party.poll().unwrap();
+    assert!(looked != 0 && calls.borrow().len() == looked);
 }

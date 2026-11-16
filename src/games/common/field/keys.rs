@@ -24,7 +24,7 @@ pub const DIRECTION: &str = "direction";
 /// said (`games.common.touch`, ADR-0009).
 pub const TOUCH: &str = "touch";
 
-/// What the mode key steps through, in turn (Orion, 2026-10-02: one key for all three).
+/// What the mode key steps through, in turn (2026-10-02: one key for all three).
 pub const MODES: [&str; 3] = [LIST, DIRECTION, TOUCH];
 
 pub const CATEGORY_PREVIOUS: &str = "category previous";
@@ -64,21 +64,21 @@ pub const PATHFIND: &str = "pathfind";
 /// The same, over water and through bushes, rocks and boulders too, each leg on the water or
 /// through one said with the move that crosses it: "Surf 12 south", "Cut 1 east", "Rock Smash 1
 /// east", "Strength 2 west". P alone keeps to land and goes round a bush, a rock or a boulder,
-/// since a way across water is no way to a player who cannot surf yet (the user, 2026-09-28).
+/// since a way across water is no way to a player who cannot surf yet.
 /// Up a sandy slope too, said with the bike that rides up it, "Mach Bike 6 north", where the
-/// player is not riding it already; P goes up one only on the bike (the user, 2026-10-03). Up a
+/// player is not riding it already; P goes up one only on the bike. Up a
 /// bumpy slope as well, the Acro Bike's, said with it, "Acro Bike 2 north", by P too on the bike,
 /// since the player's model is the same on either (spike 159). Up a waterfall, said with the move,
-/// "Waterfall 2 north", and down one; P keeps off it either way (the user, 2026-10-05, spike 170).
+/// "Waterfall 2 north", and down one; P keeps off it either way (spike 170).
 pub const PATHFIND_HM: &str = "pathfind with HMs";
 
 /// Stop guiding: the way P or Shift and P found is dropped and nothing more of it is said, "path
-/// off", or "no path" when there was none (the user, 2026-10-10).
+/// off", or "no path" when there was none.
 pub const PATHFIND_OFF: &str = "pathfind off";
 
 /// Leave out of the list, in either mode, everything Shift and P finds no way to from where the
 /// player stands, or put it back: "unreachable hidden", "unreachable shown". Off whenever pa3ds
-/// starts, as the mode is list mode (Orion, 2026-10-11): sometimes the player wants to know what is
+/// starts, as the mode is list mode: sometimes the player wants to know what is
 /// there and out of reach, and sometimes, in Team Magma's Hideout with every teleporter of the place
 /// listed, not.
 pub const HIDE_UNREACHABLE: &str = "hide unreachable";
@@ -88,7 +88,7 @@ pub const PATH_PREVIOUS: &str = "path previous";
 /// Choose which way P goes to the chosen thing, where there is more than one: for a big boulder,
 /// the side it is pushed from, among the ways it can be pushed, "push east, 2 of 2"; P then says
 /// "to push east: 3 west, 2 north". With none chosen P takes the nearest. Comma and period in every
-/// mode (Orion, 2026-10-11): direction mode has the compass where list mode has I and O, and the
+/// mode: direction mode has the compass where list mode has I and O, and the
 /// brackets stay the category everywhere.
 pub const PATH_NEXT: &str = "path next";
 
@@ -100,16 +100,19 @@ pub const OUR_SIDE: &str = "our side";
 pub const ENEMY_SIDE: &str = "enemy side";
 
 /// Say the cell the player stands in, "x 381, z 117", as the zone's cells count it: for finding a
-/// place again, and for telling a spike where something is (the user, 2026-10-10).
+/// place again, and for telling a spike where something is.
 pub const COORDINATES: &str = "coordinates";
 
 /// Say the cells of the thing the navigation keys are on, as `COORDINATES` says the player's,
 /// "x 62, z 29", and an axis a thing spans by its first and last, "x 80 to 119, z 159": for
-/// picturing the map (Orion, 2026-10-15). `[pa3ds.navigation] show_y` adds how high, to both.
+/// picturing the map. `[pa3ds.navigation] show_y` adds how high, to both.
 pub const ITEM_COORDINATES: &str = "item coordinates";
 
+/// Say again the line pa3ds spoke last, whatever said it: for a line missed or cut off.
+pub const REPEAT: &str = "repeat";
+
 /// What the keys file says above an action's key, where its name does not say it all. The
-/// horde's order is Orion's, heard by fainting the bottom left Zigzagoon and the fifth going to 0%
+/// horde's order was heard by fainting the bottom left Zigzagoon and the fifth going to 0%
 /// (movie16, 2026-10-01): the enemy side is said by battle position (`gen6.screens.battle`).
 /// Berry Picker's berries, a key each, in the game's own order of their pictures
 /// (`berry_picker.BERRIES`), left to right on the tree on every difficulty: picked up, for a
@@ -127,10 +130,39 @@ pub const BERRIES: [&str; 7] = [
 /// its place all round wherever it pops up (spike 262): given the berry picked up.
 pub const POKEMON: [&str; 3] = ["first pokemon", "second pokemon", "third pokemon"];
 /// Head It's three Pokémon, a key each, by where each stands all round: tapped, to head the ball
-/// falling at it (Orion, 2026-10-31; `head_it.HeadItKeys`).
+/// falling at it (`head_it.HeadItKeys`).
 pub const HEADERS: [&str; 3] = ["left pokemon", "middle pokemon", "right pokemon"];
+/// Say Head It's score, its combo and its clock or chances left, which are left unsaid as they
+/// come unless the player asks (`head_it.HeadIt.score`).
+pub const SCORE_KEY: &str = "score";
+/// Says Amie's Pokémon's three numbers, as the Switch screen shows them.
+pub const STYLUS_NUMBERS: &str = "stylus numbers";
+/// Says what Super Training's page draws as a chart and an icon: each stat's points, the total and
+/// the kind of shot (`super_training.TrainingKeys`).
+pub const BASE_STATS: &str = "base stats";
+/// Says a Super Training round's score and clock.
+pub const ROUND_NUMBERS: &str = "round numbers";
+/// Says where a Super Training round's Pokémon stands, in steps up and across from where it
+/// started, as the map's list says a thing's bearing (`super_training.Round`).
+pub const ROUND_PLACE: &str = "round place";
+/// Amie's stylus moved a step over the Pokémon, which way across and down the screen each goes
+/// (`amie.StylusKeys`).
+pub const STYLUS_MOVES: [(&str, (i64, i64)); 4] = [
+    ("stylus up", (0, -1)),
+    ("stylus down", (0, 1)),
+    ("stylus left", (-1, 0)),
+    ("stylus right", (1, 0)),
+];
+/// Amie's stylus jumped to the next part that way, past the one it is on and any gap: a hand or fur
+/// could not be found a step at a time (2026-11-05).
+pub const STYLUS_JUMPS: [(&str, (i64, i64)); 4] = [
+    ("stylus jump up", (0, -1)),
+    ("stylus jump down", (0, 1)),
+    ("stylus jump left", (-1, 0)),
+    ("stylus jump right", (1, 0)),
+];
 
-pub const EXPLAINED: [(&str, &str); 7] = [
+pub const EXPLAINED: [(&str, &str); 15] = [
     (
         ENEMY_SIDE,
         "The enemy's Pokémon are said in the order the battle places them. In a horde of five that \
@@ -168,6 +200,39 @@ pub const EXPLAINED: [(&str, &str); 7] = [
         "In Head It, taps the Pokémon standing on the left, in the middle or on the right, to head \
          the ball falling at it.",
     ),
+    (
+        SCORE_KEY,
+        "In Head It, says the score, the combo and the time or the chances left.",
+    ),
+    (
+        BASE_STATS,
+        "On Super Training's page, says how much of each base stat your Pokémon has trained, the \
+         total, and the kind of shot it fires.",
+    ),
+    (
+        ROUND_NUMBERS,
+        "In a round of Super Training, says the score, the time left and the energy meter.",
+    ),
+    (
+        ROUND_PLACE,
+        "In a round of Super Training, says how far up and across the Circle Pad has moved your \
+         Pokémon from where it started; up is nearer the Balloon Bot.",
+    ),
+    (
+        "stylus up",
+        "In Pokémon-Amie, moves the stylus over your Pokémon, saying the part it comes onto; touch \
+         mode's tap or drag key on the stylus pets there.",
+    ),
+    (
+        "stylus jump up",
+        "In Pokémon-Amie, jumps the stylus to the next part of your Pokémon that way.",
+    ),
+    (REPEAT, "Says again the last thing pa3ds said."),
+    (
+        STYLUS_NUMBERS,
+        "In Pokémon-Amie, says your Pokémon's Affection, Fullness and Enjoyment, as its Switch \
+         screen shows them.",
+    ),
 ];
 
 /// Mode -> key -> action. Keys are single characters, as `pa3ds.core.keys.key_name` gives them.
@@ -180,7 +245,7 @@ fn keys(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
         .collect()
 }
 
-/// The user's choice of keys: I, O, J, L and K for the list (2026-09-21); O, semicolon, L and K
+/// The keys chosen: I, O, J, L and K for the list (2026-09-21); O, semicolon, L and K
 /// laid out as a compass for the directions; the brackets for the category, and the apostrophe for
 /// the mode, beside the semicolon that is already east; P for the way there in both (2026-09-24),
 /// Pokemon Access's mnemonic. The mode was M until 2026-09-22, when `pa3ds.core.keyfile` reported
@@ -190,15 +255,15 @@ fn keys(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
 /// Shift and K renames what K reads, as Pokemon Access does it, and shift and J renames whoever
 /// last spoke. Shift and P is the way there with HMs (2026-09-28). R says the player's side of a
 /// battle again and shift and R the enemy's (2026-09-29). The apostrophe steps on to touch mode
-/// after direction mode (Orion, 2026-10-02; it was shift and T for a day), where J and L walk the
+/// after direction mode (it was shift and T for a day), where J and L walk the
 /// bottom screen's buttons, I and O a row at a time, K says the one chosen again and U taps it.
 /// Shift alone drags it, in Pokémon-Amie: Shift and U did from 2026-10-26 to 2026-10-29, when Shift
-/// alone took its place (Orion, ADR-0009), and from 2026-11-01 Shift alone is drag's key as any
-/// other key is an action's, so a player who binds drag elsewhere has Shift drag nothing (Orion:
-/// players who never read of a key added beside it were left with Shift).
+/// alone took its place (ADR-0009), and from 2026-11-01 Shift alone is drag's key as any
+/// other key is an action's, so a player who binds drag elsewhere has Shift drag nothing
+/// (players who never read of a key added beside it were left with Shift).
 /// C says the player's cell and alt and P stops guiding (2026-10-10), and shift and C the cells of
-/// the thing chosen (Orion, 2026-10-15). All of these are the player's to change in
-/// `<pa3ds>\user\keys.toml`.
+/// the thing chosen. Y says the last line again. All of
+/// these are the player's to change in `<pa3ds>\user\keys.toml`.
 pub static DEFAULT_BINDINGS: LazyLock<Bindings> = LazyLock::new(|| {
     IndexMap::from([
         (
@@ -224,6 +289,7 @@ pub static DEFAULT_BINDINGS: LazyLock<Bindings> = LazyLock::new(|| {
                 ("shift+r", ENEMY_SIDE),
                 ("c", COORDINATES),
                 ("shift+c", ITEM_COORDINATES),
+                ("y", REPEAT),
             ]),
         ),
         (
@@ -248,6 +314,7 @@ pub static DEFAULT_BINDINGS: LazyLock<Bindings> = LazyLock::new(|| {
                 ("shift+r", ENEMY_SIDE),
                 ("c", COORDINATES),
                 ("shift+c", ITEM_COORDINATES),
+                ("y", REPEAT),
             ]),
         ),
         (
@@ -275,6 +342,7 @@ pub static DEFAULT_BINDINGS: LazyLock<Bindings> = LazyLock::new(|| {
                 ("shift+r", ENEMY_SIDE),
                 ("c", COORDINATES),
                 ("shift+c", ITEM_COORDINATES),
+                ("y", REPEAT),
             ]),
         ),
     ])
@@ -304,16 +372,28 @@ pub fn drag_keys(bindings: &Bindings) -> HashSet<String> {
 pub const BERRY_PICKER: &str = "amie.berry_picker";
 /// Pokémon-Amie's Head It while it runs: `[pa3ds.amie.head_it]` in the keys file.
 pub const HEAD_IT: &str = "amie.head_it";
+/// Pokémon-Amie itself while it runs: `[pa3ds.amie.stylus]` in the keys file.
+pub const STYLUS: &str = "amie.stylus";
+/// Super Training's page while it is drawn: `[pa3ds.training.page]` in the keys file.
+pub const TRAINING_PAGE: &str = "training.page";
+/// A round of Super Training while it runs: `[pa3ds.training.round]` in the keys file.
+pub const TRAINING_ROUND: &str = "training.round";
 
 /// Context -> key -> action: keys that mean something only while one screen runs, in every mode,
 /// and are taken from the emulator only then, so a key that is a button of Azahar's elsewhere stays
-/// one there (Orion, 2026-10-29).
+/// one there.
 pub type Contexts = IndexMap<String, IndexMap<String, String>>;
 
 /// The number row in Berry Picker: 1 to 7 the berries, which no difficulty has more of, and 8, 9
-/// and 0 the Pokémon (Orion, 2026-10-29), for a player who would rather not walk to each with touch
-/// mode's keys, which still drag there as ever. In Head It 8, 9 and 0 the Pokémon too, left to right
-/// (Orion, 2026-10-31), none of them a button of Azahar's as it ships.
+/// and 0 the Pokémon, for a player who would rather not walk to each with touch
+/// mode's keys, which still drag there as ever. In Head It 8, 9 and 0 the Pokémon too, left to
+/// right, none of them a button of Azahar's as it ships; and R the score,
+/// pa3ds's key everywhere else, a battle's side: S and T, offered beside it,
+/// are one player's B and D-pad's up, which the list after a round may want. In Amie itself the
+/// arrows move the stylus over the Pokémon: they are the circle pad as a player may bind it,
+/// and Amie's script reads no stick, only that some button is pressed. R says what a screen draws
+/// and does not say, on down that line: Super Training's chart on its page, and a round's numbers.
+/// C, the map's coordinates elsewhere, says where a round's Pokémon stands.
 pub static DEFAULT_CONTEXTS: LazyLock<Contexts> = LazyLock::new(|| {
     let mut keys: IndexMap<String, String> = BERRIES
         .iter()
@@ -331,6 +411,32 @@ pub static DEFAULT_CONTEXTS: LazyLock<Contexts> = LazyLock::new(|| {
                 ("8".to_string(), HEADERS[0].to_string()),
                 ("9".to_string(), HEADERS[1].to_string()),
                 ("0".to_string(), HEADERS[2].to_string()),
+                ("r".to_string(), SCORE_KEY.to_string()),
+            ]),
+        ),
+        (
+            STYLUS.to_string(),
+            IndexMap::from([
+                ("up".to_string(), "stylus up".to_string()),
+                ("down".to_string(), "stylus down".to_string()),
+                ("left".to_string(), "stylus left".to_string()),
+                ("right".to_string(), "stylus right".to_string()),
+                ("ctrl+up".to_string(), "stylus jump up".to_string()),
+                ("ctrl+down".to_string(), "stylus jump down".to_string()),
+                ("ctrl+left".to_string(), "stylus jump left".to_string()),
+                ("ctrl+right".to_string(), "stylus jump right".to_string()),
+                ("r".to_string(), STYLUS_NUMBERS.to_string()),
+            ]),
+        ),
+        (
+            TRAINING_PAGE.to_string(),
+            IndexMap::from([("r".to_string(), BASE_STATS.to_string())]),
+        ),
+        (
+            TRAINING_ROUND.to_string(),
+            IndexMap::from([
+                ("r".to_string(), ROUND_NUMBERS.to_string()),
+                ("c".to_string(), ROUND_PLACE.to_string()),
             ]),
         ),
     ])

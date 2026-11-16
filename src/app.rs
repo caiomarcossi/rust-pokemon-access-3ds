@@ -23,7 +23,7 @@ use std::sync::{Arc, mpsc};
 use indexmap::IndexMap;
 
 use crate::core::clips::Clips;
-use crate::core::config::{Audio, STYLE_NAME, Tables};
+use crate::core::config::{Audio, CRYING, Tables};
 use crate::core::discovery::{CODE_SPAN, Discovery};
 use crate::core::heaps::Block;
 use crate::core::keyfile::{data_path, emulator_config};
@@ -106,7 +106,7 @@ pub struct Settings {
     pub captures: Option<PathBuf>,
     /// Whether this run replaced a pa3ds that was running (`instance.replace`): its first "pa3ds
     /// ready" is "pa3ds restarted", interrupting, so a player who restarted a pa3ds that had hung
-    /// hears that it took, in whatever window they are in (Orion, 2026-10-17).
+    /// hears that it took, in whatever window they are in.
     pub restarted: bool,
     /// Azahar's `qt-config.ini`, where it lists the ROMs it has opened (`config.Config.emulator`).
     /// None is the one in AppData.
@@ -118,7 +118,7 @@ pub struct Settings {
     /// Log what P and Shift and P say of the way to each thing listed, at each listing, read
     /// inside this: a tape replay's, which answers from what the tape holds and takes nothing from
     /// the replay's own answers. None logs none: a player's run, and a recording, where the
-    /// searches would only make the replays drift (ADR-0041, Orion, 2026-10-29).
+    /// searches would only make the replays drift (ADR-0041).
     pub ways: Option<Ways>,
 }
 
@@ -183,8 +183,8 @@ pub struct Every {
     next: Cell<f64>,
     /// The earliest time asked for that the task has not run at or since. The 30 s sweep came
     /// due 0.9 s after the field started again, ran, and the field's own sweep 1.5 s after it
-    /// never did: the Amie page Orion had just switched from was read for 30 s more, and his
-    /// Tepig said as the Totodile before it (or_amie_grey_census_3, 2026-11-02).
+    /// never did: the Amie page the player had just switched from was read for 30 s more, and
+    /// their Tepig said as the Totodile before it (or_amie_grey_census_3, 2026-11-02).
     asked: Cell<Option<f64>>,
 }
 
@@ -716,15 +716,21 @@ fn session(
                 _ => None,
             },
             feedback_sounds: match &loudness {
-                Some(loudness) if audio.feedback_sounds > 0.0 => {
-                    Some(Rc::new(Clips::new(loudness.clone(), audio.feedback_sounds)))
-                }
+                Some(loudness) if audio.feedback_sounds > 0.0 => Some(Rc::new(Clips::apart(
+                    loudness.clone(),
+                    audio.feedback_sounds,
+                ))),
                 _ => None,
             },
             cries: match &loudness {
                 Some(loudness)
                     if audio.feedback_sounds > 0.0
-                        && settings.tables.amie.feedback_style != STYLE_NAME =>
+                        && [
+                            &settings.tables.amie.berry_picker_style,
+                            &settings.tables.amie.head_it_style,
+                        ]
+                        .iter()
+                        .any(|style| CRYING.contains(&style.as_str())) =>
                 {
                     Some(Rc::new(Clips::new(loudness.clone(), audio.feedback_sounds)))
                 }
@@ -764,7 +770,7 @@ fn session(
                 // The screen's own keys are taken only while it runs: told every poll, so the hook
                 // lets them through to Azahar the moment another screen comes.
                 if let Some(hotkeys) = hotkeys.borrow().as_ref() {
-                    hotkeys.set_contextual(context_keys(&contexts, profile.context()));
+                    hotkeys.set_contextual(context_keys(&contexts, profile.context()?));
                 }
                 // A rename dialog answers on its own thread, so its answer is picked up here
                 // rather than waited for: the game kept running while it was open.
@@ -1079,7 +1085,7 @@ fn session(
 
 /// `Counter(names).most_common()`: each name with how often it came, most first, a tie in the
 /// order the names first came.
-fn most_common(names: &[&String]) -> Vec<(String, i64)> {
+pub(crate) fn most_common(names: &[&String]) -> Vec<(String, i64)> {
     let mut counts: IndexMap<String, i64> = IndexMap::new();
     for &name in names {
         *counts.entry(name.clone()).or_insert(0) += 1;

@@ -16,14 +16,18 @@ use indexmap::IndexMap;
 use crate::core::keyfile::data_path;
 use crate::core::pathfind;
 use crate::games::common::field::ground::{CUT, ROCK_SMASH, STRENGTH};
-use crate::games::gen6::field::camera;
+use crate::games::gen6::anchors::Chain;
+use crate::games::gen6::apps::FIELD;
 use crate::games::gen6::field::footsteps::{RUN, Steps, WALK};
 use crate::games::gen6::field::landform::{
-    ArrowTiles, Climbing, Conveyors, Grinding, Landform, Rides, Strands, Vining, gen6,
+    ArrowTiles, Climbing, Conveyors, Grinding, Landform, Rides, Strands, TurningFloor, Vining, gen6,
 };
+use crate::games::gen6::field::{camera, mapblock, mmodel};
 use crate::games::gen6::game::{Data, FurnitureKind, Game};
 use crate::games::gen6::rom::layout::{RomLayout, TownFacilities, owned};
-use crate::games::gen6::subscreen::berry_picker;
+use crate::games::gen6::screens::buttons;
+use crate::games::gen6::subscreen::{amie, berry_picker};
+use crate::games::xy::garden::FurfrouChase;
 use crate::games::xy::intro::IntroReader;
 use crate::py::PySet;
 
@@ -236,8 +240,28 @@ pub const STEPS: Steps = Steps {
 };
 /// Every sound the game plays, named, its footsteps by Omega Ruby's names (spike 231).
 pub const SOUND_ARCHIVE: &str = "sound/xy_sound.bcsar";
-/// The Pokémon's cries, 3,751 sequences and then 797 waves (spike 275; X's, Y's not yet seen).
+/// The Pokémon's cries, 3,751 sequences and then 797 waves (spike 275), every file the same in X
+/// and Y, and so is the table saying which is whose.
 pub const CRIES: &str = "a/1/0/1";
+/// The archives holding textures with names, as `games.oras.TEXTURE_ARCHIVES` are Omega Ruby's:
+/// 112 of X's 271, 3.9 s to read, the whole ROM 251 (spike 284). Listing none, X had no index, and
+/// said no picture the game fills in as it runs, Pokémon-Amie's stars among them.
+pub const TEXTURE_ARCHIVES: [&str; 112] = [
+    "a/0/0/0", "a/0/0/2", "a/0/0/4", "a/0/0/5", "a/0/0/8", "a/0/1/0", "a/0/1/1", "a/0/1/4",
+    "a/0/1/5", "a/0/1/6", "a/0/1/7", "a/0/1/8", "a/0/2/6", "a/0/2/7", "a/0/2/8", "a/0/2/9",
+    "a/0/3/0", "a/0/3/2", "a/0/3/5", "a/0/4/3", "a/0/4/4", "a/0/4/5", "a/0/4/6", "a/0/4/8",
+    "a/0/4/9", "a/0/5/0", "a/0/5/1", "a/0/5/2", "a/0/5/3", "a/0/5/4", "a/0/5/5", "a/0/5/6",
+    "a/0/5/7", "a/0/5/8", "a/0/5/9", "a/0/6/3", "a/0/6/6", "a/0/6/7", "a/0/6/9", "a/0/7/0",
+    "a/0/9/1", "a/0/9/5", "a/0/9/6", "a/0/9/7", "a/0/9/8", "a/0/9/9", "a/1/0/0", "a/1/0/4",
+    "a/1/0/9", "a/1/1/1", "a/1/1/3", "a/1/1/4", "a/1/1/7", "a/1/1/8", "a/1/1/9", "a/1/2/0",
+    "a/1/3/7", "a/1/3/8", "a/1/4/1", "a/1/4/3", "a/1/4/5", "a/1/5/0", "a/1/5/2", "a/1/5/3",
+    "a/1/5/4", "a/1/5/8", "a/1/6/1", "a/1/6/2", "a/1/6/3", "a/1/6/5", "a/1/6/6", "a/1/7/0",
+    "a/1/7/2", "a/1/7/6", "a/1/7/9", "a/1/9/0", "a/1/9/3", "a/1/9/8", "a/2/0/0", "a/2/0/8",
+    "a/2/0/9", "a/2/2/2", "a/2/2/3", "a/2/2/5", "a/2/2/6", "a/2/2/7", "a/2/2/8", "a/2/2/9",
+    "a/2/3/1", "a/2/3/2", "a/2/3/4", "a/2/3/9", "a/2/4/0", "a/2/4/2", "a/2/4/3", "a/2/4/4",
+    "a/2/4/6", "a/2/4/9", "a/2/5/2", "a/2/5/3", "a/2/5/4", "a/2/5/7", "a/2/6/0", "a/2/6/2",
+    "a/2/6/3", "a/2/6/4", "a/2/6/5", "a/2/6/6", "a/2/6/7", "a/2/6/8", "a/2/6/9", "a/2/7/0",
+];
 
 /// Place names in file 72 ("Route 4" at the index Route 4's row holds), trainer classes 20 and
 /// names 21, the PC's lines 74 in the order ORAS has them; zone N's file is `a/0/1/2` file N and the
@@ -250,6 +274,8 @@ pub const CRIES: &str = "a/1/0/1";
 /// 108). The moves' names are text file 13, as file 14 (spike 136); the Pokémon's names file 80
 /// (spike 178). The Pokémon on the map are the field's models from `EV_POKE01`, `0xf2` of `a/0/2/1`,
 /// each tagged as its battle models in `a/0/0/7` are, Fletchling's `pm0753` (spike 218).
+/// "Affection", "Fullness" and "Enjoyment", in Pokémon-Amie's text (spike 287).
+pub const AMIE_NUMBERS: (i64, i64) = (93, 14);
 pub fn rom() -> &'static RomLayout {
     static ROM: OnceLock<RomLayout> = OnceLock::new();
     ROM.get_or_init(|| RomLayout {
@@ -263,6 +289,7 @@ pub fn rom() -> &'static RomLayout {
         }),
         chunks: Some("a/0/4/1".to_string()),
         gym_modules: vec!["DllUSGymEsper.cro".to_string()],
+        turning_floor: Some("DllUSGymIce.cro".to_string()),
         story: owned(story_archives()),
         street_marks: Some("a/2/5/5".to_string()),
         street_names: Some(71),
@@ -273,10 +300,17 @@ pub fn rom() -> &'static RomLayout {
         pokemon_models: Some(("a/0/2/1".to_string(), MODELS.1)),
         battle_models: Some("a/0/0/7".to_string()),
         puffs: Some(PUFF_NAMES),
+        amie_numbers: Some(AMIE_NUMBERS),
+        training_stats: Some((42, 65)),
+        training_gains: Some((42, 59)),
         goods: Some(GOODS_NAMES),
         items: Some(ITEM_NAMES),
         sounds: Some(SOUND_ARCHIVE.to_string()),
         cries: Some(CRIES.to_string()),
+        textures: TEXTURE_ARCHIVES
+            .iter()
+            .map(|path| path.to_string())
+            .collect(),
         touch_words: [
             training_bags(),
             training_regimens(),
@@ -493,6 +527,25 @@ pub const WAY_DOWN: i64 = 0x2B;
 /// while work 0x40f3 is 1. A teleport keeps the player's model (spike 258).
 pub const LAVERRE_GYM: i64 = 0xCB;
 
+pub const SNOWBELLE_GYM: i64 = 0xE2;
+/// Snowbelle City Gym's four switches, the scripts of its one-cell triggers at (10, 49), (30, 49),
+/// (14, 37) and (26, 37), each calling native 51 with 0 to 3, and each at the end of a platform of
+/// its colour (x_eighth_gym, the rig's screenshots). The game names none.
+pub const SNOWBELLE_SWITCHES: [(i64, &str); 4] = [
+    (0x1, "pink switch"),
+    (0x2, "blue switch"),
+    (0x3, "yellow switch"),
+    (0x4, "green switch"),
+];
+/// The Gym's four floor strips, purple, blue, orange and green from the door north, which its
+/// switches turn: the pink switch turned the purple one, and its count, the first u32, went up by
+/// one a turn (x_eighth_gym_switches, spike 286). Each other switch is taken to turn the strip its
+/// native 51 is given, the blue the blue one and so on: not seen.
+pub const SNOWBELLE_FLOOR: TurningFloor = TurningFloor {
+    zone: SNOWBELLE_GYM,
+    state: ("N5field25FieldUniqueSequenceGymIceE", 0x14),
+};
+
 pub const BALL_FACTORY: i64 = 0x136;
 /// The Poké Ball Factory's floor, and the script of its 11 one-cell triggers, each a way onto one of
 /// its conveyor belts: its case calls one native with nothing, which carries the player along the belt
@@ -537,7 +590,7 @@ pub const BELT_ROUTES: [((i64, i64), &[(&str, i64)]); 4] = [
 
 /// The belt the switch turns round, the first of `BELT_ROUTES`, as it runs turned: its walkway
 /// from (9, 16) east to (16, 16), past the corner, and its column from (15, 17) south to (15, 21),
-/// each straight run turned on its own. Ridden on the rig from Khai's save of 10:18, made after one
+/// each straight run turned on its own. Ridden on the rig from the save of 10:18, made after one
 /// press: north onto (9, 16) the player was carried to (16, 16), the edge of the room the
 /// walkthroughs go on through to the stairs up, and west onto (15, 17) to (15, 21). The last belt's
 /// end, north onto (27, 18), still carried them back south, and the two belts between were not ridden
@@ -599,6 +652,26 @@ pub const QUIZ_LIFT: i64 = 0x7;
 /// The scripts of each quiz room's lift at (19, 26), which the player arrives on and which asks
 /// "Which floor would you like to go to?", and of Clemont's room's, at (19, 26) too (spike 252).
 pub const CLEMONT_LIFT: i64 = 0x5;
+
+pub const LEAGUE_ENTRANCE: i64 = 0xF5;
+/// The Pokémon League's entrance, where the player comes in from Victory Road's end, and the hall
+/// of the Elite Four's four doors, on matrices of their own (102 and 103) with no warp between them
+/// either way (x_pokemon-league.ctm, 2026-11-07: only the way out and two Veterans were listed).
+pub const LEAGUE_HALL: i64 = 0xF6;
+/// The script of the entrance's two triggers, each on the last line of one of the two streets
+/// that climb its sides, at about (29, 12) and (52, 12): its case calls the League's native 22 with
+/// nothing, the only way on into the hall. P walked the player up the east street onto it, "warp,
+/// here", and two seconds later into the hall at (8, 8), nothing said between
+/// (x_pokemon_league_hall).
+pub const LEAGUE_CLIMB: i64 = 0x1;
+pub const RADIANT_CHAMBER: i64 = 0xFF;
+pub const CHAMPION_ROOM: i64 = 0x100;
+/// The script of the Radiant Chamber's four triggers, round the glass platform at (10..16,
+/// 15..21): stepped onto, the platform rises and the player arrives in the Champion's room. Its
+/// door, the warp at (32, 15) into that room, stands in the wall with no floor beside it, and P to
+/// it said "no path"; the player walked north onto its south side, row 21, and the lift carried
+/// them up (x_champion.ctm, 2026-11-07).
+pub const CHAMPION_LIFT: i64 = 0x1;
 
 /// Coumarine City Gym's vines (zone 0xbf), a tree climbed from 0 to Ramos at 720, its levels 0,
 /// 145, 290, 432, 576 and 720 platforms round the trunk on the Gym's streets, laid as floors (spike
@@ -732,6 +805,16 @@ pub const WORDED: [&str; 3] = [
 /// Where X's Pokémon-Amie page, `FM_Kawaigari`, keeps its Pokémon's number: 0x28 before ORAS's,
 /// as its Super Training page is, Frogadier's 657 (spike 228, x_super_train2).
 pub const AMIE: i64 = 0x124;
+/// Where X's `kawaigari::Player` keeps what is read of it: 4 later than ORAS's, its love command
+/// at +0x1BC and its picture's holder at +0x230 (spike 287, x_amie_head_it_hard), but the Pokémon it
+/// draws 4 earlier, Froakie's 656, form, sex and its record's constant (x_amie_interactions).
+pub const AMIE_PLAYER: amie::PlayerFields = amie::PlayerFields {
+    love: 0x1BC,
+    playing: 0x14A,
+    task: 0x1C0,
+    holds_picture: 0x230,
+    shown: 0x5F8,
+};
 /// Where X's Super Training page, `FM_Training`, keeps its party's PokeIcon: 0x28 before ORAS's,
 /// and its records with it, Frogadier's at +0x124 (spike 228).
 pub const TRAINING: i64 = 0xC8;
@@ -743,6 +826,31 @@ pub const FIELD_MENU: (i64, i64) = (0x70, 0x90);
 /// Where X's field's work holds the Dowsing Machine's record (`gen6.field.dowsing`): 0x24 before
 /// ORAS's, the record laid out as ORAS's is (spike 243, x_route_8_dowsing).
 pub const DOWSING: i64 = 0x1AC;
+
+/// Where X's field's work holds the frame round the bottom screen's pages, `field::subscreen::
+/// FieldMenu`, 8 before ORAS's, whose +0x48 is Pokémon-Amie's page (spike 282).
+pub const MENU: i64 = 0x16C;
+/// What X's field's process leads to, as ORAS's does at other offsets (`gen6.anchors`, spike 282,
+/// x_lumiose_centrico_plaza_and_avenues): its move models, map blocks, and the bottom screen's
+/// frame and Amie's page. The apps of ORAS's chains are not measured in X, and are swept for.
+pub fn anchors() -> IndexMap<String, Vec<Chain>> {
+    IndexMap::from([(
+        FIELD.to_string(),
+        vec![
+            Chain {
+                count: 32,
+                stride: mmodel::SLOT_X,
+                ..Chain::new(mmodel::CLASS, &[0x24, 0x158, 0x0C])
+            },
+            Chain {
+                count: 4,
+                ..Chain::new(mapblock::CLASS, &[0x24, 0xFC, 0x44, 0x00])
+            },
+            Chain::new(buttons::MENU_CLASS, &[0x24, MENU]),
+            Chain::new(amie::CLASS, &[0x24, MENU, 0x48]),
+        ],
+    )])
+}
 
 /// X and Y as the gen 6 readers read them.
 pub fn game() -> &'static Game {
@@ -763,7 +871,7 @@ pub fn game() -> &'static Game {
         warps: warps().clone(),
         landings: HashSet::from(LANDINGS),
         armed_warps: IndexMap::from(ARMED_WARPS),
-        triggers: IndexMap::from([
+        triggers: [
             (
                 (HOUSE, 0x6),
                 ("exits".to_string(), "stairs down".to_string(), None),
@@ -796,6 +904,15 @@ pub fn game() -> &'static Game {
                 (BALL_FACTORY, BELT_ENTRANCE),
                 ("signs".to_string(), "conveyor belt".to_string(), None),
             ),
+        ]
+        .into_iter()
+        .chain(SNOWBELLE_SWITCHES.map(|(script, kind)| {
+            (
+                (SNOWBELLE_GYM, script),
+                ("signs".to_string(), kind.to_string(), None),
+            )
+        }))
+        .chain([
             (
                 (PRISM_LOBBY, LOBBY_LIFT),
                 (
@@ -808,8 +925,19 @@ pub fn game() -> &'static Game {
                 (CLEMONT_ROOM, CLEMONT_LIFT),
                 ("exits".to_string(), "elevator".to_string(), None),
             ),
+            (
+                (LEAGUE_ENTRANCE, LEAGUE_CLIMB),
+                ("exits".to_string(), "warp".to_string(), Some(LEAGUE_HALL)),
+            ),
+            (
+                (RADIANT_CHAMBER, CHAMPION_LIFT),
+                (
+                    "exits".to_string(),
+                    "elevator".to_string(),
+                    Some(CHAMPION_ROOM),
+                ),
+            ),
         ])
-        .into_iter()
         .chain(QUIZ_ROOMS.map(|room| {
             (
                 (room, QUIZ_PANEL),
@@ -838,7 +966,8 @@ pub fn game() -> &'static Game {
             ),
         ]),
         rooms: HashSet::from([HOUSE]),
-        models: Some(MODELS),
+        models: Some((Some(MODELS.0), MODELS.1)),
+        features: vec![FurfrouChase::of],
         landforms: [
             gen6(),
             vec![
@@ -850,6 +979,7 @@ pub fn game() -> &'static Game {
                 Arc::new(GRINDING),
                 Arc::new(VINING),
                 Arc::new(belts()),
+                Arc::new(SNOWBELLE_FLOOR),
                 Arc::new(Strands { bit: STRAND }),
             ],
         ]
@@ -860,12 +990,18 @@ pub fn game() -> &'static Game {
         crossed: HashSet::from([(BALL_FACTORY, BELT_ENTRANCE)]),
         training: TRAINING,
         amie: AMIE,
+        amie_player: AMIE_PLAYER,
         field_menu: FIELD_MENU,
         worded: WORDED.iter().map(|texture| texture.to_string()).collect(),
+        box_mode: Some((0x24, 0x21)),
+        registered: Some(0x0E),
         camera: camera::X,
         opening: Some(|memory, _language| Box::new(IntroReader::new(memory))),
+        zone_record: 0xE4,
+        anchors: anchors(),
         ..Game::new("X and Y", [X, Y], DATA, rom().clone(), DRAWN)
     })
 }
 
+pub mod garden;
 pub mod intro;

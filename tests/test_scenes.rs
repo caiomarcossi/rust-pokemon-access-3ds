@@ -67,7 +67,7 @@ fn test_a_line_is_matched_by_its_last_page_with_anything_where_an_insert_was() -
         Part::Control(NAME),
         Part::Text(" changed into the Magma Suit!"),
     ]))?;
-    assert!(index == 0 && words.is_match("Raiden changed into the Magma Suit!"));
+    assert!(index == 0 && words.is_match("Brendan changed into the Magma Suit!"));
     let (_, words) = page(&line(&[Part::Text("Gurrrooouuuhhh!!!")]))?;
     assert!(!words.is_match("Gurrraaahhhh! Gurrrooouuuhhh!!!"));
     Ok(())
@@ -317,10 +317,10 @@ id = "room-1"
     let mut reader = Scenes::with_monotonic(scenes, said_of(&words));
     let mut say = |text: &str| said.borrow_mut().push(text.to_string());
     for room in [0xE0, 0xE2] {
-        reader.heard(0, "Welcome home, Raiden!", Some(0x6), &mut say)?;
+        reader.heard(0, "Welcome home, Brendan!", Some(0x6), &mut say)?;
         reader.arrived(room, &mut say)?;
     }
-    reader.heard(0, "Welcome home, Raiden!", Some(0x6), &mut say)?;
+    reader.heard(0, "Welcome home, Brendan!", Some(0x6), &mut say)?;
     reader.arrived(0xDF, &mut say)?;
     reader.arrived(0xE0, &mut say)?;
     assert_eq!(*said.borrow(), ["Your room.", "Your room."]);
@@ -453,8 +453,8 @@ fn test_a_beat_the_language_lacks_is_said_in_english() -> Result<()> {
 }
 
 /// Steven's "Good luck to you." on Route 128 is one line in one zone in both versions, and he
-/// flies off into Omega Ruby's glare (movie40) but Alpha Sapphire's rain (Orion's
-/// movie1_kyogre_awakens, 2026-10-14): a scene with a title is the running title's alone.
+/// flies off into Omega Ruby's glare (movie40) but Alpha Sapphire's rain
+/// (movie1_kyogre_awakens): a scene with a title is the running title's alone.
 #[test]
 fn test_a_scene_of_one_version_is_left_out_of_the_other() -> Result<()> {
     let tmp_path = TmpDir::new();
@@ -503,8 +503,8 @@ id = "off-1"
     Ok(())
 }
 
-/// The Cave of Origin's deepest room, `0x76`: nothing shows the way on but the room itself
-/// (Orion, 2026-10-12), so it is described each time the player comes down into it.
+/// The Cave of Origin's deepest room, `0x76`: nothing shows the way on but the room itself,
+/// so it is described each time the player comes down into it.
 #[test]
 fn test_a_scene_with_no_line_is_said_on_arriving_in_its_zone() -> Result<()> {
     let tmp_path = TmpDir::new();
@@ -575,7 +575,7 @@ id = "truck-2"
 }
 
 /// The Pokémon League's corridors play their scenes as the player walks across the trigger
-/// halfway along each, with no line before or after (movie49, Orion 2026-10-16): said once since
+/// halfway along each, with no line before or after (movie49): said once since
 /// arriving, and the room beyond after it, as the player arrives there.
 #[test]
 fn test_a_scene_of_a_trigger_is_said_as_the_player_first_steps_onto_it() -> Result<()> {
@@ -681,7 +681,7 @@ credits-5 = { SPRITE(179) } walks in.
     Ok(())
 }
 
-/// `YOURS(N)` is the nickname the player gave a moment's Pokémon (Orion, 2026-10-16), or, where
+/// `YOURS(N)` is the nickname the player gave a moment's Pokémon, or, where
 /// they gave it none, `scene-yours` around its name; the rival's stays `MEMORY(N)`.
 #[test]
 fn test_the_players_own_pokemon_are_called_by_their_nicknames_or_the_files_yours() -> Result<()> {
@@ -856,8 +856,8 @@ fn test_a_beat_is_timed_by_the_games_frames_where_they_can_be_read() -> Result<(
     Ok(())
 }
 
-/// Sun numbers its demos, 55 Kukui's call and 6 the chase after it (Khai, sun_1.ctm,
-/// 2026-09-30): the chase is described from Sun's own file as it starts, a beat as each second
+/// Sun numbers its demos, 55 Kukui's call and 6 the chase after it (sun_1.ctm):
+/// the chase is described from Sun's own file as it starts, a beat as each second
 /// comes, and the arrival after it once the field has come, in Route 1's zone 0x0.
 #[test]
 fn test_a_scene_of_suns_is_said_over_the_demo_it_plays_as() -> Result<()> {
@@ -945,7 +945,7 @@ fn test_every_beat_of_every_scene_shipped_has_english_words() {
     }
 }
 
-/// Orion, 2026-10-12: "Narration:" before a description that follows someone speaking, and not
+/// Asked for: "Narration:" before a description that follows someone speaking, and not
 /// before one that follows another; a speaker after it is named again.
 #[test]
 fn test_a_description_is_the_narrators_named_as_a_speaker_is() -> Result<()> {
@@ -990,7 +990,7 @@ fn test_a_description_is_the_narrators_named_as_a_speaker_is() -> Result<()> {
 #[test]
 fn test_a_screens_words_between_two_lines_name_their_speaker_again() -> Result<()> {
     // ADR-0038: Tile Puzzle's picture came after "Easy", the title screen's beat the last
-    // narrated, and plain it was heard as one more of the screen's lines. Orion, 2026-10-27: the
+    // narrated, and plain it was heard as one more of the screen's lines. The
     // narrator is named again after a screen's words as any speaker is.
     let backend = Recorder::new();
     let speech = Rc::new(Speech::plain(backend.clone()));

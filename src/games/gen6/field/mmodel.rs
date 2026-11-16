@@ -2,7 +2,11 @@
 //!
 //! ```text
 //! +0x04 u32 zero while the slot is free; for the player, bit 0x200000 (+0x06's 0x20) is set
-//!           while they ride the Mach Bike (spike 158) or a Pokémon on the sea (spike 227)
+//!           while they ride the Mach Bike (spike 158) or a Pokémon on the sea (spike 227);
+//!           bit 0x04 is set on a model the game has hidden, with 0x100 beside it each time
+//!           (`hidden`, spike 294)
+//! +0x08 u8  bit 0x20 set on a model built and not yet set up, for a poll as a zone loads
+//!           (`just_built`)
 //! +0x0c u32 zone << 16 | the entity index in that zone's table; the player is index 0xff
 //! +0x10 u32 flag << 16 | character — who or what it is: Norman 0x13f, Wally 0xb4, Birch 0x13e,
 //!           and 0x2000 for a Poké Ball lying on the ground
@@ -54,8 +58,15 @@ use crate::py::{self, Error, Result};
 
 pub const CLASS: &str = "N5field6mmodel9MoveModelE";
 pub const CLASSES: [&str; 2] = [CLASS, "N5field6mmodel13MoveModelBaseE"];
+/// How far apart ORAS's slots of the pool are; X's are `SLOT_X` apart.
+pub const SLOT: i64 = 0xAB0;
+pub const SLOT_X: i64 = 0xAA8;
 
 pub const IN_USE: i64 = 0x04;
+/// `IN_USE`'s bit on a model the game has hidden (`hidden`).
+pub const HIDDEN: i64 = 0x04;
+pub const SETUP: i64 = 0x08;
+pub const NOT_SET_UP: i64 = 0x20;
 pub const RIDING: i64 = 0x06;
 pub const BIKE: i64 = 0x20;
 pub const MOUNT: i64 = 0x07;
@@ -140,14 +151,14 @@ pub fn character(head: &[u8]) -> Result<i64> {
 /// is drawn with, and reading `drawn` for all 32 would be a page a model for nothing. A work
 /// object whose `drawn` does not hold a sprite yet, as while its looks load, is its own id.
 /// X keeps a pointer where ORAS keeps the sprite, so `drawn` is the game's own. Where `drawn`
-/// holds a model rather than a sprite, as X's does, `models` says where its things' and its
-/// Pokémon's models start (`sprite_of`).
+/// holds a model rather than a sprite, as X's does, or a sprite that numbers a model, as ORAS's
+/// Pokémon's do, `models` says where its things' and its Pokémon's models start (`sprite_of`).
 pub fn drawn_as(
     memory: &dyn Memory,
     model: i64,
     head: &[u8],
     drawn: i64,
-    models: Option<(i64, i64)>,
+    models: Option<(Option<i64>, i64)>,
 ) -> Result<i64> {
     let code = character(head)?;
     if !WORK_OBJECTS.contains(&code) {
@@ -166,16 +177,16 @@ pub fn drawn_as(
 /// The sprite a model draws, given where the things' and the Pokémon's models start: a
 /// person's model is its sprite, a thing's counts on from `PROP_MODEL`, a Pokémon's from
 /// `POKEMON_MODEL` (spikes 218 and 221). X's Rhyhorn by the house is model `0x106`, sprite
-/// `0x1014`.
-pub fn sprite_of(model: i64, models: (i64, i64)) -> i64 {
+/// `0x1014`. ORAS's field models hold no things, which it draws out of an archive of their
+/// own, so its things start nowhere: Southern Island's Latios, sprite `0x1e0`, is `0x1022`.
+pub fn sprite_of(model: i64, models: (Option<i64>, i64)) -> i64 {
     let (things, pokemon) = models;
     if model >= pokemon {
         return POKEMON_MODEL + model - pokemon;
     }
-    if model >= things {
-        PROP_MODEL + model - things
-    } else {
-        model
+    match things {
+        Some(things) if model >= things => PROP_MODEL + model - things,
+        _ => model,
     }
 }
 
@@ -256,6 +267,25 @@ pub fn in_use(head: &[u8]) -> Result<bool> {
     Ok(u32(head, IN_USE)? != 0)
 }
 
+/// Whether the game has hidden the model: built, but not drawn, and walked through. The
+/// Secret Base Guild in Fortree builds work objects round Aarune filled with the pals of the
+/// player's own Secret Base, and hides them; drawn ones read `03 00 01 08` from +0x04, those
+/// `07 01 01 09` (or_secret_base_guild_bug). So do the Vigoroth movers once the move is done,
+/// Wally once he has left Petalburg Gym, and the Contest Spectacular Halls' unfilled slots
+/// (spike 294). +0x07's 0x01 is no such bit: every model in Santalune Gym has it, Viola too.
+pub fn hidden(head: &[u8]) -> Result<bool> {
+    Ok(byte(head, IN_USE)? & HIDDEN != 0)
+}
+
+/// Whether the game has built the model and not yet set it up: true of every model of a zone
+/// the player has just arrived in, theirs included, for the first poll there, `22 00` from
+/// +0x08 where `02 40` is usual, and of none after (six tapes, 2026-11-13). Whether it is hidden
+/// is not set yet: the Guild's pals read as drawn, and its list counted 13, then 9
+/// (or_secret_base_guild_bug).
+pub fn just_built(head: &[u8]) -> Result<bool> {
+    Ok(byte(head, SETUP)? & NOT_SET_UP != 0)
+}
+
 /// Whether it is placed on a rail rather than the grid. On the grid +0xec is where it is in
 /// the world, the same as +0x114 even mid-step; on a rail it is the rail's own coordinates, and
 /// the two differ (every model in 28 captures of both games, spike 102).
@@ -312,7 +342,10 @@ pub fn place(head: &[u8]) -> Result<(f64, f64)> {
 /// of cells off (spike 102); it is nowhere near, and the world's cell stands.
 pub fn cell(head: &[u8]) -> Result<Option<(i64, i64)>> {
     let (x, z) = (f32(head, WORLD_X)?, f32(head, WORLD_Z)?);
-    if x == 0.0 && z == 0.0 {
+    // Not placed yet: the player's model, built as X's field loads, stood at 0, 0, 0 and then at
+    // 3, 3, 3 for half a second before the game placed it, and was read as cell (0, 0) once the
+    // zone's data was known that soon (spike 282, x_lumiose_centrico_plaza_and_avenues).
+    if x == z && z == f32(head, WORLD_Y)? {
         return Ok(None);
     }
     let half = CELL as f64 / 2.0;

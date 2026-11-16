@@ -133,7 +133,7 @@ pub fn garc_spans(image: &Rom, archive: &str) -> Result<(i64, Vec<(i64, i64)>)> 
 }
 
 /// The lines of one text file, each as UTF-16LE with its control sequences left in and its
-/// terminator and any padding after it taken off.
+/// terminator and any padding after it taken off, without mistaking a control argument for one.
 pub fn message_lines(blob: &[u8]) -> Result<Vec<Vec<u8>>> {
     if blob.len() < 0x10 {
         return Err(Error::new(Kind::RomError, "too short for a text file"));
@@ -168,23 +168,9 @@ pub fn message_lines(blob: &[u8]) -> Result<Vec<Vec<u8>>> {
             clear.push(unit ^ rolling);
             rolling = (rolling << 3 | rolling >> 13) & 0xFFFF;
         }
-        // Translated ROMs can leave encrypted padding after the string's NUL. Passing that NUL
-        // to Prism rejects the entire announcement. Zero is also a valid control argument, so
-        // only a zero outside a control sequence ends the text.
-        let mut end = 0;
-        while end < clear.len() {
-            if clear[end] == 0 {
-                clear.truncate(end);
-                break;
-            }
-            if clear[end] == MARKER && end + 1 < clear.len() {
-                end += 2 + clear[end + 1] as usize;
-            } else {
-                end += 1;
-            }
-        }
+        let kept = kept(&clear);
         lines.push(
-            clear
+            clear[..kept]
                 .iter()
                 .flat_map(|&unit| (unit as u16).to_le_bytes())
                 .collect(),
@@ -192,6 +178,24 @@ pub fn message_lines(blob: &[u8]) -> Result<Vec<Vec<u8>>> {
         key = (key + NEXT_KEY) & 0xFFFF;
     }
     Ok(lines)
+}
+
+/// How many of a line's halfwords are its own: up to its first zero outside a control. A zero
+/// argument ending a control is kept, while a terminator before residual encrypted characters
+/// in a translated ROM is not.
+fn kept(units: &[i64]) -> usize {
+    let mut at = 0;
+    while at < units.len() {
+        if units[at] == 0 {
+            return at;
+        }
+        if units[at] == MARKER && at + 1 < units.len() {
+            at = (at + 2 + units[at + 1] as usize).min(units.len());
+            continue;
+        }
+        at += 1;
+    }
+    units.len()
 }
 
 /// A line's words without its control sequences, or "" when it is only controls or broken.

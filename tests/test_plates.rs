@@ -7,8 +7,10 @@ use indexmap::IndexMap;
 
 use super::fake_rom::{MessageLine, message_file};
 use super::test_field::{ZoneSpec, zone_file};
-use super::test_script::{case_script, push, sign_script};
+use super::test_script::{case_script, push, sign_script, switched_sign};
 use crate::games::common::garc::message_lines;
+use crate::games::common::text;
+use crate::games::gen6::rom::archives::GameText;
 use crate::games::{gen6::rom::plates, gen6::rom::script};
 use crate::py::Result;
 
@@ -362,9 +364,37 @@ fn test_a_plate_of_more_than_one_line_is_named_by_what_its_towns_list_calls_it()
     Ok(())
 }
 
+/// Slateport's and Lilycove's harbour plates stand on the quay, 11 and 14 cells from their
+/// doors, and both harbours were nameless though the AreaNav lists them. A plate naming nothing
+/// of the list stays within 6 cells, and no door nearly as near is named either way.
+#[test]
+fn test_a_plate_naming_a_facility_of_its_towns_list_names_its_door_however_far() -> Result<()> {
+    let door = crate::games::gen6::field::zonedata::WARP_DOOR;
+    let facilities = IndexMap::from([(PLACE, vec!["shack".to_string()])]);
+    let zones = town(
+        &[(5, 10, 20)],
+        &[(CAFE, door, 10, 34), (CAFE, door, 10, 60)],
+    )?;
+    let towns = HashSet::from([TOWN]);
+    assert_eq!(
+        plates::plate_names(&zones, &table(), &story, &towns, Some(&facilities), &[])?,
+        IndexMap::from([((TOWN, 0), "shack".to_string())])
+    );
+    assert_eq!(
+        plates::plate_names(&zones, &table(), &story, &towns, None, &[])?,
+        IndexMap::<(i64, i64), String>::new()
+    );
+    let zones = town(&[(5, 10, 20)], &[(CAFE, door, 10, 34), (CAFE, door, 10, 5)])?;
+    assert_eq!(
+        plates::plate_names(&zones, &table(), &story, &towns, Some(&facilities), &[])?,
+        IndexMap::<(i64, i64), String>::new()
+    );
+    Ok(())
+}
+
 /// Slateport's list is full at six and leaves out the Oceanic Museum, whose plate says its
-/// slogan first and its name on the next page: the list's text still names it (Orion,
-/// 2026-10-13). Only a whole line, or two run together as the Japanese break a name: a plate
+/// slogan first and its name on the next page: the list's text still names it.
+/// Only a whole line, or two run together as the Japanese break a name: a plate
 /// of one line keeps its own words where a facility is within them, "Poké Ball Boutique".
 #[test]
 fn test_a_plate_is_named_by_a_line_that_is_a_facility_of_the_lists_text() -> Result<()> {
@@ -541,8 +571,102 @@ fn test_a_plate_showing_one_of_several_notices_is_named_by_the_facility_all_of_t
     Ok(())
 }
 
-/// Mauville Hills' "Apt. 13 / Wattson's Home" says nothing its door is not called (Orion,
-/// 2026-10-13); a plate that says more than the name is not one.
+/// Littleroot's two plates each show "Professor Birch's House" or the player's house, by a
+/// native that gives 0 for a boy: German's ends on the name, whose insert's last zero the text
+/// file's reading took off. A plate showing nobody's house on either side names nothing.
+#[test]
+fn test_a_houses_plate_is_the_player_s_house_or_the_professor_s_by_the_player() -> Result<()> {
+    let mut house: Vec<i64> = "Haus von ".chars().map(|c| c as i64).collect();
+    house.extend([text::MARKER, 2, plates::NAME, 0]);
+    let lines = vec![
+        MessageLine::from("Haus von Professor Birk"),
+        MessageLine::from(house),
+    ];
+    let code = case_script(&IndexMap::from([
+        (1, switched_sign(1, 0)),
+        (2, switched_sign(0, 1)),
+        (3, switched_sign(0, 0)),
+    ]));
+    let door = crate::games::gen6::field::zonedata::WARP_DOOR;
+    let data = zone_file(&ZoneSpec {
+        furniture: &[(1, 10, 8), (2, 30, 8), (3, 50, 8)],
+        warps: &[
+            (CAFE, door, 10, 10, None, None),
+            (LAB, door, 30, 10, None, None),
+            (CAFE, door, 50, 10, None, None),
+        ],
+        sections: 4,
+        script: &code,
+        ..ZoneSpec::default()
+    });
+    let zone = crate::games::gen6::field::zonedata::zone_file(&data)?.expect("a zone data file");
+    let zones: IndexMap<i64, plates::Zone> = IndexMap::from([
+        (
+            TOWN,
+            (
+                data.clone(),
+                crate::games::gen6::field::zonedata::records(
+                    &data,
+                    &zone,
+                    crate::games::gen6::field::zonedata::FURNITURE,
+                )?,
+                crate::games::gen6::field::zonedata::records(
+                    &data,
+                    &zone,
+                    crate::games::gen6::field::zonedata::WARP,
+                )?,
+            ),
+        ),
+        (CAFE, (Vec::new(), Vec::new(), Vec::new())),
+        (LAB, (Vec::new(), Vec::new(), Vec::new())),
+    ]);
+    let shown = message_lines(&message_file(&lines))?;
+    let story = move |file: i64| -> Result<Vec<Vec<u8>>> {
+        Ok(if file == STORY {
+            shown.clone()
+        } else {
+            Vec::new()
+        })
+    };
+    let homes = plates::home_plates(&zones, &table(), &story, &HashSet::from([TOWN]))?;
+    let words =
+        |pieces: &[&str]| -> Vec<String> { pieces.iter().map(|piece| piece.to_string()).collect() };
+    assert_eq!(
+        homes,
+        IndexMap::from([
+            (
+                (TOWN, 0),
+                (
+                    words(&["Haus von ", ""]),
+                    words(&["Haus von Professor Birk"])
+                )
+            ),
+            (
+                (TOWN, 1),
+                (
+                    words(&["Haus von Professor Birk"]),
+                    words(&["Haus von ", ""])
+                )
+            ),
+        ])
+    );
+    let named = GameText {
+        homes,
+        ..GameText::default()
+    };
+    assert_eq!(
+        [false, true].map(|girl| named.home(TOWN, 0, girl, "Brendan")),
+        [
+            Some("Haus von Brendan".to_string()),
+            Some("Haus von Professor Birk".to_string())
+        ]
+    );
+    assert_eq!(named.home(TOWN, 2, false, "Brendan"), None);
+    Ok(())
+}
+
+/// Mauville Hills' "Apt. 13 / Wattson's Home" says nothing its door is not called;
+/// a plate that says more than the name is not one.
 #[test]
 fn test_a_plate_saying_only_its_doors_name_is_a_door_sign() -> Result<()> {
     let zones = town(
@@ -667,7 +791,7 @@ fn test_a_warp_between_two_of_lumioses_zones_is_named_for_the_street_it_comes_ou
     Ok(())
 }
 
-/// Lumiose's five gates are all "Lumiose Gate" (Khai, 2026-10-28): each side's warp in is
+/// Lumiose's five gates are all "Lumiose Gate": each side's warp in is
 /// the gate's place and the place its other warp leads to. A warp into a zone of another kind
 /// is not a gate's.
 #[test]

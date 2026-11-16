@@ -15,3 +15,8 @@ texture-intro_famale = Menina, pele clara com bochechas rosadas, cabelo castanho
 texture-presented_by = Apresentado por
 texture-gf_logo = GAME FREAK
 texture-push_start = Pressione Iniciar
+
+# The name entry's Shift key, its arrow up, drawn with `icon_delete.bclim`, which the number
+# entry draws its Delete key with: said "delete" (or_name_rater). By the layout it is
+# drawn in, `nameinput2_lower`, ahead of the picture's own word (`pictures.named`).
+texture-nameinput2_lower-icon_delete = maiúsculas

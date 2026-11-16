@@ -192,7 +192,7 @@ impl PictureCursors {
         let inside = distinct(in_rows(under));
         if !inside.is_empty() && !inside.iter().any(|p| p.text.chars().any(py::is_alnum)) {
             // Words with no letter or digit are no item: the battle's Bag draws an empty slot
-            // dimmed with its times sign still in it, and Orion heard "Times" (movie29, spike
+            // dimmed with its times sign still in it, and was heard as "Times" (movie29, spike
             // 196).
             return Ok(vec![ScreenText {
                 top,
@@ -209,7 +209,7 @@ impl PictureCursors {
         };
         if said.is_empty() {
             // A button drawn with no words: the move info's four, which only their places tell
-            // apart, in the move list's order (Khai, 2026-10-18, or_move-learning).
+            // apart, in the move list's order (or_move-learning).
             said = own(MOVE, &[("number", &self.number(spot.root, group)?)]);
         }
         Ok(vec![ScreenText {

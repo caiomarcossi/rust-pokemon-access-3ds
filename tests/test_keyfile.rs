@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use indexmap::IndexMap;
 
 use crate::core::keyfile::{self, Asked, Bindings, Wanted};
-use crate::core::keys::{Released, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, bound, modified, track};
+use crate::core::keys::{
+    Released, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, bound, modified, shifted, track,
+};
 
 const LIST: &str = "list";
 const DIRECTION: &str = "direction";
@@ -283,8 +285,8 @@ fn test_a_key_pa3ds_takes_is_named_with_the_button_it_costs() {
     )));
 }
 
-/// The hook swallows shift and T, not T: touch mode is shift and T so that T stays the D-pad
-/// (Orion, 2026-10-01), and saying at every start that it sits on the D-pad would be untrue
+/// The hook swallows shift and T, not T: touch mode is shift and T so that T stays the D-pad,
+/// and saying at every start that it sits on the D-pad would be untrue
 /// whenever shift is up. Until then `shift+k` was said to take the C-stick's K.
 #[test]
 fn test_a_key_with_a_modifier_takes_its_button_only_while_the_modifier_is_held() {
@@ -429,7 +431,7 @@ fn test_the_file_written_on_the_first_run_is_the_defaults_and_nothing_else() {
     assert_eq!(again.bindings, bindings());
 }
 
-/// Orion, 2026-10-01: the keys file says the order the enemy side is said in.
+/// The keys file says the order the enemy side is said in.
 #[test]
 fn test_an_action_explained_is_explained_above_its_key() {
     let tmp_path = TmpPath::new();
@@ -465,15 +467,16 @@ fn test_an_edit_the_player_makes_is_what_is_answered() {
 }
 
 /// Falling through to the navigator, a typo would not be quiet: an unknown action lands in
-/// the branch that reads an item.
+/// the branch that reads an item. ADR-0022 as amended 2026-11-04: the line goes, its comment
+/// with it, and what went is logged.
 #[test]
-fn test_an_action_pa3ds_does_not_do_is_said_and_dropped() {
+fn test_an_action_pa3ds_does_not_do_is_taken_out() {
     let tmp_path = TmpPath::new();
     let home = tmp_path.join("home");
     fs::create_dir(&home).unwrap();
     fs::write(
         home.join("keys.toml"),
-        "[pa3ds.navigation.list]\nz = \"item reed\"\nk = \"item read\"\n",
+        "[pa3ds.navigation.list]\n# A key of mine.\nz = \"item reed\"\nk = \"item read\"\n",
     )
     .unwrap();
     let keys = prepare(&bindings(), &home, &written(&tmp_path), true, false, None);
@@ -482,13 +485,17 @@ fn test_an_action_pa3ds_does_not_do_is_said_and_dropped() {
     assert!(
         keys.notes
             .iter()
-            .any(|note| note.contains("'item reed', which pa3ds does not do"))
+            .any(|note| note.ends_with("which pa3ds does not do: [pa3ds.navigation.list] z")),
+        "{:?}",
+        keys.notes
     );
+    let text = read_text(&home.join("keys.toml"));
+    assert!(!text.contains("item reed") && !text.contains("A key of mine"));
 }
 
 /// Touch mode's drag is bound as every action is, to Shift alone as pa3ds writes the file;
-/// a player who has it on a key of their own gets no Shift added beside it (Orion, 2026-11-01:
-/// "If they bound it to something else, shift won't drag"). Shift alone is passed on to Azahar,
+/// a player who has it on a key of their own gets no Shift added beside it
+/// ("If they bound it to something else, shift won't drag"). Shift alone is passed on to Azahar,
 /// so it is never said to take a button there.
 #[test]
 fn test_drag_is_shift_alone_as_it_ships_and_the_players_to_move() {
@@ -562,7 +569,7 @@ fn prepare_contexts(home: &Path, config: &Path) -> keyfile::Keys {
     .unwrap()
 }
 
-/// ADR-0022 as amended 2026-10-29 (Orion): Berry Picker's number row is its own,
+/// ADR-0022 as amended 2026-10-29: Berry Picker's number row is its own,
 /// `[pa3ds.amie.berry_picker]`, written with the file, filled into one written before it as any
 /// key gained is, and a key of it on one of Azahar's buttons is only logged: pa3ds takes it only
 /// while Berry Picker runs.
@@ -600,7 +607,9 @@ fn test_a_screens_own_keys_have_a_table_of_their_own() {
     assert!(
         keys.notes
             .iter()
-            .any(|note| note.contains("'item read', which pa3ds does not do"))
+            .any(|note| note.ends_with("[pa3ds.amie.berry_picker] 6")),
+        "{:?}",
+        keys.notes
     );
     let fresh = tmp_path.join("fresh");
     fs::create_dir(&fresh).unwrap();
@@ -628,7 +637,7 @@ fn test_a_key_held_is_said_once_and_its_release_after() {
 
 // ---------------------------------------------------------------- keys pa3ds gains
 
-/// Orion, 2026-10-17, reopening ADR-0022: players should not have to delete their file to get a
+/// Reopening ADR-0022: players should not have to delete their file to get a
 /// new key. It goes after the table's last key, not after the comment that follows it.
 #[test]
 fn test_a_key_pa3ds_gained_is_added_to_its_table_and_nothing_else_changes() {
@@ -731,7 +740,7 @@ fn test_a_key_the_player_commented_out_stays_unbound() {
 }
 
 #[test]
-fn test_a_mode_pa3ds_does_not_have_is_said_and_dropped() {
+fn test_a_mode_pa3ds_does_not_have_is_taken_out() {
     let tmp_path = TmpPath::new();
     let home = tmp_path.join("home");
     fs::create_dir(&home).unwrap();
@@ -745,7 +754,108 @@ fn test_a_mode_pa3ds_does_not_have_is_said_and_dropped() {
     assert!(
         keys.notes
             .iter()
-            .any(|note| note.contains("no mode called 'compass'"))
+            .any(|note| note.ends_with(": [pa3ds.navigation.compass]")),
+        "{:?}",
+        keys.notes
+    );
+    assert!(!read_text(&home.join("keys.toml")).contains("compass"));
+}
+
+/// Tidied before it is filled in, a key pa3ds gave an action it has renamed is bound to the
+/// new name, not kept commented out beside the old.
+#[test]
+fn test_a_key_whose_action_was_renamed_is_free_for_the_new_name() {
+    let tmp_path = TmpPath::new();
+    let home = tmp_path.join("home");
+    fs::create_dir(&home).unwrap();
+    prepare(&bindings(), &home, &written(&tmp_path), true, false, None);
+    let path = home.join("keys.toml");
+    fs::write(
+        &path,
+        read_text(&path).replace("\"item read\"", "\"item said\""),
+    )
+    .unwrap();
+    let keys = prepare(&bindings(), &home, &written(&tmp_path), true, false, None);
+    assert_eq!(keys.bindings[LIST]["k"], "item read");
+    let text = read_text(&path);
+    assert!(
+        text.contains("\"k\" = \"item read\"") && !text.contains("item said") && !keys.warning,
+        "{text}"
+    );
+}
+
+/// The file's own list of Azahar's buttons is commented out, and a line commented out binds
+/// nothing to free.
+#[test]
+fn test_a_key_commented_out_stays_whatever_it_does() {
+    let tmp_path = TmpPath::new();
+    let home = tmp_path.join("home");
+    fs::create_dir(&home).unwrap();
+    prepare(&bindings(), &home, &written(&tmp_path), true, false, None);
+    let path = home.join("keys.toml");
+    fs::write(
+        &path,
+        read_text(&path).replace("\"k\" = \"item read\"", "# \"k\" = \"item said\""),
+    )
+    .unwrap();
+    prepare(&bindings(), &home, &written(&tmp_path), true, false, None);
+    let text = read_text(&path);
+    assert!(
+        text.contains("# \"k\" = \"item said\"")
+            && text.contains("#   a = ")
+            && text.contains("#   modifier = "),
+        "{text}"
+    );
+}
+
+/// A screen's own table, added at the file's end when it came, goes before `[azahar]`, and
+/// the list of Azahar's buttons stays above `[azahar]`, a blank line away.
+#[test]
+fn test_the_tables_go_in_order_azahar_last_with_its_comments() {
+    let tmp_path = TmpPath::new();
+    let home = tmp_path.join("home");
+    fs::create_dir(&home).unwrap();
+    prepare(&bindings(), &home, &written(&tmp_path), true, false, None);
+    let path = home.join("keys.toml");
+    assert!(read_text(&path).ends_with("modifier_scale = 0.5\n"));
+    prepare_contexts(&home, &written(&tmp_path));
+    let text = read_text(&path);
+    assert!(
+        text.find("[pa3ds.amie.berry_picker]").unwrap() < text.find("# Buttons to bind").unwrap(),
+        "{text}"
+    );
+    assert!(
+        text.split("[azahar]")
+            .next()
+            .unwrap()
+            .split("[pa3ds.amie.berry_picker]")
+            .nth(1)
+            .unwrap()
+            .contains("\n#   start = ")
+    );
+    assert!(text.ends_with("modifier_scale = 0.5\n"));
+    let again = prepare_contexts(&home, &written(&tmp_path));
+    assert_eq!(read_text(&path), text);
+    assert!(!again.notes.iter().any(|note| note.contains("took out")));
+}
+
+#[test]
+fn test_a_file_already_tidy_is_left_as_it_is() {
+    let explained = IndexMap::from([("mode".to_string(), "Steps through the modes.".to_string())]);
+    let text = keyfile::render(
+        &bindings(),
+        &IndexMap::from([("button_a".to_string(), vec!["a".to_string()])]),
+        Some(&IndexMap::from([(
+            "c_stick".to_string(),
+            mode(&[("up", "i")]),
+        )])),
+        Some(&explained),
+        Some(&contexts()),
+    )
+    .unwrap();
+    assert_eq!(
+        keyfile::tidy(&text, &bindings(), Some(&contexts())),
+        (text, Vec::new())
     );
 }
 
@@ -768,7 +878,7 @@ fn test_a_file_that_will_not_parse_costs_the_edit_not_the_keys() {
             .any(|note| note.contains("could not be read"))
     );
     // Said, interrupting, with where it breaks: a player who edited it would otherwise wonder why
-    // nothing they did took (Orion, 2026-10-17). And left alone, for them to fix.
+    // nothing they did took. And left alone, for them to fix.
     assert!(keys.warning);
     assert!(keys.said.starts_with("keys.toml could not be read: "));
     assert!(keys.said.contains("line 2"), "{}", keys.said);
@@ -780,17 +890,25 @@ fn test_a_file_that_will_not_parse_costs_the_edit_not_the_keys() {
 }
 
 #[test]
-fn test_a_button_nobody_has_is_said_and_left_out() {
+fn test_a_button_nobody_has_is_taken_out() {
     let tmp_path = TmpPath::new();
     let home = tmp_path.join("home");
     fs::create_dir(&home).unwrap();
-    fs::write(home.join("keys.toml"), "[azahar]\nwibble = \"y\"\n").unwrap();
+    fs::write(
+        home.join("keys.toml"),
+        "[azahar]\nwibble = \"y\"\na = \"z\"\n",
+    )
+    .unwrap();
     let keys = prepare(&bindings(), &home, &written(&tmp_path), true, false, None);
     assert!(
         keys.notes
             .iter()
-            .any(|note| note.contains("no button called 'wibble'"))
+            .any(|note| note.ends_with(": [azahar] wibble")),
+        "{:?}",
+        keys.notes
     );
+    let text = read_text(&home.join("keys.toml"));
+    assert!(!text.contains("wibble") && text.contains("a = \"z\""));
 }
 
 #[test]
@@ -931,34 +1049,60 @@ fn test_modifiers_are_written_in_one_order_so_one_press_has_one_name() {
 /// A player holding shift from the last thing they typed should not find K dead.
 #[test]
 fn test_shift_falls_back_to_the_key_on_its_own() {
-    assert_eq!(bound("shift+k", ["k"], false, false, false), "k");
+    assert_eq!(bound("shift+k", ["k"], false), "k");
+    assert_eq!(bound("shift+k", ["shift+k", "k"], false), "shift+k");
+}
+
+/// Amie's jump, Ctrl and an arrow, was dead while Shift held the press.
+#[test]
+fn test_shift_falls_back_beside_ctrl_as_it_holds_a_press() {
+    assert_eq!(bound("ctrl+shift+left", ["ctrl+left"], false), "ctrl+left");
+    assert_eq!(bound("ctrl+shift+left", ["left"], false), "");
+}
+
+/// Super Training's charge holds Shift, and R said the battle's enemy side, `shift+r`, where
+/// the round's numbers were wanted.
+#[test]
+fn test_a_screens_own_key_answers_with_shift_held_ahead_of_the_shifted_one_elsewhere() {
+    let table = |pairs: &[(&str, &str)]| -> IndexMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, action)| (key.to_string(), action.to_string()))
+            .collect()
+    };
+    let round_keys = table(&[("r", "round numbers")]);
     assert_eq!(
-        bound("shift+k", ["shift+k", "k"], false, false, false),
-        "shift+k"
+        shifted(&round_keys, "shift+r").as_deref(),
+        Some("round numbers")
     );
+    assert_eq!(shifted(&round_keys, "R").as_deref(), Some("round numbers"));
+    assert_eq!(
+        shifted(&table(&[("r", "a"), ("shift+r", "b")]), "shift+r").as_deref(),
+        Some("b")
+    );
+    assert_eq!(shifted(&round_keys, "ctrl+r"), None);
 }
 
 /// Ctrl and a letter belongs to whatever is in front: ctrl+c must reach the emulator even
 /// when C is one of pa3ds's keys.
 #[test]
 fn test_ctrl_and_alt_never_fall_back() {
-    assert_eq!(bound("ctrl+c", ["c"], true, false, false), "");
-    assert_eq!(bound("alt+k", ["k"], false, true, false), "");
-    assert_eq!(bound("ctrl+k", ["ctrl+k"], true, false, false), "ctrl+k");
+    assert_eq!(bound("ctrl+c", ["c"], false), "");
+    assert_eq!(bound("alt+k", ["k"], false), "");
+    assert_eq!(bound("ctrl+k", ["ctrl+k"], false), "ctrl+k");
 }
 
-/// Insert and R is NVDA's OCR, and pa3ds took it for R and said the battle's side (Orion,
-/// 2026-09-29).
+/// Insert and R is NVDA's OCR, and pa3ds took it for R and said the battle's side.
 #[test]
 fn test_nothing_is_pa3ds_s_while_the_screen_reader_s_key_is_held() {
-    assert_eq!(bound("r", ["r"], false, false, true), "");
-    assert_eq!(bound("shift+r", ["shift+r"], false, false, true), "");
-    assert_eq!(bound("r", ["r"], false, false, false), "r");
+    assert_eq!(bound("r", ["r"], true), "");
+    assert_eq!(bound("shift+r", ["shift+r"], true), "");
+    assert_eq!(bound("r", ["r"], false), "r");
 }
 
 #[test]
 fn test_a_key_nobody_bound_is_nobody_s() {
-    assert_eq!(bound("q", ["k"], false, false, false), "");
+    assert_eq!(bound("q", ["k"], false), "");
 }
 
 // ---------------------------------------------------------------- the sticks
@@ -1007,7 +1151,7 @@ fn test_the_real_layout_reads_back_the_way_the_keys_file_shows_it() {
     assert_eq!(sticks["c_stick"]["modifier"], "d");
 }
 
-/// The user, 2026-09-22: w/a/s/d to walk, with the modifier somewhere else, because the
+/// W/a/s/d to walk, with the modifier somewhere else, because the
 /// modifier is what sneaking and DexNav need and w/a/s/d is what some people prefer.
 #[test]
 fn test_a_stick_can_be_moved_onto_other_keys() {
@@ -1086,16 +1230,29 @@ fn test_a_stick_is_read_from_the_file_with_its_scale_as_a_number() {
 }
 
 #[test]
-fn test_a_stick_nobody_has_is_said_and_left_out() {
+fn test_a_stick_or_its_setting_nobody_has_is_taken_out() {
     let tmp_path = TmpPath::new();
     let home = tmp_path.join("home");
     fs::create_dir(&home).unwrap();
-    fs::write(home.join("keys.toml"), "[azahar.d_stick]\nup = \"w\"\n").unwrap();
+    fs::write(
+        home.join("keys.toml"),
+        "[azahar.d_stick]\nup = \"w\"\n\n[azahar.c_stick]\nup = \"w\"\nsideways = \"q\"\n",
+    )
+    .unwrap();
     let keys = prepare(&bindings(), &home, &written(&tmp_path), true, false, None);
     assert!(
         keys.notes
             .iter()
-            .any(|note| note.contains("no stick called 'd_stick'"))
+            .any(|note| note.ends_with(": [azahar.d_stick], [azahar.c_stick] sideways")),
+        "{:?}",
+        keys.notes
+    );
+    let text = read_text(&home.join("keys.toml"));
+    assert!(
+        !text.contains("d_stick")
+            && !text.contains("sideways")
+            && text.contains("[azahar.c_stick]\nup = \"w\""),
+        "{text}"
     );
 }
 
@@ -1126,7 +1283,7 @@ fn test_a_modes_own_key_wins_over_the_one_above_it() {
 }
 
 /// NVDA swallows insert in its own hook, so Windows never says it is held, and insert and R,
-/// NVDA's OCR, reached pa3ds as R (Orion, 2026-09-29). pa3ds's hook is called first and sees
+/// NVDA's OCR, reached pa3ds as R. pa3ds's hook is called first and sees
 /// insert go down and up.
 #[test]
 fn test_nvdas_modifier_is_held_from_the_hooks_own_events() {

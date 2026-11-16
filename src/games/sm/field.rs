@@ -113,7 +113,7 @@ pub const MODEL_NODE: i64 = 0x20;
 pub const MODEL_CODE: i64 = 0x6C;
 /// 1 while the model is drawn, 0 while it stands on the field unseen, its model not loaded
 /// (+0x30c 0xffff). The living room held five such, one in the player's own cell, and the porch
-/// outside four, and P led the user to them (sun_4.ctm, spike 117, 2026-09-26).
+/// outside four, and P led the player to them (sun_4.ctm, spike 117, 2026-09-26).
 pub const MODEL_SHOWN: i64 = 0x308;
 /// Where a model stands now, x, y and z. Its +0x30 is where the save put it: in sun_1.ctm it
 /// stayed zero while +0x3a4 walked from (2411, 2418) to (2126, 1978), and the field's own copy at
@@ -200,6 +200,9 @@ pub const REACH: i64 = 3;
 /// An item ball's source: `ITEM_SOURCE | x << 16 | z` of its cell, as a thing's is its cell under
 /// `FURNITURE_SOURCE`.
 pub const ITEM_SOURCE: i64 = 4 << 32;
+/// World units a model may stand from a trainer's record and be them: a trainer turns where they
+/// stand and does not walk, and a cell is the width of the player.
+pub const TRAINER_REACH: f64 = 50.0;
 /// More zones than Sun has (295): a zone past it is not a zone, and the field is not up.
 pub const ZONES: i64 = 0x400;
 pub const AREAS: i64 = 0x400;
@@ -480,7 +483,7 @@ impl SunFieldReader {
     /// cylinder where a drawn person stands, the smallest there. The other groups hold the
     /// range a person is talked to from, the lines of warps, the camera's boxes, and a box 950
     /// units long across Route 1 that the player had walked into to start Kukui's scene: taken
-    /// as solid, they walled the user in at their own door and sent them round Route 1 to get
+    /// as solid, they walled the player in at their own door and sent them round Route 1 to get
     /// home (sun_6.ctm, 2026-09-26). Until a drawn person has shown which group it is, no prop
     /// is taken as solid.
     fn prop_cells(
@@ -567,7 +570,7 @@ impl SunFieldReader {
         let Some((_zone, area, player, _at)) = self.r#where()? else {
             return Ok(r#where.clone());
         };
-        let mut items = self.people(player)?;
+        let mut items = self.people(player, area)?;
         items.extend(self.things(area, r#where.zone)?);
         Ok(Field {
             interactables: items,
@@ -607,7 +610,7 @@ impl SunFieldReader {
         }
         // Only an outdoor area is one ground. The player's house is an area too, its rooms four
         // zones laid out far apart, and from the porch the other rooms' mats were listed 150 to
-        // 330 cells away (the user, 2026-09-27): indoors, the player's own zone is the map.
+        // 330 cells away: indoors, the player's own zone is the map.
         let outdoors = match &self.zones {
             Some(zones) => zones.outdoors(zone)?,
             None => false,
@@ -764,14 +767,28 @@ impl SunFieldReader {
         Ok(None)
     }
 
-    /// Every model standing on the field but the player's: its model code names it.
-    fn people(&self, player: i64) -> Result<Vec<Interactable>> {
+    /// Every model standing on the field but the player's: its model code names it, and a
+    /// trainer is the trainer record of the area it stands on, drawn as the same model, which
+    /// names that one alone (`Interactable.own`).
+    fn people(&self, player: i64, area: i64) -> Result<Vec<Interactable>> {
+        let found = self.zones.as_ref().and_then(|zones| zones.areas.get(&area));
+        let trainers: Vec<&Record> = match found {
+            None => Vec::new(),
+            Some(found) => found.trainers.iter().flatten().collect(),
+        };
         let mut out: Vec<Interactable> = Vec::new();
         for (model, head, (x, z)) in self.drawn(player)? {
+            let code = u32(&head, MODEL_CODE)?;
+            let record = trainers.iter().find(|record| {
+                record.code == code
+                    && record.zone.is_some()
+                    && py::hypot(record.x - x, record.z - z) <= TRAINER_REACH
+            });
             out.push(Interactable {
-                code: u32(&head, MODEL_CODE)?,
+                code,
                 source: model,
                 move_model: true,
+                record: record.and_then(|record| record.zone.map(|zone| (zone, record.number))),
                 ..Interactable::new("people", "person", turned(cell(x, z)?, self.turn.get()))
             });
         }
@@ -1048,7 +1065,6 @@ fn made(
     zone: i64,
 ) -> Result<Option<Interactable>> {
     let at = cell(x, z)?;
-    let key = (at.0 & 0xFFFF) << 16 | at.1 & 0xFFFF;
     let (first, size) = reach(at, record)?;
     // A thing's zone is its record's, not the player's: Route 1's two zones are one area, and
     // walking from one to the other made the thing P led to "gone", and would have lost the name
@@ -1064,14 +1080,14 @@ fn made(
             size,
             zone: record.and_then(|record| record.leads_to),
             code: record.map_or(0, |record| record.kind),
-            source: place_source(WARP_SOURCE, key)?,
+            source: place_of(WARP_SOURCE, x, z)?,
             home: Some(home),
             ..Interactable::new("exits", exit(record), first)
         }));
     }
     if name == ITEM {
         // The field builds an actor for a hidden item too, where nothing is seen: three of the
-        // seven beside the house, and P led the user onto one (sun_4.ctm). Hidden items are an
+        // seven beside the house, and P led the player onto one (sun_4.ctm). Hidden items are an
         // extra the game does not show (parity), so only balls are listed.
         if let Some(record) = record
             && record.kind != sm_zones::ITEM_BALL
@@ -1081,7 +1097,7 @@ fn made(
         return Ok(Some(Interactable {
             size,
             code: record.map_or(0, |record| record.code),
-            source: place_source(ITEM_SOURCE, key)?,
+            source: place_of(ITEM_SOURCE, x, z)?,
             home: Some(home),
             ..Interactable::new("items", "item ball", first)
         }));
@@ -1089,7 +1105,7 @@ fn made(
     Ok(Some(Interactable {
         size,
         code: record.map_or(0, |record| record.script),
-        source: place_source(FURNITURE_SOURCE, key)?,
+        source: place_of(FURNITURE_SOURCE, x, z)?,
         home: Some(home),
         ..Interactable::new("signs", thing(record), first)
     }))
@@ -1205,6 +1221,14 @@ fn reach(at: (i64, i64), record: Option<&Record>) -> Result<((i64, i64), (i64, i
     let (west, north) = cell(shape.west, shape.north)?;
     let (east, south) = cell(shape.east, shape.south)?;
     Ok(((west, north), (east - west + 1, south - north + 1)))
+}
+
+/// The source a place at (x, z) is keyed by, a name given it among them: its kind's tag over
+/// its cell, `x << 16 | z`. A record's place and its actor's are the same floats, so the ROM's
+/// records key what the field lists.
+pub fn place_of(kind: i64, x: f64, z: f64) -> Result<i64> {
+    let cell = cell(x, z)?;
+    place_source(kind, (cell.0 & 0xFFFF) << 16 | cell.1 & 0xFFFF)
 }
 
 fn cell(x: f64, z: f64) -> Result<(i64, i64)> {

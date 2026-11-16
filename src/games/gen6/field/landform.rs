@@ -25,7 +25,7 @@ use crate::core::memory::Memory;
 use crate::core::pathfind::{self, Cell};
 use crate::games::common::field::chunk::HOLE as BOULDER_HOLE;
 use crate::games::common::field::chunk::{
-    BIKE_RAILS, BUMPY_SLOPES, CHUNK, CURRENTS, Chunk, DIVE, FALLS, SLOPES,
+    BIKE_RAILS, BUMPY_SLOPES, CHUNK, CURRENTS, Chunk, DIVE, FALLS, SHORE, SLOPES,
 };
 use crate::games::common::field::climb::Walls;
 use crate::games::common::field::grind::GrindRails;
@@ -33,10 +33,11 @@ use crate::games::common::field::ground::{Ground, STRENGTH, StepWords, WATERFALL
 use crate::games::common::field::guide::{BELT, BUNNY_HOP, CURRENT as CURRENT_WORD, HOP, SLIDE};
 use crate::games::common::field::things::{
     ARROW_SOURCE, ARROWS, BIKE, BIKE_SOURCE, CLIMB_SOURCE, CLIMBING, CURRENT_SOURCE,
-    CURRENTS_CATEGORY, DIVE_SOURCE, Field, Interactable, OBSTACLES, RIDE_SOURCE, RIDING,
-    TILE_SOURCE, VINE_SOURCE, place_source,
+    CURRENTS_CATEGORY, DIVE_SOURCE, FALLS_SOURCE, Field, Interactable, OBSTACLES, RIDE_SOURCE,
+    RIDING, TILE_SOURCE, VINE_SOURCE, WATER_SOURCE, place_source,
 };
 use crate::games::common::field::vines::{End, Vines, paired};
+use crate::games::gen6::field::conveyors::GymFloor;
 use crate::games::gen6::field::rail::Rails;
 use crate::games::gen6::field::terrain::Terrain;
 use crate::games::gen6::field::zonedata::{
@@ -56,7 +57,7 @@ pub const BUMPY_SLOPE: &str = "bumpy slope";
 pub const BIKE_RAIL: &str = "rail";
 
 /// What a hole a big boulder drops into is called, listed under obstacles with the boulders until
-/// one fills it (Orion, 2026-10-11; spike 202): its cells are of a kind of their own
+/// one fills it (spike 202): its cells are of a kind of their own
 /// (`chunk.HOLE`). A hole in a Secret Base's floor is one too: the game names it only in the Solid
 /// Board's description, "You can place this over holes to cross over them", never where it is.
 pub const HOLE: &str = "hole";
@@ -68,6 +69,22 @@ pub const DIVE_SPOT: &str = "dive spot";
 /// What the sea's currents that let the player go round one place are called, listed at the cell
 /// of them nearest the player and said with where it lets them go: the game never names one.
 pub const CURRENT: &str = "current";
+
+pub const WATER_KIND: &str = "water";
+/// What a patch of the water Surf goes onto and a waterfall are called, listed under obstacles
+/// beside Cut's bushes, Rock Smash's rocks and Strength's boulders: the game names the moves, never
+/// the water (2026-11-12, from a player asking for an HMs section).
+pub const WATERFALL_KIND: &str = "waterfall";
+
+/// The kinds of the water Surf goes onto (`chunk.WATER`): the sea, `0x42` between it and walls,
+/// the deep water Dive goes down through and the currents; with the strip of shore Surf jumps, so
+/// that a patch's cell nearest a player on land is the shore they face to Surf.
+///
+/// Python's is the frozenset `SURFED`, `{0x3D, 0x42, DIVE, SHORE, *CURRENTS}`, only tested; a
+/// test here, `CURRENTS` being pairs.
+pub fn surfed(kind: i64) -> bool {
+    [0x3D, 0x42, DIVE, SHORE].contains(&kind) || CURRENTS.iter().any(|&(known, _)| known == kind)
+}
 
 /// What a patch of the flat ground a ridden Pokémon is got on and off on is called, listed at its
 /// cell nearest the player: the game never names it (spike 238).
@@ -165,8 +182,12 @@ pub struct Here<'a> {
     /// (zone, a furniture record's script) -> the native its case hands one constant to, and the
     /// constant (`plates.native_furniture`).
     pub natives: &'a IndexMap<(i64, i64), (i64, i64)>,
-    /// Whether the switch the object of a state keeps has turned its belts (`Switches.turned`).
-    pub turned: Box<dyn Fn((&'static str, i64)) -> Result<bool> + 'a>,
+    /// What the switches the object of a state keeps have turned, so many bytes of it
+    /// (`Switches.turned`).
+    #[allow(clippy::type_complexity)]
+    pub turned: Box<dyn Fn((&'static str, i64), i64) -> Result<Option<Vec<u8>>> + 'a>,
+    /// What a Gym's module turns and shuts (`maps.gym_floor`).
+    pub gym_floor: Option<&'a GymFloor>,
     pub terrain: &'a Terrain,
     pub zones: &'a ZoneTable,
 }
@@ -708,19 +729,95 @@ fn gathered(cells: &HashSet<Cell>, reach: i64) -> Vec<Vec<Cell>> {
     out
 }
 
+/// Each patch of the water Surf goes onto, with its shore (`SURFED`), listed under obstacles
+/// at its cell nearest the player. Not the patch the player is on. Under the sea the dive spots
+/// up are water alone, and are no patch (`DiveSpots` lists them).
+///
+/// The whole of its edge is the thing, walked up to and faced (`Interactable.faced`): P and
+/// Shift and P alike go to the edge nearest the player can reach, facing the shore Surf jumps or
+/// the water, where A starts Surf. In Ever Grande City the edge nearest was water beside a rock
+/// in a pond, which nobody stands beside: P said "then can't continue, requires Surf" and Shift
+/// and P "Surf 2 east" where the shore was walked up to (or_water_pathfinding_weirdness). The
+/// nearest cell is always on a patch's edge, so only its edge is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Water;
+
+/// What `Water` finds: each patch's first cell, its edge and all its cells.
+type WaterFound = Vec<(Cell, Vec<Cell>, HashSet<Cell>)>;
+
+impl Landform for Water {
+    fn found(&self, matrix: &Matrix) -> Result<Found> {
+        let kinds = matrix.cells(&surfed)?;
+        let mut out: WaterFound = Vec::new();
+        for patch in patches(&kinds.keys().map(|&cell| (cell, 0)).collect()) {
+            if patch.iter().all(|cell| kinds[cell] == DIVE) {
+                continue;
+            }
+            let inside: HashSet<Cell> = patch.iter().copied().collect();
+            let edge: Vec<Cell> = patch
+                .iter()
+                .copied()
+                .filter(|&cell| !beside(cell).iter().all(|near| inside.contains(near)))
+                .collect();
+            out.push((patch[0], edge, inside));
+        }
+        Ok(Rc::new(out))
+    }
+
+    fn listed(&self, found: &Found, here: &Here) -> Result<Vec<Interactable>> {
+        let player = here.r#where.cell;
+        let mut out: Vec<Interactable> = Vec::new();
+        for (first, edge, inside) in found_as::<WaterFound>(found) {
+            if inside.contains(&player) {
+                continue;
+            }
+            out.push(Interactable {
+                shape: edge.clone(),
+                faced: true,
+                source: place_source(WATER_SOURCE, cell_number(*first))?,
+                home: Some(here.r#where.zone),
+                ..Interactable::new(OBSTACLES, WATER_KIND, nearest(edge.iter().copied(), player))
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// What `Waterfalls` finds: each cell with the way it is climbed, and the patches of falls.
+type FallsFound = (IndexMap<Cell, &'static str>, Vec<Vec<Cell>>);
+
 /// The waterfalls, each cell with the way it is climbed, between the water below and above
-/// (`Ground.falls`, spike 170). Not listed.
+/// (`Ground.falls`, spike 170); each of the zone's listed under obstacles at its cell nearest
+/// the player.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Waterfalls;
 
 impl Landform for Waterfalls {
     fn found(&self, matrix: &Matrix) -> Result<Found> {
-        Ok(Rc::new(matrix.terrain.rises(&[FALLS])?))
+        let rises = matrix.terrain.rises(&[FALLS])?;
+        let falls = patches(&matrix.cells(&|kind| kind == FALLS)?);
+        Ok(Rc::new((rises, falls) as FallsFound))
+    }
+
+    fn listed(&self, found: &Found, here: &Here) -> Result<Vec<Interactable>> {
+        let mut out: Vec<Interactable> = Vec::new();
+        for patch in &found_as::<FallsFound>(found).1 {
+            out.push(Interactable {
+                source: place_source(FALLS_SOURCE, cell_number(patch[0]))?,
+                home: Some(here.r#where.zone),
+                ..Interactable::new(
+                    OBSTACLES,
+                    WATERFALL_KIND,
+                    nearest(patch.iter().copied(), here.r#where.cell),
+                )
+            });
+        }
+        Ok(out)
     }
 
     fn laid(&self, found: &Found, ground: Ground, _here: &Here) -> Result<Ground> {
         Ok(Ground {
-            falls: found_as::<IndexMap<Cell, &'static str>>(found).clone(),
+            falls: found_as::<FallsFound>(found).0.clone(),
             ..ground
         })
     }
@@ -1187,7 +1284,8 @@ impl Landform for Conveyors {
                 .find(|item| item.code == self.switch)
                 .map(|item| item.cell),
         };
-        let (now, other) = if (here.turned)(self.state)? {
+        let turned = (here.turned)(self.state, 1)?;
+        let (now, other) = if turned.is_some_and(|turned| turned.first().is_some_and(|&b| b != 0)) {
             (flipped, self.ways.clone())
         } else {
             (self.ways.clone(), flipped)
@@ -1216,6 +1314,60 @@ impl Landform for Conveyors {
             },
         )
     }
+}
+
+/// One zone's floor strips, each turned about its middle by a switch, whose gaps the player
+/// cannot step into, though the chunk has them open: Snowbelle City Gym's four, where P walked
+/// into them (x_eighth_gym, spike 286). The gaps of each strip are its module's (`Here.gym_floor`)
+/// for the times its switch has turned it, as on entering until a sweep finds the Gym's object,
+/// laid on the ground floor alone (`Ground.gaps`). The ends of the ice up the middle are shut on
+/// every floor while the byte after the counts is 0: a player says the ice is slid only once
+/// Wulfric is beaten, the byte was 0 in both movies, before him, and the module's code tests
+/// it; that it is the leader beaten is not seen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurningFloor {
+    pub zone: i64,
+    /// The class of the Gym's object, and where in it, that points at a u32 a strip saying how
+    /// many times its switch has turned it, and a byte after them (`conveyors`).
+    pub state: (&'static str, i64),
+}
+
+impl Landform for TurningFloor {
+    fn laid(&self, _found: &Found, ground: Ground, here: &Here) -> Result<Ground> {
+        let floor = here.gym_floor;
+        let Some(floor) = floor.filter(|_| here.r#where.zone == self.zone) else {
+            return Ok(ground);
+        };
+        let size = 4 * floor.strips.len() as i64;
+        // Python's `or`: None, and no bytes, are the counts all 0.
+        let turned = (here.turned)(self.state, size + 1)?
+            .filter(|turned| !turned.is_empty())
+            .unwrap_or_else(|| vec![0; size as usize + 1]);
+        let mut gaps: HashSet<Cell> = HashSet::new();
+        for (i, strip) in floor.strips.iter().enumerate() {
+            let i = i as i64;
+            gaps.extend(strip.at(little(py::slice(&turned, 4 * i, 4 * i + 4))));
+        }
+        let shut = if *turned
+            .get(size as usize)
+            .ok_or_else(|| Error::index("index out of range"))?
+            != 0
+        {
+            HashSet::new()
+        } else {
+            floor.shut.clone()
+        };
+        Ok(Ground {
+            gaps,
+            shut,
+            ..ground
+        })
+    }
+}
+
+/// `int.from_bytes(data, "little")`.
+fn little(data: &[u8]) -> i64 {
+    data.iter().rev().fold(0, |n, &byte| n << 8 | byte as i64)
 }
 
 /// The strands a player walks diagonally between, by a bit of a cell's word, as X's Santalune Gym
@@ -1281,6 +1433,7 @@ pub fn gen6() -> Vec<Arc<dyn Landform>> {
         Arc::new(Holes),
         Arc::new(DiveSpots),
         Arc::new(Currents),
+        Arc::new(Water),
         Arc::new(Waterfalls),
         Arc::new(Ice),
     ]

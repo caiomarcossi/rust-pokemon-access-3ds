@@ -36,28 +36,39 @@
 //! round's three are said in that order in its opening, as Berry Picker's are (`_lineup`): all
 //! three are in the records from the opening, those not yet up below the screen (spike 273's tape).
 //!
+//! The round's score, its combo and each "MISS!" come at every ball, faster than a screen reader
+//! says them behind the balls (players, 2026-11-04), and are left unsaid as they come unless the
+//! player asks (`[pa3ds.amie] head_it_score`); a key says them, with the clock or the chances left
+//! (`score`). The game's words, as the screen draws them, each known by the
+//! layout it is drawn in and that layout's pane (`SCORE_WINDOW`, `HIT`, `STATUS`).
+//!
 //! Bound by:
 //! - ADR-0009: a Pokémon is tapped on the player's key, by touch mode, as the target it has just
 //!   named.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
+use regex::Regex;
 
 use crate::core::binary::{f32, u32};
-use crate::core::clips;
+
 use crate::core::discovery::HEAP_SPAN;
 use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Category;
 use crate::core::words::own;
-use crate::games::common::field::keys::{HEAD_IT, HEADERS};
+use crate::games::common::field::keys::{HEAD_IT, HEADERS, SCORE_KEY};
 use crate::games::common::layout::Layouts;
+use crate::games::common::layout_file::LayoutFile;
 use crate::games::common::pokemon;
-use crate::games::common::touch::{HEIGHT, ImageOf, Target, WIDTH};
+use crate::games::common::screen::{ScreenText, in_rows, join};
+use crate::games::common::touch::{FileOf, HEIGHT, ImageOf, OnScreen, Target, WIDTH};
 use crate::games::gen6::rom::cries::Crier;
-use crate::games::gen6::subscreen::berry_picker::{Name, Touching};
+use crate::games::gen6::subscreen::berry_picker::{Name, Process, Touching};
 use crate::games::gen6::subscreen::super_training::pictures;
 use crate::py::{self, Error, PySet, Result};
 
@@ -80,6 +91,28 @@ pub const PLACE: i64 = 0x14;
 /// How far either side of the middle a Pokémon or a ball is in the middle column: the Pokémon
 /// stand at -120, 0 and 120, the balls fall at -100, 0 and 100.
 pub const APART: i64 = 50;
+pub const BALL: &str = "N3app7heading4BallE";
+pub const BALL_RECORDS: i64 = 0x1C;
+pub const BALL_SIZE: i64 = 0x3C;
+pub const BALL_COUNT: i64 = 20;
+pub const SPEED: i64 = 0x10;
+/// The game's own record of each ball, held by its `app::heading::Ball`, a record a ball, its
+/// index first (spike 273, live):
+///
+/// ```text
+/// record  +0x10  its speed: how far it fell at its last step
+///         +0x14  its rise: how much faster each step makes it, 0.2 to 1.2, the same from the
+///                top to the bottom
+///         +0x28  x, then y, as its picture has them
+/// ```
+///
+/// Each step it falls its speed and its rise more, a step every other frame (`STEP`): over 35 falls
+/// of Unlimited and 35 of a round of Hard live, the giant ball's among them, every height was the
+/// one before less the speed after, to the last digit.
+pub const ACROSS: i64 = 0x28;
+/// How far from where a ball's picture was read its record may be, a step apart as the two were
+/// read: the fastest steps read were 27.
+pub const NEAR: f64 = 30.0;
 pub const GIANT: &str = "giant";
 /// The balls' pictures: `ball00_00.bclim` and on through the round, and after time up one more,
 /// the giant ball, `giant01.bclim` or `giant02.bclim`, down the middle (spike 273, live).
@@ -94,10 +127,13 @@ pub const BODY: i64 = 200;
 /// How tall the touch areas over the Pokémon are.
 pub const TALL: f64 = 120.0;
 /// How far above the screen's middle a ball is as a tap sent then heads it at the sweet spot, for
-/// 3 points rather than 1: tapped by a timer as the ball reached it, 0.2 s after a cue that much
-/// ahead, all 6 were, and 0.05 s either side none of 12, though all were headed (spike 273, live).
-/// Every ball's but the giant's (`GIANT_SWEET`).
-pub const SWEET: f64 = 35.0;
+/// 3 points rather than 1, and 6 rather than 2 from the 16th hit of a combo: the middle of 12 to -38,
+/// where taps sent 0 to 0.2 s after balls of 23 to 33 a step reached 35 were, the same heights at
+/// every speed; a ball is headed at all from about 50 to -100 (or_amie_head_it_hard, spike 273,
+/// live). It was 35, from taps by a cue that took a ball to keep its speed, 40 to 70 ms late: timed
+/// by its record, every tap at 35 was headed and none at the sweet spot. Every ball's but the
+/// giant's (`GIANT_SWEET`).
+pub const SWEET: f64 = -13.0;
 /// `SWEET` for the giant ball after time up, 50 points rather than 10, higher as the ball is
 /// bigger: or_amie_head_it_hard cut before it and played on, it fell through the same heights each
 /// run, a frame apart, and a tap sent as it was read at 125 or 104 was a sweet spot every time, five
@@ -105,39 +141,63 @@ pub const SWEET: f64 = 35.0;
 /// the frame it comes in, so the sweet spot runs from the frame at 125 to the one at 82, and 104
 /// starts its middle: a frame to spare either side. Aimed at 115, half a frame early, a tap 0.4 s
 /// after the cue was read at 145 once in two. Cued for `SWEET`, its "!" came late, and a tap the
-/// lead after it missed (Orion, or_amie_head_it_normal).
+/// lead after it missed (or_amie_head_it_normal).
 pub const GIANT_SWEET: f64 = 104.0;
 /// Seconds before the ball reaches `SWEET` the cue sounds, as it ships (`[pa3ds.amie]
 /// head_it_lead`): about how long a player takes from the cue to the tap, the sound's way out to
 /// their ears, hearing it, and the key's way through pa3ds to the game. It was 0.2, the delay after
-/// which the spike's own taps, sent by a timer, all hit the sweet spot; Orion's, by ear, hit nothing
-/// at it (2026-11-01).
+/// which the spike's own taps, sent by a timer, all hit the sweet spot; a player's, by ear, hit
+/// nothing at it (2026-11-01).
 pub const LEAD: f64 = 0.4;
-/// The game's frames a second as `gen6.frames` counts them, the screen's: 59.83. Most falls fit
-/// best stepping every other one, and the round's own count of frames (`Process` +0x60, 30 a second)
-/// stands still while the giant ball falls (spike 277, live).
+/// The game's frames a second as `gen6.frames` counts them, the screen's: 59.83. The round's own
+/// count of frames (`Process` +0x60, 30 a second) stands still while the giant ball falls (spike
+/// 277, live).
 pub const FRAME_RATE: f64 = 268111856.0 / 4481136.0;
+/// Seconds a ball's step takes, by its record (`BALL`): two frames, every ball on the same ones. Of
+/// the steps of three runs live, Omega Ruby's Unlimited and Hard and X's Hard, 2.0 frames apart on
+/// average, nine in ten were first read on an even frame and the rest a frame later (spike 273).
+pub const STEP: f64 = 2.0 / FRAME_RATE;
+/// Seconds apart ticks read at most while balls fall (`tick`), 10 to 40 ms, and up to 100 behind a
+/// slow poll of the screen (spike 273, live): a cue due before the next waits for its moment, the
+/// next taken to be as far off as the furthest apart of the last second's, those further apart
+/// being the time no ball fell. Taken from the tick before, a second back, a ball cued from its
+/// first read after none fell waited 0.3 to 0.7 s in the tick, and the screen with it; with that
+/// time in it at 0.1 s, a cue waited 93 ms (spike 273, live). Taken to be as far off as the last
+/// alone, a tick 10 ms after the one before let a cue due 20 ms on wait for one 40 ms on.
+pub const TICK: f64 = 0.1;
 /// Seconds of ticks the frame clock is set by: when each frame began, by the tick that read its
 /// count soonest after, so a stall of the emulator is forgotten a second on.
 pub const WINDOW: f64 = 1.0;
-/// Seconds a ball is followed before it may be cued. Timed by fewer heights, read from one tick to
-/// the next a frame apart or none, its speed jumped; and on a tape, whose heights change five times
-/// a second, a ball 43 units lower a tick later was cued 374 above `SWEET` (as_amie_head_it).
-pub const RUN_IN: f64 = 0.2;
-pub const FASTEST: f64 = 1500.0;
-/// A ball read lower than `MISREAD` below where it could have fallen at `FASTEST` units a second
-/// since its last height is misread, and skipped: of 1,700 reads a round live, 1 to 6 were a single
-/// tick 249 to 319 below the ball, the next back in line, and timed as a fall such a read sounded the
-/// cue at once, 0.66 s early (spike 273, live). The fastest fall read was 40 units a frame, 1,200 a
-/// second, near the bottom.
-pub const MISREAD: f64 = 150.0;
+/// A picture of the layout the round's score and combo are drawn in: the score in pane `2`,
+/// "819", and from the third hit the combo in pane `7`, "98-HIT COMBO", for a second after each
+/// hit; its other words are the results' "Poké Puffs received!" (or_amie_head_it_normal's and
+/// _unlimited's tapes).
+pub const SCORE_WINDOW: &str = "scorewindow.bclim";
+pub const SCORE_PANE: &str = "2";
+pub const COMBO_PANE: &str = "7";
+/// A picture of the layout a ball headed or missed is drawn in, whose only words are "MISS!", a
+/// pane a column (`MISSED`).
+pub const HIT: &str = "hit01.bclim";
+pub const MISSED: &str = "missed";
+/// A picture of the layout the round's clock is drawn in, "Time Left: 23", in group `5m`, or
+/// Unlimited's chances, "Chances:" and "2", in group `5j` (`GROUPS`, `LEFT`); and its high score,
+/// and the results.
+pub const STATUS: &str = "win_heading.bclim";
+/// The zeros the round pads its numbers with, "053" for 53: a screen reader said "zero five
+/// three", and they are left out of the score, the clock and the results.
+/// Python's `\b0+(?=\d)` ends in a look-ahead, which the `regex` crate lacks: the digit after the
+/// zeros is matched here and written back (`HeadIt::reworded`).
+pub static LEADING_ZEROS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b0+(\d)").unwrap());
+pub const GROUPS: [&str; 2] = ["5m", "5j"];
+pub const LEFT: &str = "left";
 pub const COMING: &str = "head-it-ball";
 pub const NOBODY: &str = "head-it-ball-nobody";
 pub const NOT_UP: &str = "head-it-no-pokemon";
+pub const NO_SCORE: &str = "head-it-no-score";
 pub const LINEUP: &str = "head-it-lineup";
 pub const ESTIMATE: &str = "head-it-estimate";
 /// Seconds after a cue within which the key of its ball's Pokémon answers it: the ball is past
-/// the bottom about 0.9 s after it (Orion's logged round at a 0.4 s lead).
+/// the bottom about 0.9 s after it (a player's logged round at a 0.4 s lead).
 pub const ANSWER: f64 = 1.0;
 /// Answers a round needs before pa3ds says its estimate of the lead.
 pub const TAPS: usize = 3;
@@ -165,6 +225,13 @@ pub struct Ball {
 /// be tapped.
 pub struct HeadIt {
     memory: Rc<dyn Memory>,
+    /// The layout file a layout's root was built from, which knows the score's layouts by
+    /// their pictures (`scored`).
+    file_of: FileOf,
+    /// The screen's words as its last poll read them.
+    on_screen: OnScreen,
+    /// The round's combo as the screen last showed it, until a "MISS!" ends it (`score`).
+    combo: String,
     names: Rc<ClassNames>,
     layouts: Rc<Layouts>,
     image_of: ImageOf,
@@ -172,8 +239,15 @@ pub struct HeadIt {
     name: Name,
     /// Model object -> the vtable it was found with.
     models: IndexMap<i64, i64>,
-    /// The app's own object -> the vtable it was found with: what the round is doing.
-    apps: IndexMap<i64, i64>,
+    /// The `Ball` objects the sweep found: one is the round's, and the sweep finds others
+    /// that never change (spike 273, live).
+    ball_objects: Vec<i64>,
+    /// Each ball falling -> where its record in the round's `Ball` begins, once found
+    /// (`_in_flight`).
+    flights: IndexMap<i64, i64>,
+    /// Where an app's process begins while that app runs, else None
+    /// (`apps.RunningApp.process`): Head It's says what the round is doing.
+    process: Process,
     /// The balls on their way down at the last poll, by pane.
     falling: IndexMap<i64, Ball>,
     /// Sounds the cue for a ball in a column, the game's "!" (`profile.CUE_SOUND`), or None
@@ -187,14 +261,17 @@ pub struct HeadIt {
     sleep: Rc<dyn Fn(f64)>,
     /// The last second's ticks: when each read, and the game's count of frames then.
     ticks: Vec<(f64, Option<i64>)>,
-    /// Each ball falling -> for each of its heights, the game's count of frames as it was
-    /// read, and as the tick before read it, which saw the height before (`_stepped`).
-    reads: IndexMap<i64, Vec<(i64, Option<i64>)>>,
+    /// How many of the round's ticks first read a ball's step on an even frame, and on an odd
+    /// one: its balls step on the frames of the most (`STEP`).
+    pub(crate) parity: [i64; 2],
     /// Plays a Pokémon's cry toward its side as its ball comes, and says whether it did; None
-    /// where Pokémon are said by name alone (`[pa3ds.amie] feedback_style`).
+    /// where Pokémon are said by name alone (`[pa3ds.amie] head_it_style`).
     cry: Option<Crier>,
     /// Whether the cry, where it plays, is said in the name's place.
     instead: bool,
+    /// How a ball is said as it comes: spoken, or only logged, for a player who asks for the
+    /// cue alone (`head_it_style` "none").
+    said: Option<Category>,
     /// Each ball falling -> the heights it has fallen through, each with when it was first
     /// read there: its whole fall.
     heights: IndexMap<i64, Vec<(f64, f64)>>,
@@ -218,13 +295,15 @@ pub struct HeadIt {
 }
 
 impl HeadIt {
-    /// What the heap is swept for: the Pokémon, who stands where, and the app's own object, which
-    /// says whether balls fall.
-    pub const CLASSES: [&'static str; 2] = [MODEL, APP];
+    /// What the heap is swept for: the Pokémon, who stands where, and the balls' own records,
+    /// how fast each falls. The app's own object, which says whether balls fall, is the process
+    /// the game runs, known as the app starts (`process`).
+    pub const CLASSES: [&'static str; 2] = [MODEL, BALL];
 
     /// `HeadIt(...)` with every argument; Python's `lead` defaults to `LEAD`, its `clock` to
-    /// `time.monotonic`, its `cry` to None, its `instead` to False, its `frames` to none and its
-    /// `sleep` to `time.sleep`.
+    /// `time.monotonic`, its `cry` to None, its `instead` to False, its `named` to True, its
+    /// `frames` to none, its `sleep` to `time.sleep`, its `process` to none, its `file_of` to
+    /// none and its `on_screen` to nothing.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         memory: Rc<dyn Memory>,
@@ -237,17 +316,26 @@ impl HeadIt {
         clock: Rc<dyn Fn() -> f64>,
         cry: Option<Crier>,
         instead: bool,
+        named: bool,
         frames: Frames,
         sleep: Rc<dyn Fn(f64)>,
+        process: Process,
+        file_of: FileOf,
+        on_screen: OnScreen,
     ) -> Self {
         HeadIt {
             memory,
+            file_of,
+            on_screen,
+            combo: String::new(),
             names,
             layouts,
             image_of,
             name,
             models: IndexMap::new(),
-            apps: IndexMap::new(),
+            ball_objects: Vec::new(),
+            flights: IndexMap::new(),
+            process,
             falling: IndexMap::new(),
             cue,
             lead,
@@ -255,9 +343,10 @@ impl HeadIt {
             frames,
             sleep,
             ticks: Vec::new(),
-            reads: IndexMap::new(),
+            parity: [0, 0],
             cry,
             instead,
+            said: named.then_some(Category::Screen),
             heights: IndexMap::new(),
             cued: PySet::new(),
             told: false,
@@ -269,37 +358,33 @@ impl HeadIt {
         }
     }
 
-    /// The models and apps a sweep found, by class: all of them, or with `adding` the new
-    /// ones.
+    /// The models and `Ball`s a sweep found: all of them, or with `adding` the new ones.
     pub fn track(&mut self, found: &IndexMap<i64, String>, adding: bool) -> Result<()> {
-        let mut kept: IndexMap<&str, IndexMap<i64, i64>> =
-            [(MODEL, &self.models), (APP, &self.apps)]
-                .into_iter()
-                .map(|(kind, have)| {
-                    (
-                        kind,
-                        if adding {
-                            have.clone()
-                        } else {
-                            IndexMap::new()
-                        },
-                    )
-                })
-                .collect();
+        let mut kept = if adding {
+            self.models.clone()
+        } else {
+            IndexMap::new()
+        };
+        let mut balls = if adding {
+            self.ball_objects.clone()
+        } else {
+            Vec::new()
+        };
         for (&at, name) in found {
-            if let Some(objects) = kept.get_mut(name.as_str()) {
-                objects.insert(at, u32(&self.memory.read(at, 4)?, 0)?);
+            if name == MODEL {
+                kept.insert(at, u32(&self.memory.read(at, 4)?, 0)?);
+            } else if name == BALL && !balls.contains(&at) {
+                balls.push(at);
             }
         }
-        self.models = kept.shift_remove(MODEL).unwrap_or_default();
-        self.apps = kept.shift_remove(APP).unwrap_or_default();
+        (self.models, self.ball_objects) = (kept, balls);
         Ok(())
     }
 
     /// The round's three Pokémon as its opening starts (`_lineup`), and while balls fall each
     /// ball that has just come, by the Pokémon it falls at, as the screen's words; and, only
     /// logged (None), each ball gone by with the cue on and none sounded for it, with its last
-    /// heights: one of Orion's logged round's twenty went so (77.49 s), and nothing said why.
+    /// heights: one of a player's logged round's twenty went so (77.49 s), and nothing said why.
     pub fn poll(
         &mut self,
         running: Option<&str>,
@@ -316,10 +401,17 @@ impl HeadIt {
         }
         self.round = phase.is_some_and(|phase| (FALLING..=LAST).contains(&phase));
         if !self.round {
-            (self.falling, self.missed) = (IndexMap::new(), PySet::new());
-            (self.heights, self.reads, self.cued) =
-                (IndexMap::new(), IndexMap::new(), PySet::new());
+            (self.falling, self.missed, self.combo) =
+                (IndexMap::new(), PySet::new(), String::new());
+            (self.heights, self.cued, self.flights, self.parity) =
+                (IndexMap::new(), PySet::new(), IndexMap::new(), [0, 0]);
             return Ok(said);
+        }
+        let shown = self.shown()?;
+        if shown.contains_key(MISSED) {
+            self.combo = String::new();
+        } else if let Some(combo) = shown.get(COMBO_PANE) {
+            self.combo = join(&in_rows(combo.clone()), false);
         }
         let mut falling = self.balls()?;
         // A ball missing from one poll and back at the next no higher is the same ball, not said
@@ -386,7 +478,7 @@ impl HeadIt {
         self.heights
             .retain(|pane, _| falling.contains_key(pane) && !gone.contains(*pane));
         let heights = &self.heights;
-        self.reads.retain(|pane, _| heights.contains_key(pane));
+        self.flights.retain(|pane, _| heights.contains_key(pane));
         // `falling.keys() - gone`: a set of the dict's keys, `gone`'s discarded from it.
         let mut left = PySet::of_dict(&falling_keys);
         left.difference_update(&gone);
@@ -401,7 +493,7 @@ impl HeadIt {
             .collect();
         for column in new {
             let Some((_, called, _, found)) = standing.get(&column) else {
-                said.push((LOG.to_string(), own(NOBODY, &[]), Some(Category::Screen)));
+                said.push((LOG.to_string(), own(NOBODY, &[]), self.said));
                 continue;
             };
             // Its cry toward its side, in its name's place where the player asks.
@@ -414,16 +506,16 @@ impl HeadIt {
             said.push((
                 LOG.to_string(),
                 own(COMING, &[("pokemon", called)]),
-                Some(Category::Screen),
+                self.said,
             ));
         }
         Ok(said)
     }
 
     /// The round's three Pokémon left to right, its keys' order, said once in its opening and
-    /// again in each Play Again's, as Berry Picker's are (Orion, 2026-11-01: "the same precedent
-    /// as berry picker"): on Easy two come up only as the round goes on, and in Orion's first
-    /// logged round he pressed the keys in the order the Pokémon came up, all but Windsong's
+    /// again in each Play Again's, as Berry Picker's are ("the same precedent as
+    /// berry picker"): on Easy two come up only as the round goes on, and in a player's first
+    /// logged round they pressed the keys in the order the Pokémon came up, all but Windsong's
     /// wrong. Left to right is the game's own order of its records too (spike 273's tape).
     fn lineup(&mut self, phase: Option<i64>) -> Result<Vec<(String, String, Category)>> {
         if phase.is_none_or(|phase| phase >= FALLING) {
@@ -457,8 +549,8 @@ impl HeadIt {
 
     /// pa3ds's estimate of the player's lead, said once at the round's results: the middle
     /// of how long after each cue the key of its ball's Pokémon came, for the player to put in
-    /// `[pa3ds.amie] head_it_lead` or nudge from. Never used in the round itself (Orion,
-    /// 2026-11-01: a lead changed mid-round throws off a player's own sense of it), and said as
+    /// `[pa3ds.amie] head_it_lead` or nudge from. Never used in the round itself
+    /// (a lead changed mid-round throws off a player's own sense of it), and said as
     /// pa3ds's, not the game's.
     fn estimate(&mut self, phase: Option<i64>) -> Vec<(String, String, Category)> {
         let Some(phase) = phase.filter(|&phase| phase >= FALLING) else {
@@ -480,6 +572,105 @@ impl HeadIt {
             ),
             Category::Screen,
         )]
+    }
+
+    /// Whether words on the screen are the round's score, its combo or a "MISS!": what comes
+    /// at every ball (`screen_announce`).
+    pub fn scored(&self, piece: &ScreenText, running: Option<&str>) -> Result<bool> {
+        if running != Some(APP) {
+            return Ok(false);
+        }
+        let part = self.part(piece, (self.file_of)(piece.root).as_deref())?;
+        Ok(part.is_some_and(|part| [SCORE_PANE, COMBO_PANE, MISSED].contains(&part)))
+    }
+
+    /// The round's score, its combo and its clock or chances, "819, 98-HIT COMBO, Time
+    /// Left: 23", or "" where none is on the screen. The combo is the one last shown: the game
+    /// shows it for a second after each hit, and it stands until a "MISS!" (or_amie_head_it_
+    /// normal's tape).
+    pub fn score(&self, running: Option<&str>) -> Result<String> {
+        if running != Some(APP) {
+            return Ok(String::new());
+        }
+        let shown = self.shown()?;
+        let mut said: Vec<String> = Vec::new();
+        if let Some(score) = shown.get(SCORE_PANE) {
+            said.push(join(&in_rows(score.clone()), false));
+        }
+        if !self.combo.is_empty() {
+            said.push(self.combo.clone());
+        }
+        if let Some(left) = shown.get(LEFT) {
+            said.push(join(&in_rows(left.clone()), false));
+        }
+        Ok(said.join(", "))
+    }
+
+    /// The words on the screen with the numbers of the round's layouts, its score's and its
+    /// clock's and results', unpadded (`LEADING_ZEROS`): "Heading Points 53", not "053".
+    pub fn reworded(&self, found: IndexMap<i64, ScreenText>) -> IndexMap<i64, ScreenText> {
+        let padded: IndexSet<i64> = found
+            .values()
+            .filter(|piece| LEADING_ZEROS.is_match(&piece.text))
+            .map(|piece| piece.root)
+            .collect();
+        let mine: HashSet<i64> = padded
+            .into_iter()
+            .filter(|&root| {
+                (self.file_of)(root)
+                    .is_some_and(|file| draws(&file, SCORE_WINDOW) || draws(&file, STATUS))
+            })
+            .collect();
+        if mine.is_empty() {
+            return found;
+        }
+        found
+            .into_iter()
+            .map(|(r#box, piece)| {
+                if mine.contains(&piece.root) {
+                    let text = LEADING_ZEROS.replace_all(&piece.text, "${1}").into_owned();
+                    (r#box, ScreenText { text, ..piece })
+                } else {
+                    (r#box, piece)
+                }
+            })
+            .collect()
+    }
+
+    /// The round's words on the screen by what they are (`_part`).
+    fn shown(&self) -> Result<IndexMap<&'static str, Vec<ScreenText>>> {
+        let mut shown: IndexMap<&'static str, Vec<ScreenText>> = IndexMap::new();
+        let mut files: IndexMap<i64, Option<Rc<LayoutFile>>> = IndexMap::new();
+        for piece in (self.on_screen)() {
+            if !files.contains_key(&piece.root) {
+                files.insert(piece.root, (self.file_of)(piece.root));
+            }
+            if let Some(part) = self.part(&piece, files[&piece.root].as_deref())? {
+                shown.entry(part).or_default().push(piece);
+            }
+        }
+        Ok(shown)
+    }
+
+    /// What words of a layout built from `file` are of the round: its score `SCORE_PANE`, its
+    /// combo `COMBO_PANE`, a "MISS!" `MISSED`, or its clock or chances `LEFT`; else None.
+    fn part(&self, piece: &ScreenText, file: Option<&LayoutFile>) -> Result<Option<&'static str>> {
+        let Some(file) = file else {
+            return Ok(None);
+        };
+        if draws(file, HIT) {
+            return Ok(Some(MISSED));
+        }
+        if draws(file, SCORE_WINDOW) {
+            let name = name(&self.layouts, piece.r#box)?;
+            return Ok([SCORE_PANE, COMBO_PANE]
+                .into_iter()
+                .find(|&pane| pane == name));
+        }
+        if draws(file, STATUS) && GROUPS.contains(&name(&self.layouts, piece.parent)?.as_str()) {
+            return Ok(Some(LEFT));
+        }
+        Ok(None)
     }
 
     /// A Pokémon's own key has tapped it: an answer to its last cue, timed, where one
@@ -519,28 +710,20 @@ impl HeadIt {
 
     /// Whether balls fall, from START! through the one after time up. The opening
     /// demonstrates a ball falling at the Pokémon and headed back, the game's own, said nothing
-    /// of as Berry Picker's opening is (spike 273, live). With no app's object found, none do: the
-    /// sweep finds it with the Pokémon, and as Quit closed the round it was gone while they were
-    /// not, and they were offered for 2 s (as_amie_head_it's tape).
+    /// of as Berry Picker's opening is (spike 273, live). Outside Head It none do: while the app's
+    /// object was swept for, Quit closed the round with the object gone and the Pokémon not, and
+    /// they were offered for 2 s (as_amie_head_it's tape).
     fn playing(&self) -> Result<bool> {
         let phase = self.phase()?;
         Ok(phase.is_some_and(|phase| (FALLING..=LAST).contains(&phase)))
     }
 
-    /// What the round is doing (`PHASE`), or None with no app's object found.
+    /// What the round is doing (`PHASE`), read from Head It's process, or None outside it.
     fn phase(&self) -> Result<Option<i64>> {
-        for (&at, &vtable) in &self.apps {
-            let head = self.memory.read(at, PHASE + 4)?;
-            // A copy in the module's code, as `Model`'s are, holds an instruction there: a word
-            // far past the last phase.
-            if u32(&head, 0)? == vtable {
-                let phase = u32(&head, PHASE)?;
-                if phase <= LIST {
-                    return Ok(Some(phase));
-                }
-            }
-        }
-        Ok(None)
+        let Some(process) = (self.process)(APP) else {
+            return Ok(None);
+        };
+        Ok(Some(u32(&self.memory.read(process + PHASE, 4)?, 0)?))
     }
 
     /// Whether the heap's whole sweep waits: while balls fall, as the last poll read, cue or
@@ -558,20 +741,26 @@ impl HeadIt {
     }
 
     /// Follow each ball falling, every tick, and sound the cue as it is due: the lead before
-    /// the ball reaches its sweet spot, `SWEET` or the giant's `GIANT_SWEET`, by its whole fall
-    /// so far (`due`). Balls fall at different speeds (Bulbapedia: slow, fast and quickening
-    /// with a combo), and each faster and faster: on as_amie_head_it's tape one went from 120
-    /// units a second to 520 over 2 s, another reached 680 at `SWEET`. The screen's poll, a
-    /// fifth of a second, finds the balls; a ball's height alone is read every tick.
+    /// the ball reaches its sweet spot, `SWEET` or the giant's `GIANT_SWEET`. The game's own
+    /// record of the ball (`_in_flight`) says how far it falls at its next step and how much
+    /// faster each step makes it, so when it gets there (`falls`). Balls fall at different
+    /// speeds, each faster and faster, and past about 100 hits in under a second: fitted to the
+    /// heights read of its first 0.2 s, as the cue was timed before, a third or more of such a
+    /// ball's cues came early (spike 273, live). The screen's poll, a fifth of a second, finds
+    /// the balls; a ball's record is read every tick.
     ///
-    /// A tick reads 10 to 40 ms apart, up to a frame or two after the ball stepped, so each
-    /// height is timed by the frame of the game's count it stepped on (`stepped`), a tick a
-    /// frame turned in left out; a frame's moment is when the tick that read its count soonest
-    /// after it did, over the last second (`WINDOW`). And a cue due before the next tick waits
-    /// for its moment here, where it sounded at the read nearest it, up to half a tick off. A
-    /// perfect player's taps, the lead after each cue on Hard, found the ball 0 to 50 above the
-    /// middle at the next read 32 times in 33, against 23 to 28 before (spike 277, live). Without
-    /// the count, each height is timed as it was read.
+    /// A tick reads 10 to 40 ms apart, up to a frame after the ball stepped, so a height is timed
+    /// by the frame it stepped on: the last of the parity most of the round's steps were first
+    /// read on (`STEP`). A frame's moment is when the tick that read its count soonest after it
+    /// did, over the last second (`WINDOW`). And a cue due before the next tick waits for its
+    /// moment here, where it sounded at the read nearest it, up to half a tick off: a perfect
+    /// player's taps, the lead after each cue on Hard, found the ball 0 to 50 above the middle
+    /// at the next read 32 times in 33, against 23 to 28 before (spike 277, live). Without the
+    /// count, each height is timed as it was read.
+    ///
+    /// A ball is cued only falling, its last height below the one before: headed back up, its
+    /// record's speed stands where it was (spike 273, live). A ball whose record is not found is
+    /// not cued.
     pub fn tick(&mut self) -> Result<()> {
         let Some(cue) = self.cue.clone() else {
             return Ok(());
@@ -579,15 +768,32 @@ impl HeadIt {
         let counted = (self.frames)()?;
         let y = self.layouts.shape.y;
         // Not through `Layouts`, which keeps what it read until the screen's next poll.
-        let mut heights: IndexMap<i64, f64> = IndexMap::new();
+        let mut read: IndexMap<i64, f64> = IndexMap::new();
         for (&pane, ball) in &self.falling {
-            heights.insert(pane, f32(&self.memory.read(pane + y, 4)?, 0)? - ball.root);
+            read.insert(pane, f32(&self.memory.read(pane + y, 4)?, 0)? - ball.root);
         }
+        let flights = self.in_flight(&read)?;
         let now = (self.clock)();
         if counted.is_some() && (self.frames)()? != counted {
             return Ok(());
         }
-        let before = self.ticks.last().and_then(|&(_, count)| count);
+        let heights: IndexMap<i64, f64> = read
+            .iter()
+            .map(|(&pane, &height)| {
+                (
+                    pane,
+                    flights.get(&pane).map_or(height, |&(flown, _, _)| flown),
+                )
+            })
+            .collect();
+        let moved: Vec<i64> = heights
+            .iter()
+            .filter(|&(pane, &height)| match self.heights.get(pane) {
+                Some(seen) if !seen.is_empty() => seen[seen.len() - 1].1 != height,
+                _ => true,
+            })
+            .map(|(&pane, _)| pane)
+            .collect();
         self.ticks.retain(|&(when, _)| now - when < WINDOW);
         self.ticks.push((now, counted));
         let (origin, at) = match counted {
@@ -603,59 +809,141 @@ impl HeadIt {
                         }
                     }
                 }
+                if moved.iter().any(|pane| flights.contains_key(pane)) {
+                    self.parity[py::modulo(counted, 2) as usize] += 1;
+                }
+                let odd = i64::from(self.parity[1] > self.parity[0]);
+                let frame = if self.parity.iter().any(|&each| each != 0) {
+                    counted - py::modulo(counted - odd, 2)
+                } else {
+                    counted
+                };
                 (
                     origin.expect("this tick's count"),
-                    counted as f64 / FRAME_RATE,
+                    frame as f64 / FRAME_RATE,
                 )
             }
         };
-        // The next tick, as far off as the last.
-        let ahead = if self.ticks.len() > 1 {
-            now - self.ticks[self.ticks.len() - 2].0
-        } else {
-            0.0
-        };
-        for (&pane, ball) in &self.falling {
-            let (column, sweet, height) = (ball.column, ball.sweet, heights[&pane]);
+        for &pane in &moved {
             let seen = self.heights.entry(pane).or_default();
-            let reads = self.reads.entry(pane).or_default();
-            // Not moved since, the same frame read again; or headed back up, a fall no longer.
-            if !seen.is_empty() && height == seen[seen.len() - 1].1 {
-                continue;
-            }
-            if !seen.is_empty()
-                && height
-                    < seen[seen.len() - 1].1 - FASTEST * (at - seen[seen.len() - 1].0) - MISREAD
-            {
-                continue;
-            }
-            if !seen.is_empty() && height > seen[seen.len() - 1].1 {
+            if !seen.is_empty() && heights[&pane] > seen[seen.len() - 1].1 {
                 seen.clear();
-                reads.clear();
             }
-            seen.push((at, height));
-            if let Some(counted) = counted {
-                reads.push((counted, before));
-            }
-            if self.cued.contains(pane) || height < sweet || at - seen[0].0 < RUN_IN {
-                continue;
-            }
-            let timed = if reads.len() == seen.len() {
-                stepped(seen, reads)
-            } else {
-                seen.clone()
-            };
-            let moment = origin + timed[timed.len() - 1].0 + due(&timed, sweet) - self.lead;
-            if moment - now <= ahead {
-                // Python's `max(0.0, x)`: the first unless the second is strictly greater.
-                let wait = moment - (self.clock)();
-                (self.sleep)(if wait > 0.0 { wait } else { 0.0 });
-                self.cued.add(pane);
-                self.cues.insert(column, (self.clock)());
-                cue(column);
+            seen.push((at, heights[&pane]));
+        }
+        // The next tick, as far off as the furthest apart of the last second's, but for those
+        // further apart than `TICK`, between which no ball fell.
+        // Python's `max(..., default=0.0)`: the first unless a later one is strictly greater.
+        let mut ahead: Option<f64> = None;
+        for pair in self.ticks.windows(2) {
+            let gap = pair[1].0 - pair[0].0;
+            if gap <= TICK && ahead.is_none_or(|most| gap > most) {
+                ahead = Some(gap);
             }
         }
+        let ahead = ahead.unwrap_or(0.0);
+        let mut due: Vec<(f64, i64)> = Vec::new();
+        for (&pane, &(height, speed, rise)) in &flights {
+            let (ball, seen) = (self.falling[&pane], &self.heights[&pane]);
+            if !self.cued.contains(pane) && height >= ball.sweet && seen.len() >= 2 {
+                due.push((
+                    origin + seen[seen.len() - 1].0 + falls(height, speed, rise, ball.sweet)
+                        - self.lead,
+                    pane,
+                ));
+            }
+        }
+        // Soonest first: two balls due before the next tick, waited for in the order found, cued
+        // the sooner late.
+        // Python's `sorted` of (moment, pane) tuples: the first parts that differ, by `<`.
+        let due = py::sorted_by_lt(
+            due,
+            |a: &(f64, i64), b: &(f64, i64)| {
+                if a.0 != b.0 { a.0 < b.0 } else { a.1 < b.1 }
+            },
+        );
+        for (moment, pane) in due {
+            if moment - now > ahead {
+                break;
+            }
+            let column = self.falling[&pane].column;
+            // Python's `max(0.0, x)`: the first unless the second is strictly greater.
+            let wait = moment - (self.clock)();
+            (self.sleep)(if wait > 0.0 { wait } else { 0.0 });
+            self.cued.add(pane);
+            self.cues.insert(column, (self.clock)());
+            cue(column);
+        }
         Ok(())
+    }
+
+    /// Each ball falling whose record in the round's `Ball` is found -> its height, speed and
+    /// rise as the record has them: the record falling in its column, within `NEAR` of the
+    /// height its picture was read at, kept for the ball once found. The giant ball's is one
+    /// of the twenty, stepping as the others do (spike 273, live on Hard).
+    fn in_flight(
+        &mut self,
+        heights: &IndexMap<i64, f64>,
+    ) -> Result<IndexMap<i64, (f64, f64, f64)>> {
+        let mut found: IndexMap<i64, (f64, f64, f64)> = IndexMap::new();
+        let mut records: Option<Vec<(i64, Vec<u8>)>> = None;
+        for (&pane, &height) in heights {
+            let ball = self.falling[&pane];
+            let kept_looked: Vec<(i64, Vec<u8>)>;
+            let looked: &[(i64, Vec<u8>)] = match self.flights.get(&pane) {
+                Some(&kept) => {
+                    kept_looked = vec![(kept, self.memory.read(kept, BALL_SIZE)?)];
+                    &kept_looked
+                }
+                None => {
+                    if records.is_none() {
+                        records = Some(self.ball_records()?);
+                    }
+                    records.as_deref().unwrap_or(&[])
+                }
+            };
+            let mut best: Option<(f64, i64, (f64, f64, f64))> = None;
+            for (at, raw) in looked {
+                let (speed, rise) = (f32(raw, SPEED)?, f32(raw, SPEED + 4)?);
+                let (x, y) = (f32(raw, ACROSS)?, f32(raw, ACROSS + 4)?);
+                let off = (y - height).abs();
+                if speed > 0.0
+                    && column(x) == ball.column
+                    && off <= NEAR
+                    && best.is_none_or(|(least, _, _)| off < least)
+                {
+                    best = Some((off, *at, (y, speed, rise)));
+                }
+            }
+            let Some((_, at, flight)) = best else {
+                self.flights.shift_remove(&pane);
+                continue;
+            };
+            self.flights.insert(pane, at);
+            found.insert(pane, flight);
+        }
+        Ok(found)
+    }
+
+    /// Every record of the `Ball`s found, where each begins and what it holds: a record
+    /// holds its index first, which the others found never do.
+    fn ball_records(&self) -> Result<Vec<(i64, Vec<u8>)>> {
+        let mut records: Vec<(i64, Vec<u8>)> = Vec::new();
+        for &at in &self.ball_objects {
+            let raw = self
+                .memory
+                .read(at, BALL_RECORDS + BALL_COUNT * BALL_SIZE)?;
+            for i in 0..BALL_COUNT {
+                let start = BALL_RECORDS + i * BALL_SIZE;
+                if u32(&raw, start)? == i {
+                    records.push((
+                        at + start,
+                        py::slice(&raw, start, start + BALL_SIZE).to_vec(),
+                    ));
+                }
+            }
+        }
+        Ok(records)
     }
 
     /// The Pokémon up in a column while balls fall, as touch mode offers it, or None.
@@ -742,127 +1030,35 @@ fn column(x: f64) -> i64 {
     i64::from(x > -APART as f64) + i64::from(x > APART as f64)
 }
 
-/// Seconds from the newest read until a ball reaches the height `at`, below 0 once past it,
-/// from the (when, height) of its whole fall so far, oldest first: a parabola fitted to them by
-/// least squares, all but the first, which can be the spare balls' 480 where the ball was 264 a
-/// tick later (spike 273, live). A ball speeds up steadily as it falls, so the more of the fall
-/// the better: over 528 falls of the live runs, each height timed as it was read, its moment
-/// came within a frame of the cue's for 75% of them, where the speeds over the last 0.2 s alone
-/// managed 44%, and within 50 ms for 92%, against 58% (spike 273). Timed by the frames the ball
-/// stepped on (`stepped`), a fall lies on its parabola exactly (spike 277). Never, for a ball no
-/// longer falling.
-pub fn due(seen: &[(f64, f64)], at: f64) -> f64 {
-    let Some((a, b, c)) = parabola(py::slice_from(seen, 1), seen[seen.len() - 1].0) else {
-        return f64::INFINITY;
-    };
-    // The root where it falls, c t^2 + b t + (a - at) = 0 written so as not to lose b to
-    // cancelling where c is small.
-    let left = a - at;
-    let reach = b * b - 4.0 * c * left;
-    if b >= 0.0 || reach < 0.0 {
-        return f64::INFINITY;
-    }
-    2.0 * left / (-b + reach.sqrt())
+/// Whether a layout file has a picture drawn with a texture, shown or not.
+fn draws(file: &LayoutFile, texture: &str) -> bool {
+    file.textures
+        .values()
+        .any(|textures| textures.iter().any(|each| each == texture))
 }
 
-/// A ball's (when, height) timed by the frames it stepped on, from the game's count of frames
-/// as each height was read and as the tick before read the one before it: a ball steps every
-/// frame, or every other one, odd or even, and its heights lie on a parabola of its steps, so of
-/// the three the one it fits best, leaving out any with a step no later than the tick that still
-/// saw the height before. Its first height, which can be stale, is kept as it was read.
-pub fn stepped(seen: &[(f64, f64)], reads: &[(i64, Option<i64>)]) -> Vec<(f64, f64)> {
-    let (mut best, mut least) = (seen.to_vec(), f64::INFINITY);
-    'parities: for parity in [None, Some(0), Some(1)] {
-        let mut points: Vec<(f64, f64)> = py::slice(seen, 0, 1).to_vec();
-        for (&(_, height), &(counted, before)) in seen.iter().skip(1).zip(reads.iter().skip(1)) {
-            let frame = match parity {
-                None => counted,
-                Some(parity) => counted - py::modulo(counted - parity, 2),
-            };
-            if before.is_some_and(|before| frame <= before) {
-                continue 'parities;
-            }
-            points.push((frame as f64 / FRAME_RATE, height));
-        }
-        let spread = spread(py::slice_from(&points, 1));
-        if spread < least {
-            (best, least) = (points, spread);
-        }
-    }
-    best
+fn name(layouts: &Layouts, pane: i64) -> Result<String> {
+    let name = layouts.name(pane)?;
+    let end = name
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(name.len());
+    Ok(py::decode_ascii(&name[..end]))
 }
 
-/// How far the points lie off the parabola fitted to them, squared and summed.
-fn spread(points: &[(f64, f64)]) -> f64 {
-    if points.is_empty() {
+/// Seconds from a ball's last step until it reaches the height `at`, by its record (`BALL`):
+/// `k` steps on it has fallen `k` speeds and `k (k + 1) / 2` rises, a step every `STEP`. Between
+/// steps, as the parabola through them; never, for a ball not falling.
+pub fn falls(height: f64, speed: f64, rise: f64, at: f64) -> f64 {
+    // rise / 2 k^2 + (speed + rise / 2) k = height - at, written so as not to lose it to
+    // cancelling where the rise is small.
+    let left = height - at;
+    let b = speed + rise / 2.0;
+    let reach = b * b + 2.0 * rise * left;
+    if b <= 0.0 || reach < 0.0 {
         return f64::INFINITY;
     }
-    let Some((a, b, c)) = parabola(points, points[points.len() - 1].0) else {
-        return f64::INFINITY;
-    };
-    let origin = points[points.len() - 1].0;
-    clips::sum(points.iter().map(|&(t, height)| {
-        power_of(
-            a + b * (t - origin) + c * power_of(t - origin, 2) - height,
-            2,
-        )
-    }))
-}
-
-/// The least-squares height = a + b t + c t^2 through the points, t from `origin`; None for
-/// fewer than four, or points that fix no parabola.
-fn parabola(points: &[(f64, f64)], origin: f64) -> Option<(f64, f64, f64)> {
-    if points.len() < 4 {
-        return None;
-    }
-    let mut sums = [0.0; 5];
-    let mut by = [0.0; 3];
-    for &(when, height) in points {
-        let t = when - origin;
-        for (power, sum) in sums.iter_mut().enumerate() {
-            *sum += power_of(t, power as i32);
-        }
-        for (power, sum) in by.iter_mut().enumerate() {
-            *sum += power_of(t, power as i32) * height;
-        }
-    }
-    let rows = [
-        [sums[0], sums[1], sums[2]],
-        [sums[1], sums[2], sums[3]],
-        [sums[2], sums[3], sums[4]],
-    ];
-    let whole = determinant(&rows);
-    if whole.abs() < 1e-12 {
-        return None;
-    }
-    let [a, b, c] = [0, 1, 2].map(|k| {
-        let mut m = rows;
-        for (i, row) in m.iter_mut().enumerate() {
-            row[k] = by[i];
-        }
-        determinant(&m) / whole
-    });
-    Some((a, b, c))
-}
-
-fn determinant(m: &[[f64; 3]; 3]) -> f64 {
-    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-}
-
-/// `t ** power` as Python's float does it: 1 for a power of 0, else the C library's `pow` of the
-/// size, as rail's are, never `powi`, its sign put back after for a negative `t`.
-fn power_of(t: f64, power: i32) -> f64 {
-    if power == 0 {
-        return 1.0;
-    }
-    let size = t.abs().powf(f64::from(power));
-    if t < 0.0 && power % 2 == 1 {
-        -size
-    } else {
-        size
-    }
+    2.0 * left / (b + reach.sqrt()) * STEP
 }
 
 /// `statistics.median`: the middle of the values sorted, or the mean of the two middle ones.
@@ -875,9 +1071,13 @@ fn median(values: &[f64]) -> f64 {
     (data[n / 2 - 1] + data[n / 2]) / 2.0
 }
 
-/// Head It's own keys (Orion, 2026-10-31): a key a Pokémon, by where it stands, left, in the
+/// Head It's own keys: a key a Pokémon, by where it stands, left, in the
 /// middle and right, which taps it, as touch mode's tap does the Pokémon it has just said. Touch
 /// mode's own keys still tap there as ever.
+///
+/// And a key that says the round's score, its combo and its clock or chances (`HeadIt.score`),
+/// which are left unsaid as they come unless the player asks ("the game itself
+/// already plays a sound" for a miss).
 ///
 /// `wrong` is what is heard for a key with nothing to do, a Pokémon not up or no ball falling: a
 /// sound, and "", or else the words.
@@ -900,13 +1100,21 @@ impl HeadItKeys {
         (running == Some(APP)).then_some(HEAD_IT)
     }
 
-    /// Tap the Pokémon of the key, with the line to say.
+    /// Tap the Pokémon of the key, or say the score, with the line to say.
     pub fn press(
         &self,
         action: &str,
         running: Option<&str>,
         touch: &mut dyn Touching,
     ) -> Result<String> {
+        if action == SCORE_KEY {
+            let score = self.game.borrow().score(running)?;
+            return Ok(if score.is_empty() {
+                (self.wrong)(&own(NO_SCORE, &[]))
+            } else {
+                score
+            });
+        }
         let column = HEADERS
             .iter()
             .position(|&header| header == action)

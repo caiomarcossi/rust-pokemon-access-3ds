@@ -5,7 +5,7 @@
 ### player has called them, what the game calls them out of the player's own ROM, and only
 ### then this file. So it is heard only when pa3ds cannot read the ROM.
 ###
-### Each table names what the English one does (Orion, 2026-10-14). Most words are the ROM's
+### Each table names what the English one does. Most words are the ROM's
 ### own in this language, out of the line the English word's comment names. Where the ROM has
 ### none, as for the Nurse and the people the English table calls by what their sprite's id
 ### says, the word is pa3ds's own, as the English one is.
@@ -340,6 +340,8 @@ sprite-0x204e = Bambola Snorlax
 sprite-0x204f = Gemma blu
 # Red Orb: text 114:534
 sprite-0x2050 = Gemma rossa
+# mysterious ring: story 141:0
+sprite-0x2055 = cerchio misterioso
 # Magma Suit: text 114:741
 sprite-0x2056 = Tuta Magma
 # Aqua Suit: text 114:742
@@ -591,9 +593,22 @@ place-0x61-furniture-2 = stendardo del Team Idro
 place-0xdf-furniture-0 = Bambola Azurill
 # Azurill Doll: text 56:111
 place-0xe1-furniture-0 = Bambola Azurill
+# TV: text 56:138
+place-0xdf-furniture-2 = TV
+# TV: text 56:138
+place-0xe1-furniture-1 = TV
 # Azurill Doll: text 56:111
 place-0x18f-furniture-0 = Bambola Azurill
 # ice rock: story 378:0, "It's a rock that is covered in ice.", in Shoal Cave
 place-0x86-furniture-0 = masso ghiacciato
 # moss rock: story 432:45, "The surface is covered with moss.", in Petalburg Woods
 place-0x52-furniture-2 = masso muschioso
+# tree house: story 536:0, "The tree houses of Fortree are great!", each language's
+# word from it: Fortree City's houses up its trees, zone 0x11, warps 3 to 8, the Secret Base
+# Guild's among them, which the game names nowhere and were said "passage"
+place-0x11-warp-3 = casa sull’albero
+place-0x11-warp-4 = casa sull’albero
+place-0x11-warp-5 = casa sull’albero
+place-0x11-warp-6 = casa sull’albero
+place-0x11-warp-7 = casa sull’albero
+place-0x11-warp-8 = casa sull’albero

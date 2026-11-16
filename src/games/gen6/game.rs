@@ -25,6 +25,7 @@ use crate::games::common::field::things::Field;
 use crate::games::common::layout::Layouts;
 use crate::games::common::layout_file::LayoutFiles;
 use crate::games::common::screen::ScreenText;
+use crate::games::gen6::anchors::Chain;
 use crate::games::gen6::apps::RunningApp;
 use crate::games::gen6::field::camera;
 use crate::games::gen6::field::features::{
@@ -35,7 +36,7 @@ use crate::games::gen6::field::landform::{Landform, gen6};
 use crate::games::gen6::rom::archives::GameText;
 use crate::games::gen6::rom::layout::RomLayout;
 use crate::games::gen6::screens::buttons::MENU;
-use crate::games::gen6::subscreen::amie::NUMBER;
+use crate::games::gen6::subscreen::amie::{NUMBER, ORAS_PLAYER, PlayerFields};
 use crate::games::gen6::subscreen::super_training::ICONS;
 use crate::py::{Log, Result};
 
@@ -259,7 +260,7 @@ pub struct Game {
     pub lurkers: HashSet<i64>,
     /// The sprites, other than an item ball's, of the things the player finds an item at, listed
     /// under items: ORAS's Mega Stones, `KIRAKIRA`, an "object" among the signs in Petalburg Woods
-    /// (Orion, or_mossy_rock, 2026-10-25), and X's, `KIRAKIRA2`.
+    /// (or_mossy_rock), and X's, `KIRAKIRA2`.
     pub pickups: HashSet<i64>,
     /// The sprites of its invisible blockers, move models drawn as nothing that stand in the way:
     /// listed as nobody, and solid but where they stand in for a rotating door's arm. Not where a
@@ -279,8 +280,10 @@ pub struct Game {
     /// listed. X's house, its bedroom and its ground floor.
     pub rooms: HashSet<i64>,
     /// Where its things' and its Pokémon's models start, where `drawn` holds a model rather than
-    /// a sprite (`mmodel.sprite_of`): X's; None where it holds the sprite.
-    pub models: Option<(i64, i64)>,
+    /// a sprite, as X's does, or a sprite numbering a model, as ORAS's Pokémon's do; None among
+    /// them where the field's models hold no things (`mmodel.sprite_of`). None where `drawn` holds
+    /// the sprite alone.
+    pub models: Option<(Option<i64>, i64)>,
     /// Its own apps' readers, each built from the memory, the ROM's words, and where to say and
     /// log, or None where what it needs is not read: ORAS's soaring (`oras.field.sky`).
     pub apps: Vec<AppFactory>,
@@ -330,6 +333,9 @@ pub struct Game {
     /// Where its Pokémon-Amie page keeps its Pokémon's number, its icon's holder following
     /// (`subscreen.amie`): ORAS's 0x14C, X's 0x124 (spike 228).
     pub amie: i64,
+    /// Where Amie's `Player` keeps what is read of it (`subscreen.amie`): ORAS's, or X's
+    /// (`xy.AMIE_PLAYER`), most of them 4 later (spike 287).
+    pub amie_player: PlayerFields,
     /// Textures a game draws as a button's words with no line of its text to name them, named
     /// instead by pa3ds's own words for the picture (`pictures.named`) and offered as a button of
     /// their own, as the game's word would be: X's Pokémon-Amie menu (spike 228).
@@ -341,9 +347,30 @@ pub struct Game {
     /// Where its field camera's block keeps where the camera looks (`camera.Shape`): ORAS's, or
     /// X's (spikes 230 and 239).
     pub camera: camera::Shape,
+    /// Where the save's Bag keeps the key items of the Y button's menu (`screens.registered`,
+    /// spike 289): +0x0E in ORAS and X. None in a game that has no such menu.
+    pub registered: Option<i64>,
+    /// Where the PC Box's process keeps its mode, the pointer and the byte behind it
+    /// (`boxes.Mode`, spike 288): the same in ORAS and X. None where it has not been measured.
+    pub box_mode: Option<(i64, i64)>,
     /// The zones of the places in parts listed whole, the other parts' things out of the ROM
     /// (ADR-0042); every other place in parts is listed a part at a time.
     pub whole: HashSet<i64>,
+    /// (zone, record) of a thing the player takes an item at -> the item, whose name out of the
+    /// ROM the thing is called by: the game names it only as the item taken, and one model draws
+    /// both of Route 111's fossils (`Profile._game_place`).
+    pub items_at: IndexMap<(i64, i64), i64>,
+    /// Where the field's work holds the current zone's record, which leads to its data and the
+    /// zone table: ORAS's +0xF4, X's +0xE4 (`FieldReader.anchor`, spike 282).
+    pub zone_record: i64,
+    /// The save's flags saying which version's story it plays: the flag of the version whose
+    /// rooms are the higher zone of each pair of twins, then the other's. Of two warps on one cell
+    /// into two places, the one into the room of the story played is listed (`reader._exits`). None
+    /// in a game whose versions share every room.
+    pub version_flags: Option<(i64, i64)>,
+    /// By app, the chains from its process to the objects it keeps, found from the moment it
+    /// starts (`gen6.anchors`, spike 282).
+    pub anchors: IndexMap<String, Vec<Chain>>,
 }
 
 impl Game {
@@ -399,10 +426,17 @@ impl Game {
             steps: ORAS,
             training: ICONS,
             amie: NUMBER,
+            amie_player: ORAS_PLAYER,
             worded: IndexSet::new(),
             field_menu: MENU,
             camera: camera::ORAS,
+            registered: None,
+            box_mode: None,
             whole: HashSet::new(),
+            items_at: IndexMap::new(),
+            zone_record: 0xF4,
+            version_flags: None,
+            anchors: IndexMap::new(),
         }
     }
 }

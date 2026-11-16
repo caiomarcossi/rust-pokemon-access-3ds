@@ -1,8 +1,7 @@
 //! What to say of a screen: the item under its cursor, what changed, and what came on screen.
 //!
 //! The screen text reader reports pieces and the cursor reader reports the pieces under each
-//! cursor. This decides what is said of them, and in what order, by the rules the user set
-//! (2026-09-14):
+//! cursor. This decides what is said of them, and in what order, by these rules:
 //!
 //! - **A menu is heard one item at a time, under its cursor.** A layout a cursor has been over is
 //!   a menu: what comes on screen with it, as it opens or comes back, and its rows as a list
@@ -13,40 +12,46 @@
 //!   gathered until it has settled, then every panel that cursor's moves have changed is read, row
 //!   by row, in the order the screen built them: "The user growls… Category Power — Accuracy 100".
 //!   Saying each change as a poll caught it put a move's description before its panel or after it,
-//!   and left the panel out when two moves shared their power and accuracy (the user, 2026-09-14).
+//!   and left the panel out when two moves shared their power and accuracy.
 //!   A value that changes with no move is said with its row in its own group: "Play time: 0:14".
 //!   Words coming on screen while the details gather are part of them: the Mart's count and
 //!   description coming back as the cursor leaves Quit, a contest's move panel shown afresh for
 //!   each move.
-//! - **A screen rewritten is said as an item and its details** (Orion, 2026-10-10). Several rows
+//! - **A screen rewritten is said as an item and its details**. Several rows
 //!   changing at once with no cursor moving, as the summary turns to another Pokémon or the
 //!   Pokédex to another entry, are a rewrite: its first row is said at once, the one naming what
 //!   the screen shows where that is known (`subject`), and the rest is gathered as details are
 //!   and said whole as one line once settled: "Umbra", then "Lv.5, HP 19/19, Attack 9...". A row
 //!   a line, they were heard in pieces, some mixed with their neighbours', and under `interrupt`
 //!   each cut off the one before.
-//! - **A screen coming back is read like a screen opening** (the user, 2026-09-14): in full,
+//! - **A screen coming back is read like a screen opening**: in full,
 //!   unless it is a menu. Words coming back to a layout that kept its other words on screen bring
 //!   those with them.
-//! - **A letter deleted from a name is heard as the name that is left** (the user, 2026-09-18).
+//! - **A letter deleted from a name is heard as the name that is left**.
 //!   Each letter typed is a TextBox of its own, so deleting one takes a word off the screen and
 //!   says nothing at all; what remains is said instead, "R a i" for a name that read "Raiq".
 //! - **A screen revealed over several polls is said once it has arrived**, whole: what comes on
 //!   screen in a layout's first second waits while more of its words are still being written, up
 //!   to a second, and is said as it came the moment any of it changes or leaves, ahead of the
 //!   change.
-//! - **A clock is said at its marks** (Orion, 2026-10-26): while a game that times the player
+//! - **A clock is said at its marks**: while a game that times the player
 //!   runs, Pokémon-Amie's three, a number going one up or down a second after it last changed is
 //!   its clock ticking, said each half minute and, counting down, at 10 and each of the last 5,
 //!   once while it bounces round one. They said "Time Left" every second for a minute. Every tick
 //!   can sound a tone, `[pa3ds.audio] ticks`. While the player plays, a Tile Puzzle with a piece
-//!   away from home, its numbers are the play's, unsaid but for the clock's marks (Orion,
-//!   2026-10-28).
+//!   away from home, its numbers are the play's, unsaid but for the clock's marks.
+//! - **A game's score is the player's to ask for** (players, 2026-11-04): Head It's
+//!   score, combo and "MISS!", which come at every ball, faster than they can be said, are left
+//!   unsaid and never taken for a clock, its combo one up a second apart; where the player asks to
+//!   hear them, each is said and then left unsaid while it keeps going up within 3 s. Its misses
+//!   left, counting down, and its clock are said as ever.
 //! - **Words coming back where words of their panel are leaving come alone**, and so does every
 //!   word coming back while a game that times the player runs: neither is a screen coming back
 //!   (2026-10-28).
 //! - The item under a cursor comes first, then its details, then what changed, then what came on
-//!   screen. Nothing interrupts unless the speech policy says so.
+//!   screen. Nothing interrupts unless the speech policy says so, and `interrupt` makes only a
+//!   menu's words do so: a change on a screen no cursor has been over queues, as a battle's ability
+//!   popup turning "Ralts's Trace!" into "Ralts's Pickup!" cut the first off (or_ralts_trace).
 //!
 //! List and choice box labels belong to their own readers and are left out everywhere.
 //!
@@ -73,7 +78,7 @@ use crate::games::common::screen::{
 use crate::py::{self, Log, Result};
 
 /// Polls after a cursor moves before its details are said, when none of them is still being
-/// written. The move panel changed one poll after its cursor in the user's log.
+/// written. The move panel changed one poll after its cursor in a player's log.
 pub const DETAIL_POLLS: i64 = 2;
 
 /// The most polls details wait for words still being written, so that a value that never holds
@@ -83,6 +88,10 @@ pub const DETAIL_MAX_POLLS: i64 = 8;
 /// The most polls words that came on screen wait for the rest of their layout's words to arrive,
 /// so that a value that never holds still cannot keep them unsaid.
 pub const ARRIVAL_MAX_POLLS: i64 = 5;
+
+/// The most polls a label the game's text names waits for a value in its group, said alone after:
+/// the Pokédex's registration draws its values 2.2 s after its labels (or_groudon_master_ball).
+pub const LABEL_POLLS: i64 = 15;
 
 /// Glyphs between a label and the value it names: the level up's are five apart, a name's letters
 /// one.
@@ -121,6 +130,9 @@ pub const REWRITE_ROWS: i64 = 2;
 pub const CLOCK_POLLS: Range<i64> = 3..9;
 
 static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").expect("a fixed pattern"));
+/// Polls, three seconds, within which a score heard again higher is left unsaid, where the player
+/// asks for a game's score as it comes (`score_said`).
+pub const AGAIN_POLLS: i64 = 15;
 
 /// A layout root and the pane a group of pieces hangs from, or the frame drawn round words hanging
 /// from the root itself (`ScreenText.group`).
@@ -154,8 +166,8 @@ struct Gathering {
     menu: i64,
     /// The list of rows the item is one of, where its cursor knows it (`CursorItem.rows`): the
     /// list its details are of. The fitting room's Change and Back are a list beside its tabs, and
-    /// each move between them read again the card the tabs had changed (Khai,
-    /// x_cyllage_boutique_fitting_room).
+    /// each move between them read again the card the tabs had changed
+    /// (x_cyllage_boutique_fitting_room).
     rows: i64,
 }
 
@@ -188,6 +200,9 @@ impl Gathering {
 /// `Callable[[], str | None]`: the name of what a screen shows, asked as it is rewritten. It reads
 /// the game, so it can raise.
 pub type Subject<'a> = &'a dyn Fn() -> Result<Option<String>>;
+/// `Callable[[ScreenText], bool]`: whether words are a game's score (`ScreenAnnouncer`'s
+/// `scored`). It reads the game, so it can raise.
+pub type Scored = Rc<dyn Fn(&ScreenText) -> Result<bool>>;
 
 /// Says a screen's text and its cursors' items, one poll at a time.
 pub struct ScreenAnnouncer {
@@ -197,6 +212,10 @@ pub struct ScreenAnnouncer {
     tick: Option<Rc<dyn Fn()>>,
     timed: Option<Rc<dyn Fn() -> bool>>,
     playing: Option<Rc<dyn Fn() -> Result<bool>>>,
+    scored: Option<Scored>,
+    score_said: bool,
+    /// A score's words -> the poll they were last heard at, and their first number then.
+    numbered: IndexMap<i64, (i64, i64)>,
     /// Clock's TextBox -> the mark it was said at last, said once while it bounces round it.
     marks: IndexMap<i64, i64>,
     /// TextBox -> the words it came on screen with or changed to lately, and the poll, for
@@ -230,6 +249,9 @@ pub struct ScreenAnnouncer {
     /// Layout root -> the words that came on screen while more of the layout's words were still
     /// being written, each with the poll it came at.
     arriving: IndexMap<i64, Vec<(i64, ScreenText)>>,
+    /// TextBox -> the poll a label came at with no value in its group, and the label
+    /// (`_with_values`).
+    unvalued: IndexMap<i64, (i64, ScreenText)>,
     /// (Layout root, panel) -> the poll words last left it at, for `REPEAT_POLLS`.
     left: IndexMap<(i64, i64), i64>,
     /// The place's name the field said last, and the poll it was said at.
@@ -248,14 +270,17 @@ impl ScreenAnnouncer {
 
     /// `ScreenAnnouncer(speech, log, pauses)`: no clock.
     pub fn with(speech: Rc<Speech>, log: Log, pauses: bool) -> Self {
-        ScreenAnnouncer::with_clock(speech, log, pauses, None, None, None)
+        ScreenAnnouncer::with_clock(speech, log, pauses, None, None, None, None, false)
     }
 
     /// `timed` says whether a game that times the player runs, whose clock is said at its
     /// marks (`_ticked`), none where it is None; `tick` sounds each tick of the clock; `playing`
-    /// whether its player is in the middle of play, whose numbers are left unsaid.
+    /// whether its player is in the middle of play, whose numbers are left unsaid; `scored`
+    /// whether words are a game's score, left unsaid unless `score_said`, and then unsaid when
+    /// heard again higher within `AGAIN_POLLS`.
     ///
-    /// `playing` returns `Result`: it reads the game.
+    /// `playing` and `scored` return `Result`: they read the game.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_clock(
         speech: Rc<Speech>,
         log: Log,
@@ -263,6 +288,8 @@ impl ScreenAnnouncer {
         tick: Option<Rc<dyn Fn()>>,
         timed: Option<Rc<dyn Fn() -> bool>>,
         playing: Option<Rc<dyn Fn() -> Result<bool>>>,
+        scored: Option<Scored>,
+        score_said: bool,
     ) -> Self {
         ScreenAnnouncer {
             speech,
@@ -271,6 +298,9 @@ impl ScreenAnnouncer {
             tick,
             timed,
             playing,
+            scored,
+            score_said,
+            numbered: IndexMap::new(),
             marks: IndexMap::new(),
             set: IndexMap::new(),
             clocks: HashSet::new(),
@@ -284,6 +314,7 @@ impl ScreenAnnouncer {
             recent: IndexMap::new(),
             on_screen_since: IndexMap::new(),
             arriving: IndexMap::new(),
+            unvalued: IndexMap::new(),
             left: IndexMap::new(),
             placed: None,
             words_said: IndexMap::new(),
@@ -496,8 +527,8 @@ impl ScreenAnnouncer {
         // box's name as its menu's cursor moves, "BOX 1" each time (movie9).
         // Words coming to a panel of the menu's layout that words have just left are its own too:
         // the Bag's party draws "ABLE!" or "UNABLE!" for a TM or a stone in place of each level,
-        // and the levels again after it, and both were read at every pocket (movie31, Khai,
-        // 2026-10-18); a paralysed Pokémon shows no level, and its "UNABLE!" came alone
+        // and the levels again after it, and both were read at every pocket (movie31);
+        // a paralysed Pokémon shows no level, and its "UNABLE!" came alone
         // (hm_tm). A question is said. Not a panel no words left: X's language select draws its
         // question in a panel of its own where its list was, "English" in the place of the
         // list's own, and the language went unsaid, "Play Pokémon X in" (x_movie1_opening). The
@@ -514,25 +545,20 @@ impl ScreenAnnouncer {
             .is_some_and(|gathering| !gathering.count.is_empty());
         // Nor a sentence while no cursor has just moved: the Pokéblock Case asks "Give the
         // Pokéblock to Pikachu?" in the words it asked which Pokémon with, under its list, where
-        // going back to it rewrote "1", "Gyarados" and the counts beside it (movie33).
-        let menu_rows: HashSet<i64> = on_screen
-            .iter()
-            .filter(|p| rows.contains(&p.r#box))
-            .map(|p| p.root)
-            .collect();
+        // going back to it rewrote "1", "Gyarados" and the counts beside it (movie33). Its rows
+        // on screen or not: the Box says "Bye-bye, Seedot!" with its cursor hidden
+        // (or_releasing_pokemon).
         let rowed: HashSet<i64> = if counting {
-            menu_rows.clone()
+            on_screen
+                .iter()
+                .filter(|p| rows.contains(&p.r#box))
+                .map(|p| p.root)
+                .collect()
         } else {
             HashSet::new()
         };
-        let asking: HashSet<i64> = if self.gathering.is_none() {
-            menu_rows
-        } else {
-            HashSet::new()
-        };
-        let news = |piece: &ScreenText| {
-            rowed.contains(&piece.root) || (asking.contains(&piece.root) && sentence(piece))
-        };
+        let asking = self.gathering.is_none();
+        let news = |piece: &ScreenText| rowed.contains(&piece.root) || (asking && sentence(piece));
         // A panel framed in a menu's layout, holding none of what a cursor is over, is the
         // screen's: the battle's move info and the move to forget, each drawn beside the buttons
         // its cursor walks, were never heard (or_move-learning, 2026-10-18).
@@ -560,10 +586,21 @@ impl ScreenAnnouncer {
             .cloned()
             .collect();
         let timed = self.timed.as_ref().is_some_and(|timed| timed());
+        // Head It's combo, one up a second apart, passed for a clock: `ticks` sounded at every
+        // hit, and a combo of 30 was said as a clock's mark (spike 273's `--again`).
+        let mut scored: HashSet<i64> = HashSet::new();
+        for p in &heard {
+            if let Some(is_score) = &self.scored
+                && is_score(p)?
+            {
+                scored.insert(p.r#box);
+            }
+        }
         let mut steps: IndexMap<i64, bool> = IndexMap::new();
         for p in &heard {
             if timed
                 && p.changed
+                && !scored.contains(&p.r#box)
                 && let Some(tick) = self.ticked(p)?
             {
                 steps.insert(p.r#box, tick);
@@ -589,8 +626,8 @@ impl ScreenAnnouncer {
         // signs beside them: at each piece put home Unlimited said its total and the gain it
         // popped up, "Puzzle No. 2, 102 Points", "+2 Points", its "+" a TextBox of its own, and
         // the second it gave back, "Time Remaining: 00:30" (or_amie_tile_puzzle_unlimited).
-        // Nothing is said of a swap, the total as a puzzle starts and once it is solved (Orion,
-        // 2026-10-28). The last swap's are said: the board lies solved 0.4 s before its total
+        // Nothing is said of a swap, the total as a puzzle starts and once it is solved.
+        // The last swap's are said: the board lies solved 0.4 s before its total
         // changes, and the results come a second after that.
         let played: HashSet<i64> = heard
             .iter()
@@ -619,6 +656,46 @@ impl ScreenAnnouncer {
                 heard.retain(|p| !played.contains(&p.r#box));
                 ticks.extend(played.iter().copied());
             }
+        }
+        // Head It's score, "79-HIT COMBO" and "MISS!" came at every ball, a second apart, and
+        // queued behind the balls' names, which came later and later (players, 2026-11-04; spike
+        // 273's `--again`). Asked for as they come, a score is said once and not while it keeps
+        // going up.
+        let mut unsaid = scored.clone();
+        if !scored.is_empty() && self.score_said {
+            let mut numbered: IndexMap<i64, i64> = IndexMap::new();
+            for p in &heard {
+                if scored.contains(&p.r#box)
+                    && let Some(found) = NUMBERS.find(&p.text)
+                {
+                    numbered.insert(p.r#box, py::int_base10(found.as_str())?);
+                }
+            }
+            unsaid = numbered
+                .iter()
+                .filter(|&(r#box, &number)| {
+                    self.numbered
+                        .get(r#box)
+                        .is_some_and(|last| self.polls - last.0 < AGAIN_POLLS && number > last.1)
+                })
+                .map(|(&r#box, _)| r#box)
+                .collect();
+            for (&r#box, &number) in &numbered {
+                self.numbered.insert(r#box, (self.polls, number));
+            }
+        }
+        if !unsaid.is_empty() {
+            (self.log)(&format!(
+                "screen scored, unsaid: {}",
+                heard
+                    .iter()
+                    .filter(|p| unsaid.contains(&p.r#box))
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<&str>>()
+                    .join(", ")
+            ));
+            heard.retain(|p| !unsaid.contains(&p.r#box));
+            ticks.extend(unsaid.iter().copied());
         }
         let mut changed: Vec<ScreenText> = heard
             .iter()
@@ -736,7 +813,16 @@ impl ScreenAnnouncer {
                 "screen changed: {text}  [layout {:#x}]",
                 group[0].root
             ));
-            self.speech.say(&text, Category::Menu);
+            // A menu's under `interrupt`, a screen's elsewhere: a battle's ability popup turned
+            // "Ralts's Trace!" into "Ralts's Pickup!" 1.4 s later, and cut it off (or_ralts_trace).
+            self.speech.say(
+                &text,
+                if self.menus.contains(&group[0].root) {
+                    Category::Menu
+                } else {
+                    Category::Screen
+                },
+            );
         }
 
         self.say_shown(&ready, on_screen, &mut said, labels, &cursored, left);
@@ -800,7 +886,7 @@ impl ScreenAnnouncer {
     /// Say the letters left in a name a letter has just been deleted from.
     ///
     /// A name is typed a letter to a TextBox, so deleting one only takes words off the screen,
-    /// which says nothing at all. What is left is said instead (the user, 2026-09-18). A group of
+    /// which says nothing at all. What is left is said instead. A group of
     /// one-character words on one row is a name being spelled out; words leaving anywhere else are
     /// not news of their own.
     fn say_what_is_left(
@@ -885,8 +971,8 @@ impl ScreenAnnouncer {
     ///
     /// The level up reveals its rows over half a second and writes each value a poll after its
     /// label, and said a row and a half, then a label and values out of step, then the rest: "HP",
-    /// "+ 2 ATTACK + 0 DEFENSE SP. ATK SP. DEF", "+ 1 + 1 SPEED + 1" (battles2.ctm, the user,
-    /// 2026-09-17). A layout whose words change or leave has moved on, and what arrived is said
+    /// "+ 2 ATTACK + 0 DEFENSE SP. ATK SP. DEF", "+ 1 + 1 SPEED + 1" (battles2.ctm).
+    /// A layout whose words change or leave has moved on, and what arrived is said
     /// at once, as it was: the gains were on screen for under a second before the totals replaced
     /// them, and waiting on, then dropping what had changed, lost them all. `changed` is the roots
     /// of the layouts with words changed this poll.
@@ -953,16 +1039,82 @@ impl ScreenAnnouncer {
                 }
             }
         }
+        let (moved_on, ready) = self.with_values(moved_on, ready, on_screen);
         (
             py::sorted_by_lt(moved_on, |a, b| reading_order(a) < reading_order(b)),
             py::sorted_by_lt(ready, |a, b| reading_order(a) < reading_order(b)),
         )
     }
 
+    /// What arrived less the labels the game's text names that have no value in their group
+    /// yet, which wait for one and come with it: the Pokédex's registration after a catch draws
+    /// TYPE, HEIGHT, WEIGHT and "Times encountered:" 2.2 s before their values, and was heard as a
+    /// chart, "208 Groudon TYPE HEIGHT WEIGHT Times encountered:", then the values with only some
+    /// of their labels again (or_groudon_master_ball, a player's report). A label comes with a
+    /// value said, not one on screen: values are on screen a poll before they hold still, and
+    /// the labels came alone with them, then again with the values. It waits at most
+    /// `LABEL_POLLS`, and one gone or rewritten meanwhile is not said.
+    fn with_values(
+        &mut self,
+        moved_on: Vec<ScreenText>,
+        mut ready: Vec<ScreenText>,
+        on_screen: &[ScreenText],
+    ) -> (Vec<ScreenText>, Vec<ScreenText>) {
+        let valued: HashSet<(i64, i64)> = on_screen
+            .iter()
+            .filter(|p| !p.label && !p.plain)
+            .map(ScreenText::group)
+            .collect();
+        let arrived: HashSet<(i64, i64)> = moved_on
+            .iter()
+            .chain(&ready)
+            .filter(|p| !p.label && !p.plain)
+            .map(ScreenText::group)
+            .collect();
+        let held: Vec<&ScreenText> = moved_on
+            .iter()
+            .chain(&ready)
+            .filter(|p| p.label && !valued.contains(&p.group()))
+            .collect();
+        for piece in &held {
+            self.unvalued
+                .entry(piece.r#box)
+                .or_insert_with(|| (self.polls, (*piece).clone()));
+        }
+        let kept: HashSet<i64> = held.iter().map(|p| p.r#box).collect();
+        let moved_on: Vec<ScreenText> = moved_on
+            .into_iter()
+            .filter(|p| !kept.contains(&p.r#box))
+            .collect();
+        ready.retain(|p| !kept.contains(&p.r#box));
+        let mut now: IndexMap<i64, &ScreenText> = IndexMap::new();
+        for p in on_screen {
+            now.insert(p.r#box, p);
+        }
+        let boxes: Vec<i64> = self.unvalued.keys().copied().collect();
+        for r#box in boxes {
+            let (since, piece) = &self.unvalued[&r#box];
+            let (since, group) = (*since, piece.group());
+            let current = now.get(&r#box).filter(|current| current.text == piece.text);
+            match current {
+                None => {
+                    self.unvalued.shift_remove(&r#box);
+                }
+                Some(current) => {
+                    if arrived.contains(&group) || self.polls - since >= LABEL_POLLS {
+                        self.unvalued.shift_remove(&r#box);
+                        ready.push((*current).clone());
+                    }
+                }
+            }
+        }
+        (moved_on, ready)
+    }
+
     /// Is this not what another layout said a moment ago? Remembers it when it is not.
     ///
     /// Walking onto Route 101 said it twice: AreaNav's words changed on the bottom screen, and the
-    /// location sign came up on the top with the same words a poll later (the user, 2026-09-14).
+    /// location sign came up on the top with the same words a poll later.
     /// The same layout saying the same words again, as a description does when the cursor comes
     /// back to a move, is heard again.
     fn fresh(&mut self, text: &str, root: i64) -> bool {
@@ -1019,7 +1171,7 @@ impl ScreenAnnouncer {
     /// each row by row, as one line that never interrupts. Returns the TextBoxes said.
     ///
     /// A line a panel, said as menus are, cut off the item they belong to under `interrupt`, and
-    /// each other; the next item still cuts them off (Khai and Orion, 2026-10-05).
+    /// each other; the next item still cuts them off.
     fn say_details(
         &mut self,
         gathering: &Gathering,
@@ -1068,7 +1220,7 @@ impl ScreenAnnouncer {
             }
             // Nor the item the cursor said, nor a title still saying what was last said of it:
             // the Bag's pocket and item were the first words of every item's details,
-            // "MEDICINE Full Heal", then the count and the description (Khai, 2026-10-18). A
+            // "MEDICINE Full Heal", then the count and the description. A
             // name's letter is never the item, though its key was the cursor's (`letter`), nor
             // a label's value (`valued`).
             let pieces: Vec<ScreenText> = on_screen
@@ -1168,7 +1320,7 @@ impl ScreenAnnouncer {
     ///
     /// The first row is the one naming the `subject`, its highest where two do, or else the
     /// first in reading order that is no sentence: the summary's stats are on the top screen
-    /// and built first, its Pokémon's name on the bottom (Orion, 2026-10-10: the name first,
+    /// and built first, its Pokémon's name on the bottom (the name first,
     /// where it costs no wait; it is written in the same poll as the rest), and the Pokédex's
     /// other languages put the entry's description before its number and name (movie7).
     fn start_rewrite(
@@ -1296,7 +1448,7 @@ impl ScreenAnnouncer {
     ///
     /// Returning from the move list brought back only the summary's panel that had faded, "OT wee
     /// ID No. …", where opening the summary read its stats and name as well: the move list keeps
-    /// those on screen. A screen coming back is read as it opened (the user, 2026-09-14), so words
+    /// those on screen. A screen coming back is read as it opened, so words
     /// coming back to a layout bring what stayed in it. A menu's layout is left to its cursor, and
     /// words new to a layout come alone, as a question does. So do words that came back where
     /// words of their panel were leaving, `left`, and what comes with them: the screen changed
@@ -1416,7 +1568,7 @@ fn under_their_labels(pieces: Vec<ScreenText>) -> Vec<ScreenText> {
 /// a screen opening reads it (`_speaking_order`). A move's panel builds its labels and then its
 /// values, "Category Power 40"; the PC Box's summary builds its stats and then its moves, between
 /// their rows, and read row by row they came interleaved, "SP. ATK: 68, MOVES LEARNED, SP. DEF:
-/// 58, Bubble Beam", where opening it read each down (Orion, or_organize_boxes, 2026-10-24).
+/// 58, Bubble Beam", where opening it read each down (or_organize_boxes).
 fn columns(pieces: &[ScreenText]) -> Vec<ScreenText> {
     let mut columns: Vec<Vec<ScreenText>> = Vec::new();
     for piece in pieces.iter().filter(|p| p.glyph > 0.0) {
@@ -1541,7 +1693,7 @@ fn with_row_mates(
 /// (spike 46), and reading rows across a whole layout interleaved the summary's columns (spike
 /// 47).
 ///
-/// A panel, not a whole layout (the user, 2026-09-16). The battle draws both Pokemon's HP boxes in
+/// A panel, not a whole layout. The battle draws both Pokemon's HP boxes in
 /// one layout, and reading the layout whole said "6 22/ 22 2" — Torchic at level 6 with 22/22 HP,
 /// and the wild Pokemon's level 2 on the end as though it were part of the same row. The game
 /// itself keeps the two apart, one pane under the root each, and so does this.
@@ -1585,7 +1737,7 @@ fn panels(pieces: &[ScreenText], on_screen: &[ScreenText]) -> Vec<Vec<ScreenText
 /// TYPE, HEIGHT and WEIGHT built as a column of labels and a column of values, then the times
 /// encountered, and the number and name at the top built last. In build order it read "Chick
 /// Pokémon Female TYPE HEIGHT WEIGHT 1'04" 5.5 lbs. Times encountered: 1 004 Torchic"
-/// (pokedex2.ctm, the user, 2026-09-24). A panel with no words from two groups side by side on
+/// (pokedex2.ctm). A panel with no words from two groups side by side on
 /// a row is one column, and read down it is "004 Torchic Chick Pokémon Female TYPE HEIGHT 1'04"
 /// WEIGHT 5.5 lbs. Times encountered: 1". A panel whose groups stand side by side, as the
 /// summary's two columns of stats do (spike 47), or whose words sit beside another panel's, as
@@ -1650,6 +1802,16 @@ fn one_column(layout: &[&ScreenText], panel: i64) -> bool {
     }) {
         return false;
     }
+    // A word no other word of the panel reaches over or under is a column of its own: Head It's
+    // results draw "TOTAL:" and the total right of the score and bonuses, and read down as one
+    // column they came between "SCORE:" and its points (or_amie_head_it_hard).
+    if mine.iter().any(|piece| {
+        !mine.iter().any(|other| {
+            !std::ptr::eq(*other, *piece) && other.left < piece.right && piece.left < other.right
+        })
+    }) {
+        return false;
+    }
     !mine.iter().any(|piece| {
         mine.iter()
             .any(|other| side_by_side(piece, other) && (piece.row - other.row).abs() > ONE_LINE)
@@ -1677,7 +1839,7 @@ fn side_by_side(one: &ScreenText, other: &ScreenText) -> bool {
 
 /// Is this a label's value, written after the label on its row? Never the cursor's item,
 /// whatever its words: TM29 Psychic's type is "Psychic", and its details said "TYPE POWER 90"
-/// (or_movie54, Orion, 2026-10-19, #13).
+/// (or_movie54, #13).
 fn valued(piece: &ScreenText, on_screen: &[ScreenText]) -> bool {
     on_screen.iter().any(|other| {
         other.root == piece.root
@@ -1692,10 +1854,20 @@ fn valued(piece: &ScreenText, on_screen: &[ScreenText]) -> bool {
 /// The fewest words a sentence has, a question or a message: more than a label's
 /// (`LABEL_WORDS`) or an item's.
 pub const SENTENCE_WORDS: usize = 4;
+/// How a shorter sentence ends, from two words on: the Box's "Bye-bye, Seedot!"
+/// (or_releasing_pokemon). A word alone is a mark, as the Bag's "ABLE!" beside a Pokémon is.
+pub const SENTENCE_ENDS: [&str; 6] = ["!", "?", "\u{ff01}", "\u{ff1f}", "\u{3002}", "\u{2026}"];
 
-/// Is this a sentence rather than a label, a value or an item's name?
+/// Is this a sentence rather than a label, a value or an item's name? Four words, or fewer
+/// ending as a sentence does: from two words on with "!" or "?", from three with a full stop,
+/// since two are as often a label shortened, "Dex No.", "ID No.". The Box said nothing of
+/// "Seedot was released." and "Bye-bye, Seedot!", taken for the menu's own words
+/// (or_releasing_pokemon).
 fn sentence(piece: &ScreenText) -> bool {
-    py::split(&piece.text).len() >= SENTENCE_WORDS
+    let words = py::split(&piece.text).len();
+    words >= SENTENCE_WORDS
+        || (words >= 2 && SENTENCE_ENDS.iter().any(|end| piece.text.ends_with(end)))
+        || (words >= 3 && piece.text.ends_with('.'))
 }
 
 /// Is this one letter of words being spelled, as a name is typed a letter a TextBox
@@ -1776,8 +1948,7 @@ fn seconds(text: &str) -> Result<Option<i64>> {
     Ok(Some(total))
 }
 
-/// Is a clock's tick said? Each half minute, and counting down, at 10 and each of the last 5
-/// (Orion, 2026-10-26).
+/// Is a clock's tick said? Each half minute, and counting down, at 10 and each of the last 5.
 fn marked(seconds: i64, down: bool) -> bool {
     (seconds > 0 && py::modulo(seconds, 30) == 0)
         || (down && (seconds == 10 || (0 < seconds && seconds <= 5)))

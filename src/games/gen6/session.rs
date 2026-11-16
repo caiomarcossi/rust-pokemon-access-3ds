@@ -14,7 +14,7 @@ use crate::core::bcsar::{self, Sound};
 use crate::core::clips::sounds;
 use crate::core::discovery::{Found, HEAP_SPAN};
 use crate::core::heaps::{Block, Heaps};
-use crate::core::memory::{Cache, PageCache};
+use crate::core::memory::{Cache, Memory, PageCache, RpcMemory};
 use crate::core::names::Names;
 use crate::core::rom::Rom;
 use crate::core::rpc::Rpc;
@@ -27,7 +27,8 @@ use crate::games::common::session::{Profile, Session, Setup};
 use crate::games::gen6::field::footsteps;
 use crate::games::gen6::game::Game;
 use crate::games::gen6::profile::{
-    CUE_SOUND, DROP_SOUND, Gen6Profile, Options, PICK_SOUND, REQUIRED, WRONG_SOUND,
+    ALERT_SOUND, CUE_SOUND, DROP_SOUND, Gen6Profile, HIT_SOUND, Options, PICK_SOUND, REQUIRED,
+    WRONG_SOUND,
 };
 use crate::games::gen6::rom::archives::{GameText, no_text};
 use crate::games::gen6::rom::cries::{Crier, Cries};
@@ -136,7 +137,9 @@ pub fn start(
             title: Some(setup.process.title_id),
             census: setup.census,
             ways: setup.ways.clone(),
-            reads_beside_gpu: rpc.reads_beside_gpu(),
+            drawn: rpc
+                .reads_beside_gpu()
+                .then(|| Rc::new(RpcMemory::new(rpc.clone())) as Rc<dyn Memory>),
         },
     ));
     // What the game allocates is found where it was allocated, the look after (spike 110).
@@ -258,7 +261,14 @@ pub fn feedback_sounds(setup: &Setup, layout: &RomLayout) -> Result<IndexMap<Str
         bcsar::sounds(
             &image,
             archive,
-            [PICK_SOUND, DROP_SOUND, WRONG_SOUND, CUE_SOUND],
+            [
+                PICK_SOUND,
+                DROP_SOUND,
+                WRONG_SOUND,
+                CUE_SOUND,
+                HIT_SOUND,
+                ALERT_SOUND,
+            ],
         )
     });
     match read {

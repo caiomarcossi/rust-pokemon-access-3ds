@@ -31,11 +31,11 @@ pub const BUTTON: &str = "button";
 pub const ICON: &str = "icon";
 /// Words a texture name starts with to say what its picture is or belongs to, left unsaid: an
 /// icon, a move's ("waza", Japanese for move) or a contest's. The name entry's confirm key is
-/// `icon_return`, and reads "return" (opening.ctm, the user, 2026-09-18); the move-forget screen's
-/// `waza_con_change` reads "change" (Orion, 2026-10-01), not "waza con change".
+/// `icon_return`, and reads "return" (opening.ctm); the move-forget screen's
+/// `waza_con_change` reads "change", not "waza con change".
 pub const KINDS: [&str; 3] = [ICON, "waza", "con"];
 /// Words a texture name ends in to say which size of a picture it is, after its kind: the
-/// contest photo's `camera_btn_mini` is "camera" (Orion, 2026-10-09, movie34). Left unsaid.
+/// contest photo's `camera_btn_mini` is "camera" (movie34). Left unsaid.
 pub const SIZES: [&str; 1] = ["mini"];
 /// The word a designer starts a button's pane name with, as the battle's `Btn_Fight` (spike 124):
 /// what the button is, not what it says.
@@ -50,7 +50,7 @@ pub const PANE: &str = "button-";
 /// `model-boy` (`games.xy.intro`).
 pub const MODEL: &str = "model-";
 /// Textures named by how their name starts: Super Training's cleared regimens draw
-/// `stage_icon00_rock` and every `stage_icon` after it, each `texture-stage_icon` (Khai's session of
+/// `stage_icon00_rock` and every `stage_icon` after it, each `texture-stage_icon` (a session of
 /// 2026-10-09); the battle's move info screen draws its move buttons `waza_pos_00` and on
 /// (or_move-learning, 2026-10-18).
 pub const PREFIXED: [&str; 2] = ["stage_icon", "waza_pos"];
@@ -65,9 +65,9 @@ pub const NEXT: &str = "top-bar-next";
 
 /// Words a texture name spells otherwise, for a picture no file names. A file name is ASCII, so
 /// `pokemon_button.bclim` loses the accent the game itself writes everywhere else ("Choose a
-/// Pokémon."), and a screen reader says the two differently (the user, 2026-09-16);
+/// Pokémon."), and a screen reader says the two differently;
 /// `intro_famale.bclim`, which names the girl on the opening's choice of boy or girl, is Game Freak's
-/// own misspelling, and a screen reader reads it aloud as written (the user, 2026-09-21); Super
+/// own misspelling, and a screen reader reads it aloud as written; Super
 /// Training's `gameover_c.bclim` runs two words together and is said "game over".
 pub fn spellings() -> &'static IndexMap<&'static str, &'static str> {
     static SPELLINGS: OnceLock<IndexMap<&'static str, &'static str>> = OnceLock::new();
@@ -143,7 +143,7 @@ pub const DRAWN: [(&str, &str); 14] = [
     ("star_infiniteh", HALF_STAR),
 ];
 /// A contest's places, which its results draw as pictures beside each entrant, `one` to `four`
-/// (spike 196), said after the entrant: "Raiden & Metagross third place" (Orion, 2026-10-09).
+/// (spike 196), said after the entrant: "Brendan & Metagross third place".
 pub const PLACES: [(&str, &str); 4] = [
     ("one", "contest-place-one"),
     ("two", "contest-place-two"),
@@ -156,7 +156,7 @@ pub const EGG_MOVE: &str = "dexnav-egg-move";
 /// and the hidden ability, as the guides read it (docs/plans/dexnav.md); the game says none of it.
 pub const HIDDEN_ABILITY: &str = "dexnav-hidden-ability";
 /// Said after a Pokémon the DexNav shows in colour, caught, where the rest are its silhouettes:
-/// only the caught are said so (Orion, 2026-10-06).
+/// only the caught are said so.
 pub const CAUGHT: &str = "dexnav-caught";
 
 /// `DRAWN.get(texture)`.
@@ -191,12 +191,26 @@ pub fn hearts(count: i64) -> String {
     own("contest-hearts", &[("count", &count)])
 }
 
-/// What the data calls a texture's picture, `map_big.bclim` "zoom in", or None where no file
-/// of the player's language or English's names it.
+/// `named(texture)`: in no layout.
 pub fn named(texture: &str) -> Option<String> {
+    named_in(texture, "")
+}
+
+/// What the data calls a texture's picture, `map_big.bclim` "zoom in", or None where no file
+/// of the player's language or English's names it. In `layout`, a layout file's name, the
+/// data's word for the picture there comes first: the name entry draws its Shift key with
+/// `icon_delete.bclim`, which the number entry's Delete key is drawn with too (or_name_rater).
+pub fn named_in(texture: &str, layout: &str) -> Option<String> {
     let stem = stem(texture);
     let words = current();
-    let mut said = words.get(&format!("{TEXTURE}{stem}"), &[]);
+    let mut said = if layout.is_empty() {
+        None
+    } else {
+        words.get(&format!("{TEXTURE}{}-{stem}", self::stem(layout)), &[])
+    };
+    if said.is_none() {
+        said = words.get(&format!("{TEXTURE}{stem}"), &[]);
+    }
     if said.is_none()
         && let Some(prefix) = PREFIXED.iter().find(|prefix| stem.starts_with(**prefix))
     {
@@ -205,10 +219,16 @@ pub fn named(texture: &str) -> Option<String> {
     said
 }
 
-/// A texture's picture in words: what the data calls it (`named`), or else words made from its
-/// name, `fight_button.bclim` "fight" (`made`), which the log notes.
+/// `words(texture)`: in no layout.
 pub fn words(texture: &str) -> String {
-    match named(texture) {
+    words_in(texture, "")
+}
+
+/// A texture's picture in words: what the data calls it (`named`), in `layout` where it is
+/// given, or else words made from its name, `fight_button.bclim` "fight" (`made`), which the log
+/// notes.
+pub fn words_in(texture: &str, layout: &str) -> String {
+    match named_in(texture, layout) {
         Some(said) => said,
         None => {
             let said = made(stem(texture));
@@ -222,7 +242,7 @@ pub fn words(texture: &str) -> String {
 ///
 /// A trailing "button", or a leading or trailing "icon" (`KINDS`), is the designer saying what
 /// the picture is, not part of the item's name. The battle's command menu reads "fight bag
-/// pokémon run" as any menu would (the user, 2026-09-16), the name entry's confirm key
+/// pokémon run" as any menu would, the name entry's confirm key
 /// `icon_return.bclim` reads "return", and so does the AreaNav's `return_icon.bclim` (movie17).
 /// A texture called only `button` or `icon` keeps the word: dropping it leaves nothing.
 pub fn made(stem: &str) -> String {

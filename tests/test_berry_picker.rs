@@ -193,13 +193,11 @@ fn picker_crying(
         one_at_a_time,
         cry,
         instead,
+        Rc::new(|app: &str| (app == berry_picker::APP).then_some(APP)),
     );
     memory.u32(APP, &[classes.add(berry_picker::APP)]);
     memory.u32(APP + berry_picker::CLOCK, &[1800]);
-    let mut tracked = IndexMap::from([
-        (MODEL, berry_picker::MODEL.to_string()),
-        (APP, berry_picker::APP.to_string()),
-    ]);
+    let mut tracked = IndexMap::from([(MODEL, berry_picker::MODEL.to_string())]);
     if let Some(demo) = demo {
         memory.u32(DEMO, &[classes.add(berry_picker::DEMO), TEXT]);
         memory.u32(TEXT, &[classes.add(strbuf::CLASS)]);
@@ -250,11 +248,11 @@ fn crying() -> (Rc<RefCell<Vec<(i64, f64)>>>, Crier) {
     (cried, cry)
 }
 
-/// A player's request (Orion, 2026-11-02): the Pokémon's own cry where its name is said;
+/// A player's request: the Pokémon's own cry where its name is said;
 /// instead of it, the berry alone. Touch mode's target keeps the name. The cry is heard from its
 /// key's side, not from where it pops up: Treecko pops up on the left, and is the second of the
 /// game's own order, the lineup's and the keys', so it is heard in both ears. By where they
-/// popped up, Orion heard one Pokémon's cry from every side in a round.
+/// popped up, one Pokémon's cry was heard from every side in a round.
 #[test]
 fn test_a_want_plays_its_pokemons_cry_toward_its_key_with_its_name_or_in_its_place() {
     let app = Some(berry_picker::APP);
@@ -300,7 +298,7 @@ fn test_a_bubble_is_said_as_it_comes_and_again_once_it_has_gone_and_come_back() 
 }
 
 /// The opening shows three Pokémon wanting berries before READY: the game demonstrating,
-/// silent (Orion, 2026-10-28).
+/// silent.
 #[test]
 fn test_the_openings_demonstration_is_said_nothing_of_and_the_round_is() {
     let app = Some(berry_picker::APP);
@@ -438,7 +436,7 @@ fn keys(sounds: bool) -> Keys {
     }
 }
 
-/// ADR-0009 as amended 2026-10-29 (Orion): a key a berry, in the game's own order of their
+/// ADR-0009 as amended 2026-10-29: a key a berry, in the game's own order of their
 /// pictures, and a key a Pokémon, in the game's own order of the round's three; the second makes
 /// the drag, from the tree straight to the Pokémon.
 #[test]
@@ -466,7 +464,7 @@ fn test_a_berrys_key_then_a_pokemons_gives_it_the_berry() {
     assert_eq!(keys.touched.given.len(), 1);
 }
 
-/// Pressed 1, then 2, the player means to give the second (Orion, 2026-10-29).
+/// Pressed 1, then 2, the player means to give the second.
 #[test]
 fn test_another_berrys_key_picks_that_one_up_instead() {
     let mut keys = keys(false);
@@ -484,7 +482,7 @@ fn test_another_berrys_key_picks_that_one_up_instead() {
 
 /// A berry the round has not, as 7 on Easy, a Pokémon not to be read, or one not up with a berry
 /// picked up, which stays picked up: the game's own beep, `SEQ_SE_BEEP`,
-/// with `feedback_sounds` on (Orion, 2026-10-29).
+/// with `feedback_sounds` on.
 #[test]
 fn test_a_key_with_nothing_to_do_plays_the_games_error_sound_or_says_why() {
     let mut keys = keys(false);
@@ -537,25 +535,6 @@ fn test_the_rounds_clock_says_how_fast_the_game_runs() {
     now.set(2.0);
     heard(&mut picked.found, app);
     assert_eq!(picked.found.speed(), 0.3);
-    // A copy in the module's code, found first, holds an instruction where the clock is.
-    let r#false = APP - 0x1000;
-    picked
-        .memory
-        .write(r#false, &picked.memory.read(APP, 4).unwrap());
-    picked
-        .memory
-        .u32(r#false + berry_picker::CLOCK, &[0xE59F0010]);
-    picked
-        .found
-        .track(
-            &IndexMap::from([
-                (MODEL, berry_picker::MODEL.to_string()),
-                (r#false, berry_picker::APP.to_string()),
-                (APP, berry_picker::APP.to_string()),
-            ]),
-            false,
-        )
-        .unwrap();
     for (at, frames) in [(3.0, 1800 - 9 - 15), (4.0, 1800 - 9 - 45)] {
         now.set(at);
         picked.memory.u32(APP + berry_picker::CLOCK, &[frames]);
@@ -564,7 +543,7 @@ fn test_the_rounds_clock_says_how_fast_the_game_runs() {
     assert_eq!(picked.found.speed(), 1.0);
 }
 
-/// Orion, 2026-10-29: pressing the keys as a round begins learns them too late, so the three are
+/// Pressing the keys as a round begins learns them too late, so the three are
 /// said in the game's own order, the keys', once while the clock stands full before START!, and
 /// again before a Play Again's round; with one of them not to be read, not at all.
 #[test]
@@ -626,7 +605,7 @@ fn second_want(memory: &FakeMemory, panes: &[i64], layouts: &Layouts) {
     memory.u32(APP + berry_picker::CLOCK, &[1700]);
 }
 
-/// Orion, 2026-10-29: a berry is given by its key and then the Pokémon's (`[pa3ds.amie]
+/// A berry is given by its key and then the Pokémon's (`[pa3ds.amie]
 /// berry_first`).
 #[test]
 fn test_berry_first_says_a_want_in_the_order_its_berry_is_given() {
@@ -637,7 +616,7 @@ fn test_berry_first_says_a_want_in_the_order_its_berry_is_given() {
     );
 }
 
-/// Orion, 2026-10-29: three wants said together took 1.5 s, the first all a player can act on
+/// Three wants said together took 1.5 s, the first all a player can act on
 /// (`[pa3ds.amie] one_at_a_time`); without it each is said as it comes.
 #[test]
 fn test_one_at_a_time_the_next_is_said_once_a_berry_is_given_or_the_one_said_goes() {

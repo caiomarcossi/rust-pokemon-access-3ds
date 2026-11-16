@@ -56,7 +56,7 @@ use crate::games::gen6::rom::maps::{ChunkSource, StreetSource};
 use crate::games::oras;
 use crate::games::oras::field::berries::BerrySpots;
 use crate::games::oras::field::hidden::{self, DexNav};
-use crate::games::oras::field::{ash, doors, ice, secret_base};
+use crate::games::oras::field::{ash, berries, doors, ice, secret_base};
 use crate::games::xy;
 use crate::games::{
     gen6::field::camera, gen6::field::mapblock, gen6::field::mmodel, gen6::field::rail,
@@ -1222,6 +1222,58 @@ fn test_a_lifts_warps_on_one_cell_are_listed_as_its_work_has_the_car() -> Result
     Ok(())
 }
 
+/// Spike 212: Lilycove's way into the hideout is Team Aqua's, zone 0x5c, and Team Magma's,
+/// 0xa9, on one cell, and both were listed. The save's flag 0x43e says it plays Omega Ruby's
+/// story, whose room of each twin pair is the higher, and 0x43d Alpha Sapphire's; both stay
+/// before a sweep has found the works, and in a save with neither flag.
+#[test]
+fn test_of_two_warps_on_one_cell_into_twin_rooms_the_storys_is_listed() -> Result<()> {
+    let mut town = Town::new();
+    let data = zone_file(&ZoneSpec {
+        warps: &[
+            (HOUSE, 0x0301, 94, 171, None, None),
+            (BEDROOM, 0x0301, 94, 171, None, None),
+        ],
+        info: &town_info(),
+        ..ZoneSpec::default()
+    });
+    town.memory.write(FILE, &data);
+    town.memory
+        .u32(HOLDER + 8, &[0x11 | (data.len() as i64) << 8]);
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given::default(),
+        Game {
+            version_flags: Some(oras::VERSION_FLAGS),
+            ..game()
+        },
+    );
+
+    let exits = |town: &Town| -> Result<Vec<Option<i64>>> {
+        Ok(town
+            .r#where()?
+            .of("exits")
+            .into_iter()
+            .filter(|item| item.zone == Some(BEDROOM) || item.zone == Some(HOUSE))
+            .map(|item| item.zone)
+            .collect())
+    };
+    let both = HashSet::from([Some(BEDROOM), Some(HOUSE)]);
+    assert_eq!(exits(&town)?.into_iter().collect::<HashSet<_>>(), both);
+    town.reader.track(&Found {
+        pages: IndexMap::new(),
+        heap: IndexMap::from([(EVENT_WORK, EVENT_CLASS.to_string())]),
+        partial: false,
+    })?;
+    assert_eq!(exits(&town)?.into_iter().collect::<HashSet<_>>(), both);
+    let flags = EVENT_WORK + FLAGS + 0x43E / 8;
+    town.memory.write(flags, &[1 << (0x43E % 8)]);
+    assert_eq!(exits(&town)?, [Some(BEDROOM.max(HOUSE))]);
+    town.memory.write(flags, &[1 << (0x43D % 8)]);
+    assert_eq!(exits(&town)?, [Some(BEDROOM.min(HOUSE))]);
+    Ok(())
+}
+
 /// A warp's high byte is what it is and its low byte the way it is walked into, as a stair's
 /// is: Aquacorde's houses' mats out face east and west (0x0202, 0x0203) and Lumiose's doors
 /// north, east, south and west (0x0301, 0x0302, 0x0300, 0x0303), and every one but the first
@@ -1604,7 +1656,7 @@ fn test_a_record_whose_pokemon_has_gone_lists_none() -> Result<()> {
 }
 
 /// The byte is the DexNav's state: 0xd its page with none hiding, as after a faint, and 0xe a
-/// search; 8 a search's find and 0xa near enough for its details (Orion, movie26).
+/// search; 8 a search's find and 0xa near enough for its details (movie26).
 #[test]
 fn test_a_pokemon_that_fainted_or_a_search_under_way_lists_none() -> Result<()> {
     let town = Town::new();
@@ -1616,7 +1668,7 @@ fn test_a_pokemon_that_fainted_or_a_search_under_way_lists_none() -> Result<()> 
     Ok(())
 }
 
-/// A Zigzagoon read at level 50331650, 0x03000002, went unlisted (Orion, movie27); and +0xc9
+/// A Zigzagoon read at level 50331650, 0x03000002, went unlisted (movie27); and +0xc9
 /// is 3 for a search's find, 1 for the detector's with the DexNav open, 2 with the AreaNav
 /// (spike 194).
 #[test]
@@ -1687,7 +1739,7 @@ fn edges(town: &Town) -> Result<Vec<((i64, i64), (i64, i64), i64)>> {
         .collect())
 }
 
-/// Littleroot's north side is 40 cells of trees but for three (the user, 2026-09-22).
+/// Littleroot's north side is 40 cells of trees but for three.
 #[test]
 fn test_an_edge_is_the_gap_in_the_border() -> Result<()> {
     assert_eq!(
@@ -1869,7 +1921,7 @@ fn test_a_place_in_parts_not_listed_whole_lists_a_part_at_a_time() -> Result<()>
     Ok(())
 }
 
-/// or_no_path (Orion, 2026-11-01): in Southern Route 119 the list held a Kecleon out of the
+/// or_no_path: in Southern Route 119 the list held a Kecleon out of the
 /// northern strip's records, whom the game had built no model for there: its zone's script keeps
 /// some of its records unbuilt, by works no record says, and P said "Kecleon in the way" of ways
 /// past it. A part the player has been in lists only the records the game built in it when they
@@ -2174,7 +2226,7 @@ fn house_front() -> Vec<(i64, i64)> {
         .collect()
 }
 
-/// The user, 2026-09-24: a path to something solid ends on an open cell beside it.
+/// A path to something solid ends on an open cell beside it.
 #[test]
 fn test_a_solid_thing_is_walked_up_to_facing_it_and_an_open_one_onto() -> Result<()> {
     let mut town = Town::new();
@@ -3393,6 +3445,16 @@ fn test_a_chunk_of_x_s_eight_sections_has_its_deck_from_section_six() -> Result<
     Ok(())
 }
 
+/// Route 119 is stacked for its bridges, and a way to the water went on onto a chunk with no
+/// floors of its own, still walked on the last chunk's floor 0: the reader failed
+/// (or_acro_bike_pathfinding).
+#[test]
+fn test_a_chunk_of_one_floor_is_water_on_any_floor_a_way_carries_onto_it() -> Result<()> {
+    let sea = Chunk::new((0, 0), vec![0x3D1A0006; (CHUNK * CHUNK) as usize]);
+    assert!(sea.water((3, 4), 0)? && sea.water((3, 4), ANY_FLOOR)?);
+    Ok(())
+}
+
 /// Spikes 159 and 167: Route 119's bridge stands over the path it crosses, and from the foot of
 /// the route, the player's height walked the path and cut the bridge, the only way north. The
 /// ground is walked a floor at a time instead: the bridge is open over the river, a step along it
@@ -3465,7 +3527,7 @@ fn test_a_stair_is_where_the_ground_meets_a_floor_over_it() {
     assert_eq!(mapblock::joins(&chunk), IndexMap::from([((43, 6), 189.0)]));
 }
 
-/// Khai, playing x_tower_of_mastery's save (spike 248): every street of the Tower of Mastery
+/// Playing x_tower_of_mastery's save (spike 248): every street of the Tower of Mastery
 /// is measured east, and its lane's key said "east" for a step north up the ramp, "8 west, 16
 /// east" for a way west and then north. Where the streets are floors of their own a street's
 /// keys are the ways nearest its own.
@@ -3648,7 +3710,7 @@ fn bridge_chunks() -> (Floor, Floor) {
     )
 }
 
-/// or_no_path (Orion, 2026-11-01): Route 119's north bridge is a deck at 189 over a bank at
+/// or_no_path: Route 119's north bridge is a deck at 189 over a bank at
 /// 126, the ground at 189 at both its ends. Read on the floor nearest a player at 137 on the
 /// route below, the bank was a drop of 63 from the ground at both ends, and nothing past the
 /// bridge was reached. A drop is one on every floor of its cells now, and which floor a step goes
@@ -3683,6 +3745,62 @@ fn test_a_deck_level_with_the_ground_is_no_drop_wherever_the_player_stands() -> 
     let walked: HashSet<i64> = ground.walked(&way)?[4..13].iter().copied().collect();
     assert_eq!(walked, HashSet::from([1]));
     assert_eq!(ground.climb(0, (4, 8), (3, 8))?, None);
+    Ok(())
+}
+
+/// x_eighth_gym: Snowbelle City Gym refused steps into its floor strips' gaps, open in
+/// the chunk, and P walked into them; up the Gym's middle a floor at 160 stands over the strips,
+/// and P stepped up onto it to cross a gap of the ground at 0.
+#[test]
+fn test_a_gap_in_a_turning_floor_strip_is_a_wall_of_the_ground_floor_alone() -> Result<()> {
+    let cells: Vec<(i64, i64)> = (0..CHUNK * CHUNK).map(|i| (i % CHUNK, i / CHUNK)).collect();
+    let row: HashSet<(i64, i64)> = (0..7).map(|x| (x, 8)).collect();
+    let floor = Floor {
+        words: cells
+            .iter()
+            .map(|cell| if row.contains(cell) { 0x20 } else { 0x01000021 })
+            .collect(),
+        heights: cells
+            .iter()
+            .map(|cell| row.contains(cell).then_some(0.0))
+            .collect(),
+        ramp: false,
+    };
+    let high = Floor {
+        words: cells
+            .iter()
+            .map(|&cell| if cell == (3, 8) { 0x20 } else { 0x01000021 })
+            .collect(),
+        heights: cells
+            .iter()
+            .map(|&cell| (cell == (3, 8)).then_some(160.0))
+            .collect(),
+        ramp: false,
+    };
+    let ground = Ground {
+        chunks: vec![Rc::new(Chunk {
+            floors: vec![floor.clone(), high],
+            ..Chunk::new((0, 0), floor.words.clone())
+        })],
+        stacked: true,
+        ..Ground::default()
+    };
+    let goals = goals_of(&[((6, 8), None)]);
+    assert!(
+        ground
+            .find((0, 8), &goals, "", None, false, None)?
+            .is_some()
+    );
+    let gapped = Ground {
+        gaps: HashSet::from([(3, 8)]),
+        ..ground.clone()
+    };
+    assert!(
+        gapped
+            .find((0, 8), &goals, "", None, false, None)?
+            .is_none()
+    );
+    assert!(!gapped.open_at((3, 8), Some(0.0))? && gapped.open_at((3, 8), Some(160.0))?);
     Ok(())
 }
 
@@ -4039,7 +4157,7 @@ fn test_a_model_drawn_as_nothing_on_a_piece_of_furniture_is_nobody() -> Result<(
 
 /// Seafloor Cavern's submarine is four furniture records with one script, two 4 by 4 and an
 /// end of 1 by 2 at each side, and was listed as four signs; an elevator's door is two records
-/// side by side with a shared script each, and was two (Orion, movie44). Each is one thing over
+/// side by side with a shared script each, and was two (movie44). Each is one thing over
 /// the box round it, by its first record; one script's records apart stay apart.
 #[test]
 fn test_furniture_of_one_script_that_touches_is_one_thing() -> Result<()> {
@@ -4183,6 +4301,35 @@ fn test_a_rotating_door_turns_only_where_its_arms_sweep_open_cells() -> Result<(
         )?,
         IndexMap::from([(2, "push".to_string())])
     );
+    Ok(())
+}
+
+/// x_elite-fire.ctm: the Elite Four's rooms have a mat out across the steps north of where the
+/// player arrives, and walking north over it did not take them out. A way north crosses it, a
+/// way south goes round it, and a way to it ends on it walking south.
+#[test]
+fn test_a_mat_out_is_crossed_north_and_walked_round_south() -> Result<()> {
+    let mat: HashSet<(i64, i64)> = (3..8).map(|x| (x, 5)).collect();
+    let ground = Ground {
+        chunks: vec![Rc::new(Chunk::new(
+            (0, 0),
+            vec![0x20; (CHUNK * CHUNK) as usize],
+        ))],
+        stepped: mat.iter().copied().collect(),
+        mats: mat.clone(),
+        ..Ground::default()
+    };
+    let north = ground.find((5, 7), &goals_of(&[((5, 2), None)]), "", None, false, None)?;
+    assert!(north.is_some_and(|north| pathfind::cells(&north)
+        == (2..8).rev().map(|z| (5, z)).collect::<Vec<(i64, i64)>>()));
+    let south = ground.find((5, 2), &goals_of(&[((5, 8), None)]), "", None, false, None)?;
+    assert!(south.is_some_and(|south| {
+        pathfind::cells(&south)
+            .iter()
+            .all(|cell| !mat.contains(cell))
+    }));
+    let out = ground.find((5, 2), &goals_of(&[((5, 5), None)]), "", None, false, None)?;
+    assert!(out.is_some_and(|out| pathfind::cells(&out) == [(5, 2), (5, 3), (5, 4), (5, 5)]));
     Ok(())
 }
 
@@ -4356,7 +4503,7 @@ pub(crate) const CABINET_TILE: i64 = 0xDA0E0001;
 pub(crate) const DOLL: i64 = 0x204A;
 
 /// The Azurill Doll is a doll drawn, a furniture record in front of it saying "It's an
-/// Azurill Doll!", and the cabinet under it: three signs in one cell (Orion, 2026-10-14). A
+/// Azurill Doll!", and the cabinet under it: three signs in one cell. A
 /// record over a cell is the record; a shelf longer than what stands on it stays.
 #[test]
 fn test_one_spot_is_one_sign_the_thing_drawn_first_then_its_record_then_the_cell() -> Result<()> {
@@ -4566,6 +4713,62 @@ fn test_a_dive_spot_is_an_exit_at_its_patchs_cell_nearest_the_player() -> Result
     Ok(())
 }
 
+/// A player asked for an HMs section, and Surf's water and Waterfall's falls were not listed
+/// with Cut's bushes and Strength's boulders (2026-11-12). A patch of water and its shore is one
+/// obstacle, "water", at its cell nearest the player: from the land, the shore Surf jumps. Its
+/// whole edge is walked up to and faced, which P reaches the nearest of: the edge nearest as the
+/// crow flies may be beside a rock (or_water_pathfinding_weirdness). A waterfall's row is one,
+/// and parts the water above it from the water below. The patch the player is on is not
+/// listed.
+#[test]
+fn test_water_and_a_waterfall_are_listed_under_obstacles() -> Result<()> {
+    let sea = (100..106).flat_map(|x| (165..169).map(move |z| ((x, z), 0x3D1A0006)));
+    let shore = (100..106).map(|x| ((x, 169), 0x40000003));
+    let falls = (100..102).map(|x| ((x, 164), 0x3F180003));
+    let above = (100..102).map(|x| ((x, 163), 0x3D1A0006));
+    let tiles: Vec<((i64, i64), i64)> = sea.chain(shore).chain(falls).chain(above).collect();
+    let mut town = Town::new();
+    town.block_tiles(TOWN_BLOCK, TOWN_CHUNK, (80, 160), &border(160), &tiles);
+    let obstacles = |town: &Town| -> Result<Vec<(String, (i64, i64))>> {
+        let mut seen: Vec<(String, (i64, i64))> = town
+            .r#where()?
+            .of("obstacles")
+            .into_iter()
+            .map(|item| (item.kind, item.cell))
+            .collect();
+        seen.sort();
+        Ok(seen)
+    };
+    assert_eq!(
+        obstacles(&town)?,
+        [
+            ("water".to_string(), (100, 163)),
+            ("water".to_string(), (100, 169)),
+            ("waterfall".to_string(), (100, 164))
+        ]
+    );
+    let water = town
+        .r#where()?
+        .of("obstacles")
+        .into_iter()
+        .find(|item| item.cell == (100, 169))
+        .unwrap();
+    let edge: HashSet<(i64, i64)> = (100..106)
+        .flat_map(|x| (165..170).map(move |z| (x, z)))
+        .filter(|&(x, z)| x == 100 || x == 105 || z == 165 || z == 169)
+        .collect();
+    assert!(water.faced && water.cells().into_iter().collect::<HashSet<_>>() == edge);
+    town.model(0, TOWN, mmodel::PLAYER_INDEX, 0xAC, (103, 166));
+    assert_eq!(
+        obstacles(&town)?,
+        [
+            ("water".to_string(), (101, 163)),
+            ("waterfall".to_string(), (101, 164))
+        ]
+    );
+    Ok(())
+}
+
 /// Route 9's ride as `Rides`, smashing `smashes`.
 fn route_9(smashes: &[i64]) -> Rides {
     Rides {
@@ -4578,9 +4781,10 @@ fn route_9(smashes: &[i64]) -> Rides {
 }
 
 /// Spike 238: on X's Route 9 a Rhyhorn is got on and off on flat ground, five patches between the
-/// spikes and plain ground, and Khai was "not sure when you can get off rhyhorn so that prob need
-/// its own category" (2026-10-22). A patch is one thing, at its cell nearest the player. Vaniville
-/// Town's pen round Mom's Rhyhorn is flat ground with no spikes, and nothing to ride there.
+/// spikes and plain ground, and a player was "not sure when you can get off rhyhorn so that prob
+/// need its own category" (2026-10-22). A patch is one thing, at its cell nearest the player.
+/// Vaniville Town's pen round Mom's Rhyhorn is flat ground with no spikes, and nothing to ride
+/// there.
 #[test]
 fn test_flat_ground_is_listed_under_riding_a_patch_at_a_time() -> Result<()> {
     let square: Vec<((i64, i64), i64)> = (84..87)
@@ -4626,8 +4830,8 @@ fn test_flat_ground_is_listed_under_riding_a_patch_at_a_time() -> Result<()> {
 }
 
 /// Spike 245: Cyllage Gym's walls are climbed from the blue spots at their foot, two side by side
-/// at (25, 32) and (26, 32), and got off onto a ledge at a face's side, (31, 32) at 54; Khai
-/// asked for their "entry point and exit point maybe? in a category" (2026-10-24). The plateau
+/// at (25, 32) and (26, 32), and got off onto a ledge at a face's side, (31, 32) at 54; they were
+/// asked for as "entry point and exit point maybe? in a category" (2026-10-24). The plateau
 /// behind a face's top, open beside it at another height, is neither.
 #[test]
 fn test_climbing_walls_are_listed_a_run_of_blue_spots_or_a_ledge_at_a_time() -> Result<()> {
@@ -4976,8 +5180,8 @@ fn test_a_rock_the_rhyhorn_smashes_is_an_obstacle_and_the_ridden_rhyhorn_is_not_
     Ok(())
 }
 
-/// Spike 208: the sea's currents carry a player surfing to where they let go, and Orion asked
-/// for them in the list, as a teleporter is with where it comes out (2026-10-13). Those that let
+/// Spike 208: the sea's currents carry a player surfing to where they let go, and they were
+/// asked for in the list, as a teleporter is with where it comes out (2026-10-13). Those that let
 /// the player go within `LANDING_REACH` of each other are one current, at its cell nearest the
 /// player, with where that cell lets them go.
 #[test]
@@ -5216,6 +5420,101 @@ fn test_a_berry_spot_is_listed_under_its_own_category_in_its_own_zone() -> Resul
     Ok(())
 }
 
+/// The save's `savedata::KinomiData` keeps a record a spot from +4, the stage first and the
+/// soil's moisture at +4, counting down a minute at a time (spike 293): an Oran tree with Berries
+/// to pick, a Pecha sprouting in soil gone dry, which the game says "The soil is dry..." of, and
+/// one in damp soil; one with nothing planted is soft soil, as the game says facing it. Every
+/// spot is a berry spot before the save is found.
+#[test]
+fn test_a_berry_spot_says_a_tree_ready_to_pick_and_a_plant_whose_soil_is_dry() -> Result<()> {
+    let mut town = Town::new();
+    let save = 0x08C84784;
+    let spots = vec![
+        (ROUTE, (90, 150)),
+        (TOWN, (97, 175)),
+        (TOWN, (96, 175)),
+        (TOWN, (95, 175)),
+        (TOWN, (94, 175)),
+    ];
+    let grown: [(i64, (u8, u16, u16)); 4] = [
+        (1, (5, 0, 155)),
+        (2, (2, 0, 151)),
+        (3, (2, 120, 151)),
+        (4, (0, 0, 0)),
+    ];
+    for (index, (stage, moisture, item)) in grown {
+        // struct.pack("<BBHHHfI", stage, 0, 300, moisture, item, 4.0, 0)
+        let mut record = vec![stage, 0];
+        record.extend(300u16.to_le_bytes());
+        record.extend(moisture.to_le_bytes());
+        record.extend(item.to_le_bytes());
+        record.extend(4.0f32.to_le_bytes());
+        record.extend(0u32.to_le_bytes());
+        town.memory
+            .write(save + berries::RECORDS + index * berries::RECORD, &record);
+    }
+    let kinds = |town: &Town| -> Result<HashMap<(i64, i64), String>> {
+        Ok(town
+            .r#where()?
+            .of("berries")
+            .iter()
+            .map(|item| (item.cell, item.kind.clone()))
+            .collect())
+    };
+    let found = |town: &Town| Found {
+        pages: pages(&town.memory),
+        heap: IndexMap::from([(save, berries::SAVE_CLASS.to_string())]),
+        partial: false,
+    };
+    let reader = Rc::new(BerrySpots::new(
+        town.memory.clone(),
+        spots.clone(),
+        Vec::new(),
+    ));
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given::default(),
+        Game {
+            features: vec![given_feature(reader.clone())],
+            ..game()
+        },
+    );
+    assert_eq!(
+        kinds(&town)?,
+        HashMap::from([
+            ((97, 175), "berry spot".to_string()),
+            ((96, 175), "berry spot".to_string()),
+            ((95, 175), "berry spot".to_string()),
+            ((94, 175), "berry spot".to_string()),
+        ])
+    );
+    reader.track(&found(&town))?;
+    assert_eq!(
+        kinds(&town)?,
+        HashMap::from([
+            ((97, 175), "harvestable berry tree".to_string()),
+            ((96, 175), "dry berry sprout".to_string()),
+            ((95, 175), "berry sprout".to_string()),
+            ((94, 175), "soft soil".to_string()),
+        ])
+    );
+    // The Berries on a tree show which it is, and it is named by the game's name for its Berry.
+    let mut items = vec![String::new(); 156];
+    items[155] = "Oran Berry".to_string();
+    let named = Rc::new(BerrySpots::new(town.memory.clone(), spots, items));
+    named.track(&found(&town))?;
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given::default(),
+        Game {
+            features: vec![given_feature(named)],
+            ..game()
+        },
+    );
+    assert_eq!(kinds(&town)?[&(97, 175)], "harvestable Oran Berry tree");
+    Ok(())
+}
+
 /// Route 113's piles are a list its own module writes, a state a pile in the save: 2 set out,
 /// 3 walked into, 1 collected (spike 155). The module's image in the heap carries the sequence's
 /// vtable too, and is no sequence; nor is one started in another zone.
@@ -5448,6 +5747,43 @@ fn test_a_work_object_is_whoever_it_was_filled_with() -> Result<()> {
     Ok(())
 }
 
+/// The Secret Base Guild fills four work objects round Aarune with the pals of the player's
+/// own Secret Base and hides them: +0x04 reads `07 01 01 09`, a drawn person's `03 00 01 08`.
+/// They were listed, a Swimmer on the player's own cell (or_secret_base_guild_bug, spike 294).
+#[test]
+fn test_a_model_the_game_has_hidden_is_neither_listed_nor_in_the_way() -> Result<()> {
+    let town = Town::new();
+    let swimmer = town.model(1, TOWN, 6, 0x7B, (104, 179));
+    town.memory.u32(swimmer + mmodel::DRAWN, &[0xE5]);
+    town.memory.u32(swimmer + 4, &[0x08010003]);
+    assert_eq!(
+        town.r#where()?
+            .of("people")
+            .iter()
+            .map(|item| item.code)
+            .collect::<Vec<_>>(),
+        [0xE5]
+    );
+    town.memory.u32(swimmer + 4, &[0x09010107]);
+    let r#where = town.r#where()?;
+    assert!(r#where.of("people").is_empty());
+    assert!(!town.reader.ground(&r#where)?.standing.contains(&(104, 179)));
+    Ok(())
+}
+
+/// The game builds a zone's models as the player arrives and sets them up a poll on, hiding
+/// the Guild's pals only then: `22 00` from +0x08 at first, `02 40` after
+/// (or_secret_base_guild_bug).
+#[test]
+fn test_a_zone_whose_models_are_built_but_not_set_up_is_settling() -> Result<()> {
+    let town = Town::new();
+    town.memory.write(POOL + 8, &[0x22, 0x00]);
+    assert!(town.r#where()?.settling);
+    town.memory.write(POOL + 8, &[0x02, 0x40]);
+    assert!(!town.r#where()?.settling);
+    Ok(())
+}
+
 /// X keeps the sprite a model is drawn with at +0x890, and a pointer where ORAS keeps it
 /// (spike 100).
 #[test]
@@ -5486,7 +5822,7 @@ fn test_an_x_work_object_holds_the_model_it_was_filled_with_not_its_sprite() -> 
         Given::default(),
         Game {
             drawn: xy::DRAWN,
-            models: Some(xy::MODELS),
+            models: Some((Some(xy::MODELS.0), xy::MODELS.1)),
             ..game()
         },
     );
@@ -5503,6 +5839,37 @@ fn test_an_x_work_object_holds_the_model_it_was_filled_with_not_its_sprite() -> 
         );
     }
     assert_eq!(codes, [0x1014, 0x13, 0x2001]);
+    Ok(())
+}
+
+/// Southern Island's Latios is work object 0x7f, filled with 0x1e0 `EV_POKE24`, and Latias
+/// on Route 118 0x7b with 0x1df `EV_POKE23`, and both were listed as "person" (or_southern_island).
+/// ORAS's sprite list numbers its field models' files, the Pokémon's from `EV_POKE01`'s 0x1be,
+/// which the character `0x1000 + n` draws; a person's sprite is still the person.
+#[test]
+fn test_an_oras_work_object_filled_with_a_pokemon_s_sprite_is_that_pokemon() -> Result<()> {
+    let mut town = Town::new();
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given::default(),
+        Game {
+            models: oras::game().models,
+            ..game()
+        },
+    );
+    let latios = town.model(1, TOWN, 3, 0x7F, (104, 179));
+    let mut codes: Vec<i64> = Vec::new();
+    for sprite in [0x1E0, 0x1DF, 0x13A] {
+        town.memory.u32(latios + mmodel::DRAWN, &[sprite]);
+        codes.extend(
+            town.r#where()?
+                .interactables
+                .iter()
+                .filter(|item| item.cell == (104, 179))
+                .map(|item| item.code),
+        );
+    }
+    assert_eq!(codes, [0x1022, 0x1021, 0x13A]);
     Ok(())
 }
 
@@ -6077,7 +6444,7 @@ fn test_a_diagonal_street_is_one_leg_said_by_the_key_that_walks_it() -> Result<(
     Ok(())
 }
 
-/// Round Prism Tower `L` went back and forth between two exits (Khai, 2026-10-27): a warp
+/// Round Prism Tower `L` went back and forth between two exits: a warp
 /// across a diagonal street covers cells touching only at their corners, and joining warps by
 /// their cells listed it once a cell, each under its one key, which the list walks by.
 #[test]
@@ -6316,8 +6683,8 @@ fn camera_of(town: &Town, shape: &camera::Shape) -> Result<i64> {
 }
 
 /// Spike 230: Parfum Palace's garden, where the camera looks west, a little south, and up
-/// walked Khai west; it swings round to north as he walks up the garden, past the edge of a
-/// quarter only (`pad.HYSTERESIS`).
+/// walked the player west; it swings round to north as they walk up the garden, past the edge
+/// of a quarter only (`pad.HYSTERESIS`).
 #[test]
 fn test_off_the_rails_up_walks_the_way_the_camera_looks() -> Result<()> {
     let town = Town::of(Game {
@@ -6855,6 +7222,31 @@ fn test_a_model_walled_in_on_every_side_is_not_on_the_map() -> Result<()> {
     Ok(())
 }
 
+/// Lavaridge's herbalist, the Lilycove Department Store's receptionists, Devon's fossil
+/// scientist and the Secret Base Guild's shops stand in walls but for the counter they are talked
+/// to across, and went unlisted as the secret team parked in a base's walls is (a player's
+/// report, spike 233).
+#[test]
+fn test_a_clerk_in_walls_but_for_the_counter_in_front_is_somebody() -> Result<()> {
+    let mut town = Town::new();
+    let counter = COUNTER << KIND_SHIFT | BLOCKED;
+    let walled: Vec<(i64, i64)> = border(160)
+        .into_iter()
+        .chain((110..113).flat_map(|x| (176..178).map(move |z| (x, z))))
+        .collect();
+    let counters: Vec<((i64, i64), i64)> = (110..113).map(|x| ((x, 178), counter)).collect();
+    town.block_tiles(TOWN_BLOCK, TOWN_CHUNK, (80, 160), &walled, &counters);
+    town.model(4, TOWN, 3, 0x142, (111, 177));
+    let people: Vec<(i64, i64)> = town
+        .r#where()?
+        .of("people")
+        .iter()
+        .map(|item| item.cell)
+        .collect();
+    assert!(people.contains(&(111, 177)));
+    Ok(())
+}
+
 /// Decorating, the cursor went over the floor, the PC and the hedge with the game saying
 /// "Select location" over all three, and nothing from one empty cell to the next
 /// (omega_ruby_secret-base2.ctm). A decoration is said by the game's name for it.
@@ -7128,7 +7520,7 @@ fn test_a_held_item_says_first_whether_it_can_be_placed_under_the_cursor() -> Re
 }
 
 /// Set down, the Stairs and the desks were not in the list at all, and once listed, every
-/// base's five Welcome Mats in a line were five things (the user, 2026-10-10). Those of a name
+/// base's five Welcome Mats in a line were five things. Those of a name
 /// that touch are one; one apart is another.
 #[test]
 fn test_a_bases_decorations_are_signs_by_the_games_names_one_over_its_cells() -> Result<()> {
@@ -7257,6 +7649,62 @@ fn test_a_bases_decorations_and_cursor_are_read_from_its_modules_objects() -> Re
     Ok(())
 }
 
+/// The game's hit test leaves every cell of the Stand open and hits the Breakable Door at its two
+/// ends; the player walked over both Stands and through the door's middle
+/// (or_secret_base_objects).
+#[test]
+fn test_a_stand_is_walked_on_and_a_breakable_door_only_through_its_middle() -> Result<()> {
+    let memory = FakeMemory::new();
+    let (mapper, stand, door, balloon) = (0x08441CCC, 0x083F2198, 0x083E3A28, 0x083E4000);
+    memory.u32(mapper, &[0x0084A320, secret_base::GRID, secret_base::GRID]);
+    for (n, &offset) in secret_base::LAYERS.iter().enumerate() {
+        let layer = 0x08450000 + n as i64 * 0x4000;
+        memory.u32(mapper + offset, &[layer]);
+        memory.u32(layer, &[layer + 0x10, secret_base::GRID, secret_base::GRID]);
+    }
+    let floor = 0x08450000
+        + secret_base::LAYERS
+            .iter()
+            .position(|&offset| offset == secret_base::FLOOR)
+            .unwrap() as i64
+            * 0x4000
+        + 0x10;
+    let placed: [(i64, &[(i64, i64)]); 3] = [
+        (stand, &[(16, 22), (17, 22), (16, 23), (17, 23)]),
+        (door, &[(14, 17), (15, 17), (16, 17)]),
+        (balloon, &[(12, 15)]),
+    ];
+    for (model, cells) in placed {
+        for &(x, z) in cells {
+            memory.u32(
+                floor + (z * secret_base::ROW + x) * secret_base::CELL,
+                &[model, 0],
+            );
+        }
+    }
+    memory.u32(stand, &[0x0084A344, 0x32]);
+    memory.u32(door, &[0x0084B064, secret_base::DOOR]);
+    memory.u32(balloon, &[0x0084B064, 0x97]);
+    let bases = secret_base::SecretBases::new(memory.clone(), b"", &GameText::default());
+    bases.track(&Found {
+        pages: pages(&memory),
+        heap: IndexMap::from([
+            (mapper, secret_base::MAPPER_CLASS.to_string()),
+            (
+                stand,
+                "N5field10secretBase29SecretBaseGoodsModelOokinaDaiE".to_string(),
+            ),
+            (door, secret_base::BALLOONS.to_string()),
+        ]),
+        partial: false,
+    })?;
+    assert_eq!(
+        bases.solid()?.into_iter().collect::<HashSet<_>>(),
+        HashSet::from([(14, 17), (16, 17)])
+    );
+    Ok(())
+}
+
 /// ORAS lists its 85 spots in the executable, 20 bytes a spot numbered from 0 (spike 154); a run
 /// too short to be the table is none.
 #[test]
@@ -7332,7 +7780,7 @@ fn test_another_players_base_is_named_as_the_game_names_it() -> Result<()> {
         memory.write(at + secret_base::TEAM, &utf16(format!("{team}\0Secret")));
     };
     shared(0, 53, "Crimz", "Tarin");
-    shared(1, 9, "Leos", "");
+    shared(1, 9, "Brendan", "");
     bases.track(&Found {
         pages: pages(&memory),
         heap: IndexMap::from([(save, secret_base::SAVE_CLASS.to_string())]),
@@ -7348,7 +7796,7 @@ fn test_another_players_base_is_named_as_the_game_names_it() -> Result<()> {
         kinds,
         [
             "secret base spot",
-            "Leos\u{2019}s Base",
+            "Brendan\u{2019}s Base",
             "secret base spot",
             "Team Tarin\u{2019}s Base"
         ]
@@ -7406,5 +7854,21 @@ fn test_the_ice_gyms_rooms_are_read_through_its_module() -> Result<()> {
         .collect();
     assert_eq!(cracked, [(18, 52)]);
     assert!(floors.rooms(0x1BB)?.is_empty());
+    Ok(())
+}
+
+/// X's player stood at 0, 0, 0 and then at 3, 3, 3 as its field loaded, and was listed at cell
+/// (0, 0) before the game placed it (spike 282); placed, it is in a cell.
+#[test]
+fn test_a_model_not_yet_placed_stands_nowhere() -> Result<()> {
+    let head = |x: f64, y: f64, z: f64| -> Vec<u8> {
+        let mut raw = vec![0u8; mmodel::HEAD as usize];
+        let at = mmodel::WORLD_X as usize;
+        raw[at..at + 12].copy_from_slice(&f32s(&[x, y, z]));
+        raw
+    };
+    assert_eq!(mmodel::cell(&head(0.0, 0.0, 0.0))?, None);
+    assert_eq!(mmodel::cell(&head(3.0, 3.0, 3.0))?, None);
+    assert_eq!(mmodel::cell(&head(746.8, 3.0, 1016.1))?, Some((41, 56)));
     Ok(())
 }

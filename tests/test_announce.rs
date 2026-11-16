@@ -14,8 +14,8 @@ use crate::games::common::cursors::shared::{CursorItem, CursorPoll};
 use crate::games::common::dialogue::{PageShown, Shown};
 use crate::games::common::screen::{ScreenPoll, ScreenText};
 use crate::games::common::screen_announce::{
-    ARRIVAL_MAX_POLLS, CURSOR_HEARD_POLLS, DETAIL_MAX_POLLS, DETAIL_POLLS, PLACE_POLLS,
-    REPEAT_POLLS, ScreenAnnouncer,
+    ARRIVAL_MAX_POLLS, CURSOR_HEARD_POLLS, DETAIL_MAX_POLLS, DETAIL_POLLS, LABEL_POLLS,
+    PLACE_POLLS, REPEAT_POLLS, Scored, ScreenAnnouncer,
 };
 use crate::py::{Log, Result};
 
@@ -131,6 +131,18 @@ impl Screen {
         timed: bool,
         playing: Option<Rc<dyn Fn() -> Result<bool>>>,
     ) -> Self {
+        Screen::with_score(pauses, tick, timed, playing, None, false)
+    }
+
+    /// `Screen(pauses, tick, timed, playing, scored, score_said)`.
+    fn with_score(
+        pauses: bool,
+        tick: Option<Rc<dyn Fn()>>,
+        timed: bool,
+        playing: Option<Rc<dyn Fn() -> Result<bool>>>,
+        scored: Option<Scored>,
+        score_said: bool,
+    ) -> Self {
         let backend = Recorder::new();
         let announcer = ScreenAnnouncer::with_clock(
             Rc::new(Speech::plain(backend.clone())),
@@ -139,6 +151,8 @@ impl Screen {
             tick,
             Some(Rc::new(move || timed)),
             playing,
+            scored,
+            score_said,
         );
         Screen { backend, announcer }
     }
@@ -246,6 +260,65 @@ fn test_a_question_written_in_a_menu_while_no_cursor_moves_is_said() {
     );
 }
 
+/// Releasing Seedot, the Box wrote "Seedot was released." where "Release this Pokémon?" had
+/// just left, then "Bye-bye, Seedot!", its cursor hidden, and both went unsaid: three words and
+/// two were no sentence, and a sentence was news only beside the menu's rows
+/// (or_releasing_pokemon).
+#[test]
+fn test_short_sentences_in_a_menu_with_its_cursor_hidden_are_said() {
+    let mut screen = Screen::new();
+    let release = piece_kw(1, "RELEASE", 60.0, -40.0, MENU, Kw { parent: 7, ..PLAIN });
+    let asked = piece_kw(
+        2,
+        "Seedot is selected.",
+        -150.0,
+        -100.0,
+        MENU,
+        Kw { parent: 8, ..PLAIN },
+    );
+    screen.say(args(
+        &[release.clone(), asked.clone()],
+        vec![CursorItem::new(0x0C, vec![release.clone()], true)],
+        &[release.clone(), asked.clone()],
+    ));
+    let question = ScreenText {
+        text: "Release this Pokémon?".to_string(),
+        changed: true,
+        with_layout: false,
+        ..asked.clone()
+    };
+    let mut said = screen.say(args(
+        &one(&question),
+        vec![],
+        &[release.clone(), question.clone()],
+    ));
+    said.extend(screen.say(Args {
+        left: one(&question),
+        on_screen: one(&release),
+        ..Args::default()
+    }));
+    let gone = ScreenText {
+        text: "Seedot was released.".to_string(),
+        changed: false,
+        ..question.clone()
+    };
+    said.extend(screen.say(args(&one(&gone), vec![], &one(&gone))));
+    let bye = ScreenText {
+        text: "Bye-bye, Seedot!".to_string(),
+        changed: true,
+        ..gone.clone()
+    };
+    said.extend(screen.say(args(&one(&bye), vec![], &one(&bye))));
+    assert_eq!(
+        said,
+        [
+            "Release this Pokémon?",
+            "Seedot was released.",
+            "Bye-bye, Seedot!"
+        ]
+    );
+}
+
 #[test]
 fn test_a_nameless_item_is_said_by_its_details() {
     // A contest's portraits draw no words, and the screen names the entrant elsewhere as the
@@ -314,7 +387,7 @@ fn test_a_menu_opening_says_only_the_item_under_its_cursor() {
 
 #[test]
 fn test_a_menu_coming_back_without_its_cursor_says_nothing() {
-    // Backing out of a menu read "POKÉMON BAG wee SAVE OPTIONS" (the user, 2026-09-14).
+    // Backing out of a menu read "POKÉMON BAG wee SAVE OPTIONS".
     let mut screen = Screen::new();
     let menu = x_menu();
     screen.say(args(
@@ -389,7 +462,7 @@ fn test_a_screen_with_no_cursor_is_said_at_once() {
 fn test_a_panel_revealed_over_several_polls_is_said_whole_once_its_words_stop_arriving() {
     // The level up reveals its rows over half a second and writes each value a poll after its
     // label, and was heard as "HP", "+ 2 ATTACK + 0 DEFENSE SP. ATK SP. DEF", "+ 1 + 1 SPEED + 1"
-    // (battles2.ctm, the user, 2026-09-17). Each row is a group of label and value (spike 68).
+    // (battles2.ctm). Each row is a group of label and value (spike 68).
     let mut screen = Screen::new();
     let (hp, hp_value) = (
         piece(1, "HP", 59.0, 1074.0, PANEL),
@@ -422,6 +495,129 @@ fn test_a_panel_revealed_over_several_polls_is_said_whole_once_its_words_stop_ar
     assert_eq!(
         screen.say(args(&one(&attack_value), vec![], &all)),
         ["HP + 2 ATTACK + 2"]
+    );
+}
+
+/// The Pokédex's registration after a catch, where or_groudon_master_ball's tape has it: the
+/// number, the name and the labels, then two seconds later the values, in three groups of one
+/// panel, the labels the game's text names (`oras.ZUKAN_LABELS`).
+fn registration() -> (Vec<ScreenText>, Vec<ScreenText>) {
+    let (name_row, values, rows) = (0x10, 0x20, 0x30);
+    /// `at(box, text, left, right, row, parent, glyph, label, picture)`.
+    #[allow(clippy::too_many_arguments)]
+    fn at(
+        r#box: i64,
+        text: &str,
+        left: f64,
+        right: f64,
+        row: f64,
+        parent: i64,
+        glyph: f64,
+        label: bool,
+        picture: bool,
+    ) -> ScreenText {
+        ScreenText {
+            root: PANEL,
+            parent,
+            panel: 1,
+            with_layout: true,
+            label,
+            picture,
+            ..ScreenText::placed(r#box, text, false, left, right, row, glyph)
+        }
+    }
+    let first = vec![
+        at(1, "TYPE", -29.5, -4.5, 30.0, values, 12.5, true, false),
+        at(2, "HEIGHT", -29.5, 8.0, 10.0, values, 12.5, true, false),
+        at(3, "WEIGHT", -29.5, 8.0, -10.0, values, 12.5, true, false),
+        at(
+            4,
+            "Times encountered:",
+            -72.5,
+            40.0,
+            -35.0,
+            rows,
+            12.5,
+            true,
+            false,
+        ),
+        at(5, "208", 2.0, 23.0, 100.0, name_row, 14.0, false, false),
+        at(
+            6, "Groudon", 36.0, 79.8, 100.0, name_row, 12.5, false, false,
+        ),
+    ];
+    let later = [
+        at(
+            7,
+            "Continent Pokémon",
+            -30.0,
+            76.2,
+            70.0,
+            rows,
+            12.5,
+            false,
+            false,
+        ),
+        at(8, "Groudon", -30.0, 13.8, 50.0, rows, 12.5, false, false),
+        at(9, "Ground", 35.0, 85.0, 30.0, values, 20.0, false, true),
+        at(10, "11'06\"", 74.0, 116.0, 10.0, values, 14.0, false, false),
+        at(
+            11,
+            "2094.4 lbs.",
+            39.0,
+            116.0,
+            -10.0,
+            values,
+            14.0,
+            false,
+            false,
+        ),
+        at(12, "1", 73.0, 80.0, -35.0, rows, 14.0, false, false),
+    ]
+    .into_iter()
+    .map(|piece| ScreenText {
+        with_layout: false,
+        ..piece
+    })
+    .collect();
+    (first, later)
+}
+
+/// The registration after a catch was heard as a chart, "208 Groudon TYPE HEIGHT WEIGHT Times
+/// encountered:", and two seconds later "Continent Pokémon Groudon Ground HEIGHT 11'06" WEIGHT
+/// 2094.4 lbs. Times encountered: 1", TYPE left off (a player's report).
+#[test]
+fn test_labels_drawn_before_their_values_are_said_with_them() {
+    let mut screen = Screen::new();
+    let (first, later) = registration();
+    assert_eq!(screen.say(args(&first, vec![], &first)), ["208 Groudon"]);
+    for _ in 0..10 {
+        assert_eq!(screen.on(&first), NOTHING);
+    }
+    // The values are on screen a poll before they hold still and are said.
+    let both = cat(&[&first, &later]);
+    assert_eq!(screen.on(&both), NOTHING);
+    assert_eq!(
+        screen.say(args(&later, vec![], &both)),
+        [
+            "Continent Pokémon Groudon TYPE Ground HEIGHT 11'06\" WEIGHT 2094.4 lbs. \
+          Times encountered: 1"
+        ]
+    );
+}
+
+#[test]
+fn test_labels_whose_values_never_come_are_said_alone_in_the_end() {
+    let mut screen = Screen::new();
+    let (first, _later) = registration();
+    let mut said: Vec<String> = Vec::new();
+    for poll in 0..LABEL_POLLS + 1 {
+        let texts = if poll != 0 { Vec::new() } else { first.clone() };
+        said.extend(screen.say(args(&texts, vec![], &first)));
+    }
+    assert_eq!(
+        said,
+        ["208 Groudon", "TYPE HEIGHT WEIGHT Times encountered:"]
     );
 }
 
@@ -462,7 +658,7 @@ fn test_what_arrived_is_said_as_it_came_before_the_change_that_moves_it_on() {
 
 #[test]
 fn test_a_letter_deleted_from_a_name_says_the_letters_left() {
-    // opening.ctm: deleting the q from "Raiq" said nothing at all (the user, 2026-09-18).
+    // opening.ctm: deleting the q from "Raiq" said nothing at all.
     let mut screen = Screen::new();
     let name = 0x30;
     let letters: Vec<ScreenText> = "Raiq"
@@ -1054,8 +1250,8 @@ fn test_words_coming_back_to_a_menu_come_alone() {
 #[test]
 fn test_words_coming_to_a_menu_in_place_of_words_just_gone_are_its_own() {
     // The Bag's party draws "ABLE!" or "UNABLE!" for a TM or a stone in place of each level,
-    // and the levels again as the cursor moves on, and both were read at every pocket (movie31,
-    // Khai, 2026-10-18). A question in their place is said.
+    // and the levels again as the cursor moves on, and both were read at every pocket (movie31).
+    // A question in their place is said.
     let mut screen = Screen::new();
     let stone = vec![piece(1, "Sun Stone", 77.0, 0.0, MENU)];
     let level = piece_kw(3, "L45", -91.0, 68.0, MENU, Kw { parent: 5, ..PLAIN });
@@ -1203,11 +1399,11 @@ fn test_words_coming_to_a_panel_no_words_left_are_said() {
 #[test]
 fn test_a_place_revealed_after_its_entrant_is_said_with_it() {
     // The contest's results reveal each place a while after the entrants' names, and said alone
-    // it was "third place", nobody's (movie30, Orion, 2026-10-09).
+    // it was "third place", nobody's (movie30).
     let mut screen = Screen::new();
     let names = piece_kw(
         1,
-        "Raiden & Metagross",
+        "Brendan & Metagross",
         -75.0,
         -45.0,
         PANEL,
@@ -1236,7 +1432,7 @@ fn test_a_place_revealed_after_its_entrant_is_said_with_it() {
         vec![],
         &cat(&[&one(&names), &one(&place)]),
     ));
-    assert_eq!(said, ["Raiden & Metagross third place"]);
+    assert_eq!(said, ["Brendan & Metagross third place"]);
 }
 
 #[test]
@@ -1456,7 +1652,7 @@ fn test_a_mark_is_said_once_as_a_second_won_back_bounces_the_clock_round_it() {
 fn test_numbers_are_the_plays_while_the_player_plays() {
     // At each piece put home Unlimited said its total and the gain it popped up, "Puzzle No. 2,
     // 102 Points", "+2 Points" (or_amie_tile_puzzle_unlimited): nothing is said of a swap, the
-    // total only as a puzzle starts and once it is solved (Orion, 2026-10-28). Words are said.
+    // total only as a puzzle starts and once it is solved. Words are said.
     let playing = Rc::new(Cell::new(false));
     let asked = playing.clone();
     let mut screen = Screen::with_clock(false, None, true, Some(Rc::new(move || Ok(asked.get()))));
@@ -1505,6 +1701,59 @@ fn test_numbers_are_the_plays_while_the_player_plays() {
         screen.say(args(&one(&solved), vec![], &[puzzle, solved.clone()])),
         ["Puzzle No. 2 202 Points"]
     );
+}
+
+/// Head It's score, combo and "MISS!" came at every ball, a second apart, and queued behind
+/// the balls' names; its combo, one up each second, ticked as a clock and was said at 30 (spike
+/// 273's `--again`). Its chances left are said (players, 2026-11-04).
+#[test]
+fn test_a_games_score_is_left_unsaid_and_is_never_a_clock() {
+    let ticks = Rc::new(Cell::new(0));
+    let ticked = ticks.clone();
+    let mut screen = Screen::with_score(
+        false,
+        Some(Rc::new(move || ticked.set(ticked.get() + 1))),
+        true,
+        None,
+        Some(Rc::new(|p: &ScreenText| Ok([1, 2].contains(&p.r#box)))),
+        false,
+    );
+    let combos: Vec<String> = (28..33).map(|hits| format!("{hits}-HIT COMBO")).collect();
+    assert_eq!(run_clock_5(&mut screen, &combos), Vec::<String>::new());
+    let missed = piece(2, "MISS!", 0.0, 0.0, PANEL);
+    let chances = piece(3, "Chances:2", -100.0, 80.0, PANEL);
+    let both = [missed, chances];
+    assert_eq!(screen.say(args(&both, vec![], &both)), ["Chances:2"]);
+    assert_eq!(ticks.get(), 0);
+}
+
+/// `[pa3ds.amie] head_it_score`: the combo once while hits keep coming within 3 s, and again
+/// after a pause or once it starts over.
+#[test]
+fn test_a_games_score_asked_for_is_said_once_while_it_keeps_going_up() {
+    let ticks = Rc::new(Cell::new(0));
+    let ticked = ticks.clone();
+    let mut screen = Screen::with_score(
+        false,
+        Some(Rc::new(move || ticked.set(ticked.get() + 1))),
+        true,
+        None,
+        Some(Rc::new(|p: &ScreenText| Ok(p.r#box == 1))),
+        true,
+    );
+    let combos: Vec<String> = [
+        "3-HIT COMBO",
+        "4-HIT COMBO",
+        "5-HIT COMBO",
+        "6-HIT COMBO",
+        "3-HIT COMBO",
+    ]
+    .iter()
+    .map(|combo| combo.to_string())
+    .collect();
+    let said = run_clock(&mut screen, &combos, &[5, 5, 20, 5]);
+    assert_eq!(said, ["3-HIT COMBO", "6-HIT COMBO", "3-HIT COMBO"]);
+    assert_eq!(ticks.get(), 0);
 }
 
 #[test]
@@ -1588,7 +1837,7 @@ fn move_panel(power: &str) -> Vec<ScreenText> {
 #[test]
 fn test_details_that_change_with_the_cursor_are_said_whole_once_settled() {
     // Arrowing between moves read only "Power 40": the three moves share an accuracy of 100, so it
-    // never changed, and the user heard it sometimes and not others (2026-09-14).
+    // never changed, and it was heard sometimes and not others.
     let mut screen = Screen::new();
     let growl = vec![
         piece(1, "Growl", -120.0, 70.0, MENU),
@@ -1608,7 +1857,7 @@ fn test_details_that_change_with_the_cursor_are_said_whole_once_settled() {
 }
 
 /// With menus set to interrupt, a move's power cut off the move it belonged to, and the Mart's
-/// description its count in the bag (Khai, 2026-10-04): the item interrupts, its details queue.
+/// description its count in the bag: the item interrupts, its details queue.
 #[test]
 fn test_details_are_one_line_that_never_cuts_off_the_item() {
     let mut screen = Screen::new();
@@ -1639,11 +1888,40 @@ fn test_details_are_one_line_that_never_cuts_off_the_item() {
     assert_eq!(screen.backend.interrupting(), ["Growl"]);
 }
 
+/// A battle's ability popup said "Ralts's Trace!", then the game wrote "Ralts's Pickup!"
+/// into it 1.4 s later, and under `interrupt` the second cut the first off (or_ralts_trace).
+#[test]
+fn test_a_change_where_no_cursor_has_been_never_cuts_off_what_came_before() {
+    let mut screen = Screen::new();
+    screen.announcer = ScreenAnnouncer::new(
+        Rc::new(Speech::new(
+            screen.backend.clone(),
+            HashSet::from([Category::Key, Category::Menu]),
+            None,
+        )),
+        Rc::new(|_line: &str| {}),
+    );
+    let trace = piece(1, "Ralts's Trace!", -60.0, 40.0, PANEL);
+    screen.say(args(&one(&trace), vec![], &one(&trace)));
+    let pickup = ScreenText {
+        text: "Ralts's Pickup!".to_string(),
+        changed: true,
+        with_layout: false,
+        ..trace.clone()
+    };
+    screen.say(args(&one(&pickup), vec![], &one(&pickup)));
+    assert_eq!(
+        screen.backend.spoken(),
+        [trace.text.as_str(), pickup.text.as_str()]
+    );
+    assert_eq!(screen.backend.interrupting(), NOTHING);
+}
+
 #[test]
 fn test_a_count_alone_under_a_cursor_is_said_after_what_names_it() {
     // The Berry Blender's cursor sits on a berry's picture and its count, and the top screen
     // names the berry: "16", then "Cheri Berry Red" and its description, was all numbers and
-    // colours (movie30, Orion, 2026-10-08).
+    // colours (movie30).
     let mut screen = Screen::new();
     let grouped = Kw {
         parent: 0x200,
@@ -1706,7 +1984,7 @@ fn test_a_cursor_on_its_way_elsewhere_drops_its_details_unsaid() {
 #[test]
 fn test_a_quiet_items_details_are_taken_in_unsaid() {
     // An empty slot of the PC Box, over which the summary keeps showing the Pokémon carried:
-    // "where, then empty" (the user, 2026-09-27).
+    // "where, then empty".
     let mut screen = Screen::new();
     let slot = vec![piece(1, "Party 3, empty", -120.0, 70.0, MENU)];
     let panel = move_panel("40");
@@ -1748,7 +2026,7 @@ fn description(text: &str) -> ScreenText {
 #[test]
 fn test_details_are_said_in_the_order_the_screen_built_them_however_they_changed() {
     // The description came a poll after the panel, and was read after it where every other move
-    // read it first (the user, 2026-09-14).
+    // read it first.
     let mut screen = Screen::new();
     let growl = vec![piece(1, "Growl", -120.0, 70.0, MENU)];
     let panel = move_panel("—");
@@ -1842,7 +2120,7 @@ fn bag_move(
 #[test]
 fn test_an_items_details_leave_out_the_item_and_a_title_said_already() {
     // The Bag hangs its pocket's name, the item's and its description from one root, and every
-    // item's details began with both, "MEDICINE Full Heal" (or_tm-hm, Khai, 2026-10-18). The
+    // item's details began with both, "MEDICINE Full Heal" (or_tm-hm). The
     // pocket is said again where the move changes it.
     let mut screen = Screen::new();
     let potion = vec![piece(1, "Potion", 8.0, 90.0, MENU)];
@@ -1873,7 +2151,7 @@ fn test_an_items_details_leave_out_the_item_and_a_title_said_already() {
 }
 
 /// TM29 Psychic's type is "Psychic", the cursor's item, and its details said "TYPE POWER 90"
-/// (or_movie54, Orion, 2026-10-19, #13). A value beside its label is never the item's name.
+/// (or_movie54, #13). A value beside its label is never the item's name.
 #[test]
 fn test_a_labels_value_in_the_items_words_is_said() {
     let mut screen = Screen::new();
@@ -2160,8 +2438,8 @@ fn test_a_panel_one_layouts_moves_changed_is_not_read_for_another_layouts_items(
 
 #[test]
 fn test_details_are_read_only_from_the_layouts_this_move_changed() {
-    // A summary keeps its other page's panel on screen as that page last showed it, and Zen
-    // Headbutt's details on the contest page were read with Iron Defense's (movie32).
+    // A summary keeps its other page's panel on screen as that page last showed it, and
+    // Zen Headbutt's details on the contest page were read with Iron Defense's (movie32).
     let mut screen = Screen::new();
     let battle = description("The user hardens its body.");
     let contest = piece_kw(
@@ -2218,7 +2496,7 @@ fn test_moving_on_drops_the_last_items_details_unsaid() {
 }
 
 /// The fitting room's tabs change the card beside them, and each move between Change and Back,
-/// a list of their own, read the card again (Khai, 2026-10-24, x_cyllage_boutique_fitting_room).
+/// a list of their own, read the card again (x_cyllage_boutique_fitting_room).
 #[test]
 fn test_an_item_of_another_list_keeps_no_details_from_this_ones_moves() {
     let mut screen = Screen::new();
@@ -2555,7 +2833,7 @@ const SIGN: i64 = 0x082E57F4;
 #[test]
 fn test_words_another_layout_has_just_said_are_not_said_again() {
     // Walking onto Route 101 said it twice: AreaNav's words changed, and the location sign came up
-    // with the same words a poll later (the user, 2026-09-14).
+    // with the same words a poll later.
     let mut screen = Screen::new();
     let area = changed(&piece(1, "Route 101", 0.0, 100.0, AREA_NAV));
     assert_eq!(
@@ -2920,7 +3198,7 @@ fn torchic_entry() -> Vec<ScreenText> {
 #[test]
 fn test_an_entry_of_one_column_is_read_top_to_bottom() {
     // It read "Chick Pokémon Female TYPE HEIGHT WEIGHT 1'04" 5.5 lbs. Times encountered: 1 004
-    // Torchic" (pokedex2.ctm, the user, 2026-09-24).
+    // Torchic" (pokedex2.ctm).
     let mut screen = Screen::new();
     let shown = torchic_entry();
     assert_eq!(
@@ -2929,6 +3207,41 @@ fn test_an_entry_of_one_column_is_read_top_to_bottom() {
             "004 Torchic Chick Pokémon Female TYPE HEIGHT 1'04\" WEIGHT 5.5 lbs. ",
             "Times encountered: 1"
         )]
+    );
+}
+
+/// Head It's results draw "TOTAL:" and the total right of the score and bonuses, all in one
+/// group, and read down as one column the total came between "SCORE:" and its points
+/// (or_amie_head_it_hard): build order, which puts the total first, is kept.
+#[test]
+fn test_a_word_standing_apart_from_its_panel_is_a_column_of_its_own() {
+    let mut screen = Screen::new();
+    let at = |r#box: i64, text: &str, x: f64, y: f64| {
+        piece_kw(
+            r#box,
+            text,
+            x,
+            y,
+            ENTRY,
+            Kw {
+                parent: 7,
+                panel: 10,
+                ..PLAIN
+            },
+        )
+    };
+    let shown = vec![
+        at(1, "TOTAL: 112", 110.0, 40.0),
+        at(2, "SCORE:", -175.0, 50.0),
+        at(3, "Heading Points", -164.0, 30.0),
+        at(4, "053", 16.0, 30.0),
+        at(5, "BONUS:", -175.0, 4.0),
+        at(6, "Big Yarn Bonus", -164.0, -37.0),
+        at(7, "050", 16.0, -37.0),
+    ];
+    assert_eq!(
+        screen.say(args(&shown, vec![], &shown)),
+        ["TOTAL: 112 SCORE: Heading Points 053 BONUS: Big Yarn Bonus 050"]
     );
 }
 
@@ -3034,8 +3347,8 @@ fn test_a_group_of_its_own_rows_is_not_read_into_a_table_beside_one_of_them() {
 fn test_details_of_a_screen_of_two_columns_are_read_as_it_was_shown() {
     // The PC Box's summary is one group of two columns, the stats and the moves, and its details
     // were read across both, "SP. ATK: 68, MOVES LEARNED, SP. DEF: 58, Bubble Beam", and
-    // "Intimidate: Sweet Scent, ABILITY", where opening it read each column down (Orion,
-    // or_organize_boxes, 2026-10-24). Places are the summary's.
+    // "Intimidate: Sweet Scent, ABILITY", where opening it read each column down
+    // (or_organize_boxes). Places are the summary's.
     let mut screen = Screen::with(true);
     let slot = vec![piece(1, "BATTLE BOX 1", 80.0, 90.0, MENU)];
     let kw = |parent: i64| Kw {
@@ -3264,7 +3577,7 @@ fn subject_of(name: &'static str) -> Option<Box<dyn Fn() -> Result<Option<String
 #[test]
 fn test_a_screen_rewritten_is_led_by_what_names_it() {
     // The summary's stats are on the top screen and built first, its Pokémon's name and level on
-    // the bottom: the name leads (Orion, 2026-10-10).
+    // the bottom: the name leads.
     let mut screen = Screen::new();
     let stats = vec![
         piece(1, "HP", -100.0, 85.0, SUMMARY),
@@ -3502,7 +3815,7 @@ fn test_a_number_with_a_leading_zero_is_no_count() {
 fn test_what_a_cursor_said_a_moment_ago_is_known_to_have_been_said() {
     // The Mart's Buy, Sell and No thanks are read by the cursor beside them the poll the box is
     // shown, and by the choice reader only once a sweep has found its box: "Buy" was heard from
-    // both (movie5, the user, 2026-09-25; spike 98).
+    // both (movie5, spike 98).
     let mut screen = Screen::new();
     let buy = piece(1, "Buy", 130.0, 10.0, MENU);
     screen.say(args(
@@ -3580,7 +3893,7 @@ fn test_an_option_opening_that_was_just_heard_is_logged_and_not_said() {
 
 #[test]
 fn test_a_list_s_place_is_logged_and_never_said() {
-    // Orion, 2026-09-30: no setting says a list's place any more.
+    // No setting says a list's place any more.
     let backend = Recorder::new();
     let (log, logged) = logging();
     let mut announcements = Announcements::new(Rc::new(Speech::plain(backend.clone())), log);

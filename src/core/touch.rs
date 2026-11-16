@@ -24,11 +24,12 @@
 //! A slide is a press that moves, along a path walked evenly in time and let go at its end:
 //! Pokémon-Amie is stroked so, and answers it with its hand on the Pokémon (spike 200). A tap is a
 //! slide that stays on one point. ADR-0009 allowed pa3ds a tap alone; the slide is an exploration
-//! Khai asked for (2026-10-08), for Orion to keep or take back.
+//! asked for (2026-10-08), to keep or take back.
 //!
 //! A drag is a press the player holds between keys (`Drag`): held on one point, slid on to the
-//! next in `MOVE` seconds each time the player moves it, and let go when they let go, or after
-//! `HELD` seconds whatever happens, so a finger is never left down for good.
+//! next in `MOVE` seconds each time the player moves it, and let go when they let go (on the
+//! target it was sliding to, if it was), or after `HELD` seconds whatever happens, so a finger is
+//! never left down for good.
 //!
 //! Bound by:
 //! - ADR-0009: a touch, on the player's keys and on targets pa3ds has just named, is the one input
@@ -79,11 +80,18 @@ pub const LISTENING: f64 = 6.0;
 /// How long a held press takes to slide from one target to the next: a fifth of a second
 /// (ADR-0009), not yet measured against a screen that takes a drop.
 pub const MOVE: f64 = 0.2;
+/// How long a press let go while it slides stays on its target before it lets go: two frames, so
+/// the game reads it there.
+pub const LAND: f64 = 2.0 / 60.0;
 /// How long a held press is kept down at most, should its letting go never come.
 ///
 /// A server keeps its own (`State.held_for`), which a test shortens where Python's sets the
 /// module's `HELD`.
 pub const HELD: f64 = 30.0;
+/// How fast a rub goes back and forth, in the screen's pixels a second: Pokémon-Amie counts a
+/// stroke only while the hand has moved at least 4 pixels since its script's last tick, and a swipe
+/// of 30 a tick is something else (spike 287). 300 is 10 a tick at 30 ticks a second, 5 at 60.
+pub const RUB_SPEED: f64 = 300.0;
 
 /// Said for a tap Azahar is not listening for: its touch device is not pa3ds's.
 pub const NOT_LISTENING: &str = "touch-not-listening";
@@ -176,9 +184,33 @@ pub fn along(path: &[(i64, i64)], start: f64, until: f64, now: f64) -> Option<(i
     Some((x, y))
 }
 
+/// Where a rub between two ends is once it has gone `travelled` pixels: from the first to the
+/// second and back, over and over.
+pub fn rubbed(ends: ((i64, i64), (i64, i64)), travelled: f64) -> (i64, i64) {
+    let ((x0, y0), (x1, y1)) = ends;
+    // `math.dist`, which is `hypot` of the differences.
+    let length = py::hypot((x1 - x0) as f64, (y1 - y0) as f64);
+    if length == 0.0 {
+        return (x0, y0);
+    }
+    let along = py::modulo_f(travelled, 2.0 * length);
+    let share = if along <= length {
+        along
+    } else {
+        2.0 * length - along
+    } / length;
+    (
+        py::round(x0 as f64 + (x1 - x0) as f64 * share).expect("finite"),
+        py::round(y0 as f64 + (y1 - y0) as f64 * share).expect("finite"),
+    )
+}
+
 /// The emulated touch screen, which touch mode presses on the player's keys (`TouchServer`):
 /// a tap, a slide along a path, and a press the player holds between keys. Each says why not
 /// where it cannot, as `TouchServer.tap` does.
+///
+/// A test's stand-in that never rubs has no `rub`, `rub_on` or `rubbing`, as Python duck-types
+/// it: here it rubs nothing, and no rub lasts.
 pub trait TouchScreen {
     /// Press at (x, y) and let go.
     fn tap(&self, x: i64, y: i64) -> Option<String>;
@@ -194,6 +226,30 @@ pub trait TouchScreen {
 
     /// Let a held press go where it is.
     fn release(&self);
+
+    /// Press and rub back and forth between two points, for `seconds`, or until `release`
+    /// where None, going down `delay` seconds from now. A rub asked for while one lasts carries
+    /// it on between the new ends, for as long as the new one asks, never lifted.
+    fn rub(
+        &self,
+        _ends: ((i64, i64), (i64, i64)),
+        _seconds: Option<f64>,
+        _delay: f64,
+    ) -> Option<String> {
+        None
+    }
+
+    /// Carry a rub that lasts on between new ends, for the time it has left, never lifted;
+    /// nothing where none lasts. Whether it went on between new ends.
+    fn rub_on(&self, _ends: ((i64, i64), (i64, i64))) -> bool {
+        false
+    }
+
+    /// Whether a rub lasts, which only the screen knows: its time, a tap, a slide or a
+    /// release ends it.
+    fn rubbing(&self) -> bool {
+        false
+    }
 }
 
 /// A point kept to the touch screen's pixels.
@@ -244,8 +300,12 @@ struct State {
     until: f64,
     /// When a press held between keys is let go whatever happens, or 0 with none held.
     held: f64,
+    /// Whether the held press was let go while it slid, and lets go at `held` for that.
+    letting_go: bool,
     /// When the last press let go.
     up: f64,
+    /// The ends a press rubs between, while one does (`rub`).
+    rub: Option<((i64, i64), (i64, i64))>,
     /// `HELD`, as this server keeps it.
     held_for: f64,
     counter: i64,
@@ -266,6 +326,11 @@ impl State {
         } else {
             now
         }
+    }
+
+    /// Whether a rub lasts, under the lock.
+    fn lasts(&self) -> bool {
+        self.rub.is_some() && !self.path.is_empty() && time::monotonic() < self.until
     }
 }
 
@@ -320,7 +385,9 @@ impl TouchServer {
                 start: 0.0,
                 until: 0.0,
                 held: 0.0,
+                letting_go: false,
                 up: 0.0,
+                rub: None,
                 held_for: HELD,
                 counter: 0,
                 clients: IndexMap::new(),
@@ -371,7 +438,7 @@ impl TouchServer {
         let mut state = self.inner.locked();
         (state.path, state.start) = (points, state.new_press());
         state.until = state.start + seconds;
-        state.held = 0.0;
+        (state.held, state.rub) = (0.0, None);
         None
     }
 
@@ -385,8 +452,65 @@ impl TouchServer {
         let mut state = self.inner.locked();
         (state.path, state.start) = (vec![point], state.new_press());
         state.until = state.start;
-        state.held = state.start + state.held_for;
+        (state.held, state.rub, state.letting_go) = (state.start + state.held_for, None, false);
         None
+    }
+
+    /// Press and rub back and forth between two points at `RUB_SPEED`, for `seconds`, or
+    /// until `release` where None (and `HELD` at most), going down `delay` seconds from now.
+    /// Asked for while a rub lasts, it carries that one on between the new ends for as long as
+    /// this one asks, never lifting: Pokémon-Amie starts counting a pet afresh at every press
+    /// (spike 287). Says why not as `tap` does.
+    pub fn rub(
+        &self,
+        ends: ((i64, i64), (i64, i64)),
+        seconds: Option<f64>,
+        delay: f64,
+    ) -> Option<String> {
+        if !self.listened() {
+            return Some(own(NOT_LISTENING, &[]));
+        }
+        let (a, b) = (on_screen(ends.0.0, ends.0.1), on_screen(ends.1.0, ends.1.1));
+        let now = time::monotonic();
+        let mut state = self.inner.locked();
+        if state.rub.is_none() || state.path.is_empty() {
+            // Python's `max(new_press, now + delay)`: the first unless the second is greater.
+            let pressed = state.new_press();
+            state.start = if now + delay > pressed {
+                now + delay
+            } else {
+                pressed
+            };
+        }
+        (state.rub, state.path) = (Some((a, b)), vec![a]);
+        state.until = match seconds {
+            None => state.start + state.held_for,
+            // Python's `max(now, start)`: the first unless the second is greater.
+            Some(seconds) => (if state.start > now { state.start } else { now }) + seconds,
+        };
+        state.held = 0.0;
+        None
+    }
+
+    /// Carry a rub that lasts on between new ends, for the time it has left, never lifting:
+    /// Amie's stylus moved by an arrow in a tap's second, or as its part moves. Where none
+    /// lasts, ended by its time, a tap, a slide or a release, nothing: only the player's tap or
+    /// drag starts a press (ADR-0009), and an arrow after a beckon, or after Shift let go, had
+    /// pressed again. Whether it went on between new ends.
+    pub fn rub_on(&self, ends: ((i64, i64), (i64, i64))) -> bool {
+        let new = (on_screen(ends.0.0, ends.0.1), on_screen(ends.1.0, ends.1.1));
+        let mut state = self.inner.locked();
+        if !state.lasts() || Some(new) == state.rub {
+            return false;
+        }
+        (state.rub, state.path) = (Some(new), vec![new.0]);
+        true
+    }
+
+    /// Whether a rub lasts: touch mode carries one on as its target moves only while it
+    /// does, and keeps no clock of its own, as its own had outlived a rub this ended.
+    pub fn rubbing(&self) -> bool {
+        self.inner.locked().lasts()
     }
 
     /// Slide a held press from where it is on to (x, y) over `MOVE` seconds, still down.
@@ -403,13 +527,19 @@ impl TouchServer {
         state.until = state.start + MOVE;
     }
 
-    /// Let a held press go where it is.
+    /// Let a held press go where it is, or, while it slides on to a target, once it gets
+    /// there: let go part way, a Charged Shot flew to between two goals and missed
+    /// (as_super_training_more_l1_regimens).
     pub fn release(&self) {
         let mut state = self.inner.locked();
+        if state.held != 0.0 && state.path.len() > 1 && time::monotonic() < state.until {
+            (state.held, state.letting_go) = (state.until + LAND, true);
+            return;
+        }
         if state.touch.is_some() {
             state.up = time::monotonic();
         }
-        (state.touch, state.path, state.held) = (None, Vec::new(), 0.0);
+        (state.touch, state.path, state.held, state.rub) = (None, Vec::new(), 0.0, None);
     }
 
     /// `touch.HELD = seconds` for this server, as a test shortens it.
@@ -417,10 +547,17 @@ impl TouchServer {
         self.inner.locked().held_for = seconds;
     }
 
+    /// `server._rub` and `server._until`, as a test reads them.
+    #[cfg(test)]
+    pub(crate) fn rub_until(&self) -> (Option<((i64, i64), (i64, i64))>, f64) {
+        let state = self.inner.locked();
+        (state.rub, state.until)
+    }
+
     pub fn close(&self) {
         {
             let mut state = self.inner.locked();
-            (state.touch, state.path, state.held) = (None, Vec::new(), 0.0);
+            (state.touch, state.path, state.held, state.rub) = (None, Vec::new(), 0.0, None);
         }
         self.inner.send();
         self.inner.stop.store(true, Ordering::SeqCst);
@@ -463,6 +600,23 @@ impl TouchScreen for TouchServer {
     fn release(&self) {
         TouchServer::release(self);
     }
+
+    fn rub(
+        &self,
+        ends: ((i64, i64), (i64, i64)),
+        seconds: Option<f64>,
+        delay: f64,
+    ) -> Option<String> {
+        TouchServer::rub(self, ends, seconds, delay)
+    }
+
+    fn rub_on(&self, ends: ((i64, i64), (i64, i64))) -> bool {
+        TouchServer::rub_on(self, ends)
+    }
+
+    fn rubbing(&self) -> bool {
+        TouchServer::rubbing(self)
+    }
 }
 
 impl Inner {
@@ -501,19 +655,25 @@ impl Inner {
                 let now = time::monotonic();
                 let touch = if now < state.start {
                     None // lifted before the next press (`LIFT`)
+                } else if let Some(ends) = state.rub {
+                    let touch =
+                        (now < state.until).then(|| rubbed(ends, (now - state.start) * RUB_SPEED));
+                    if touch.is_none() {
+                        (state.rub, state.path) = (None, Vec::new());
+                    }
+                    touch
                 } else {
                     let mut touch = along(&state.path, state.start, state.until, now);
                     if touch.is_none() && !state.path.is_empty() && now < state.held {
                         touch = state.path.last().copied();
-                    } else if touch.is_none() && state.held != 0.0 {
+                    } else if touch.is_none() && state.held != 0.0 && !state.letting_go {
                         (self.log)(&format!(
                             "touch: a press held {} s let go",
                             py::fixed(state.held_for, 0)
                         ));
-                        state.held = 0.0;
                     }
                     if touch.is_none() {
-                        state.path = Vec::new();
+                        (state.path, state.held, state.letting_go) = (Vec::new(), 0.0, false);
                     }
                     touch
                 };

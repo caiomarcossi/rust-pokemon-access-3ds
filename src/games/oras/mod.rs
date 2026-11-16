@@ -16,22 +16,25 @@ use crate::core::memory::Memory;
 use crate::core::pathfind::SOUTH;
 use crate::games::common::field::ground::{CUT, ROCK_SMASH, STRENGTH};
 use crate::games::common::pictures;
+use crate::games::gen6::anchors::Chain;
+use crate::games::gen6::apps::FIELD;
 use crate::games::gen6::field::features::{
     DoorReader, Feature, HiddenReader, IceReader, SecretBaseReader,
 };
 use crate::games::gen6::field::landform::{Belts, Landform, gen6};
-use crate::games::gen6::field::mmodel;
 use crate::games::gen6::field::reader::{FLAG, PC_TILE};
+use crate::games::gen6::field::{mapblock, mmodel};
 use crate::games::gen6::game::{Data, FurnitureKind, Game};
 use crate::games::gen6::rom::archives::{BOY, GIRL, GameText};
 use crate::games::gen6::rom::layout::{RomLayout, TownFacilities};
-use crate::games::gen6::subscreen::berry_picker;
-use crate::games::oras::field::ash::AshPiles;
+use crate::games::gen6::screens::{buttons, distribution, townmap};
+use crate::games::gen6::subscreen::{amie, berry_picker, super_training};
+use crate::games::oras::field::ash::{self, AshPiles};
 use crate::games::oras::field::berries::BerrySpots;
 use crate::games::oras::field::doors::RotatingDoors;
 use crate::games::oras::field::hidden::DexNav;
 use crate::games::oras::field::ice::IceFloors;
-use crate::games::oras::field::secret_base::{SecretBases, zones as secret_bases_zones};
+use crate::games::oras::field::secret_base::{self, SecretBases, zones as secret_bases_zones};
 use crate::games::oras::field::sky;
 use crate::games::oras::field::sky::Soaring;
 use crate::games::oras::memories::Memories;
@@ -268,7 +271,7 @@ pub fn training_bags() -> &'static (i64, IndexMap<&'static str, i64>) {
 /// Multiple Mega Evolutions!' at 37. The tutorials drew `stage_poke01` and `stage_poke02`,
 /// Scatterbug and Spewpa; Level 1's page drew `stage_poke03` to `stage_poke08` at (64, 105), (160,
 /// 105), (256, 105), (64, 178), (160, 178) and (256, 178), which are Magnemite's Sp. Atk, Wailmer's
-/// HP, Axew's Attack, Tentacool's Sp. Def, Noibat's Speed and Geodude's Defense (Khai, 2026-10-10).
+/// HP, Axew's Attack, Tentacool's Sp. Def, Noibat's Speed and Geodude's Defense.
 pub fn training_regimens() -> &'static (i64, IndexMap<&'static str, i64>) {
     static TRAINING_REGIMENS: OnceLock<(i64, IndexMap<&'static str, i64>)> = OnceLock::new();
     TRAINING_REGIMENS.get_or_init(|| {
@@ -285,8 +288,12 @@ pub fn berry_picker() -> &'static (i64, IndexMap<&'static str, i64>) {
     static BERRY_PICKER: OnceLock<(i64, IndexMap<&'static str, i64>)> = OnceLock::new();
     BERRY_PICKER.get_or_init(|| (ITEM_NAMES, berry_picker::BERRIES.into_iter().collect()))
 }
-/// Pictures a button draws only while what it shows is caught: said "caught" after its name.
-pub const CAUGHT_IMAGES: [&str; 1] = ["search_get_button.bclim"];
+/// Pictures a button draws only while what it shows is caught: said "caught" after its name. The
+/// DexNav's magnifier over a hidden Pokémon, `search_get_button`, holds a Poké Ball, `ball`, only
+/// over one caught: over a Surskit caught (or_dexnav_search_zigzagoon, 245 s) and not over an
+/// Azumarill never caught (or_uncaught_dexnav_mons, 86 s; spike 195). Every hidden Pokémon was said
+/// caught while the magnifier was taken for the sign.
+pub const CAUGHT_IMAGES: [&str; 1] = ["ball.bclim"];
 /// The DexNav's labels, each over its value or beside it: Name, Search Level, Level, Type,
 /// Potential, First Move, Ability, Held Item; and what its red mark says in the group of each it
 /// marks (spike 195: in First Move's for an egg move, Helping Hand, movie27).
@@ -306,6 +313,18 @@ pub fn dexnav_labels() -> (i64, IndexMap<i64, String>) {
         .into_iter()
         .map(|(line, mark)| (line, mark.to_string()))
         .collect(),
+    )
+}
+/// The Pokédex entry's labels, TYPE, HEIGHT, WEIGHT and "Times encountered:", each beside its
+/// value: the registration after a catch draws them 2.2 s before their values, which they wait for
+/// (`ScreenAnnouncer._with_values`, or_groudon_master_ball).
+pub fn zukan_labels() -> (i64, IndexMap<i64, String>) {
+    (
+        3,
+        [9, 10, 12, 108]
+            .into_iter()
+            .map(|line| (line, String::new()))
+            .collect(),
     )
 }
 /// The DexNav's titles and buttons, no label of what follows: Nearby, Found, Last seen and Hidden
@@ -379,11 +398,18 @@ pub const SPECIES_NAMES: i64 = 98;
 /// the first Pokémon's, `EV_POKE01`: the character `0x1000 + n` is drawn with model `0x1BE + n`, as
 /// each move model's record of its sprite says at +0x14 (spike 193).
 pub const POKEMON_MODELS: (&str, i64) = ("a/0/2/1", 0x1BE);
+/// Where ORAS's things' and Pokémon's field models start (`Game.models`): its things are drawn
+/// out of an archive of their own, `a/1/3/7`, and a work object a script fills with a Pokémon holds
+/// its sprite, which is its model, `EV_POKE24` 0x1e0 for Southern Island's Latios, the character
+/// `0x1022` (or_southern_island).
+pub const MODELS: (Option<i64>, i64) = (None, POKEMON_MODELS.1);
 /// STATUS, PHYSICAL, SPECIAL: the summary's words, in the category icons' order (spike 147).
 pub const MOVE_CATEGORIES: (i64, i64) = (150, 17);
 /// Coolness, Beauty, Cuteness, Cleverness, Toughness: the contest's own text, in its move icons'
 /// order, `contest_icon_00` to `contest_icon_04` (spike 196: Hold Back's is 00, Iron Defense's 04).
 pub const CONTEST_CATEGORIES: (i64, i64) = (141, 121);
+/// "Affection", "Fullness" and "Enjoyment", in Pokémon-Amie's text (spike 287).
+pub const AMIE_NUMBERS: (i64, i64) = (111, 14);
 /// "Pokémon:" and "Trainer:", the contest's labels of the entrant its cursor is on (spike 196).
 pub const CONTEST_ENTRANT: (i64, i64) = (141, 138);
 /// The story text naming the contests' computer entrants: 69 trainers, Micah to Wallace, then
@@ -502,6 +528,9 @@ pub fn rom() -> &'static RomLayout {
         items: Some(ITEM_NAMES),
         puffs: Some(PUFF_NAMES),
         goods: Some(GOODS_NAMES),
+        amie_numbers: Some(AMIE_NUMBERS),
+        training_stats: Some((45, 65)),
+        training_gains: Some((45, 59)),
         files: vec![sky::ARCHIVE.to_string()],
         touch_words: [
             touch_words(),
@@ -528,7 +557,7 @@ pub fn rom() -> &'static RomLayout {
             .iter()
             .map(|image| image.to_string())
             .collect(),
-        labels: vec![dexnav_labels()],
+        labels: vec![dexnav_labels(), zukan_labels()],
         plain: vec![
             (DEXNAV_PLAIN.0, DEXNAV_PLAIN.1.to_vec()),
             (bag_plain().0, bag_plain().1.to_vec()),
@@ -596,8 +625,18 @@ pub const SOOTOPOLIS_GYM: i64 = 0x1BC;
 /// The Safari Zone's four quarters, the one place in parts listed whole (`Game.whole`): the Mega
 /// Stone's only ways in start in another quarter, and P to it said it gone in the next
 /// (or_safari_zone_multizone_pathfinding). Routes 119, 120 and 123 are listed a part at a time, the
-/// whole place's listing slowing every key (Orion, 2026-11-01).
+/// whole place's listing slowing every key.
 pub const SAFARI_ZONE: [i64; 4] = [0xDB, 0xDC, 0xDD, 0xDE];
+/// The save's flags saying which version's story it plays, whatever ROM runs it: `0x43e` Omega
+/// Ruby's and `0x43d` Alpha Sapphire's (`Game.version_flags`, spike 212): one set in each of the
+/// 106 ORAS saves in regression's movies, 94 and 12, and neither in a new game's. Spike 212's other
+/// marker, work 48, was 0 in 45 of those Omega Ruby saves, and never 2 in Alpha Sapphire's
+/// (2026-11-12). Where the versions part, a room is there twice and the room before it has a warp
+/// into each on one spot; of every pair told apart, Omega Ruby's is the higher zone: Seafloor
+/// Cavern's `0x6d` over `0x6c`, the Cave of Origin's `0x1c7`, `0x76` and `0x7a`, and Lilycove's way
+/// into Team Magma's hideout, `0xa9`, over Team Aqua's, `0x5c`, both listed there until
+/// 2026-11-12.
+pub const VERSION_FLAGS: (i64, i64) = (0x43E, 0x43D);
 pub const SWITCH: (&str, &str) = ("signs", "switch");
 pub const PASSAGE: (&str, &str) = ("exits", "passage");
 pub const BELT: (&str, &str) = ("signs", "conveyor belt");
@@ -613,6 +652,8 @@ pub const UNDERWATER_134: i64 = 0xA0;
 pub const UNDERWATER_134_SOUTH: i64 = 0xA1;
 pub const MOVING_TRUCK: i64 = 0x18F;
 pub const LITTLEROOT_TOWN: i64 = 0x6;
+pub const TRICK_HOUSE: i64 = 0x173;
+pub const TRICK_HOUSE_END: i64 = 0x174;
 pub const ROUTE_125: i64 = 0x36;
 pub const SHOAL_CAVE_LOW: i64 = 0x80;
 pub const SHOAL_CAVE_HIGH: i64 = 0x84;
@@ -656,7 +697,10 @@ pub const SCANNER: i64 = 0x2;
 /// (21, 35). A third item is the zone an exit leads to, said after it: "entrance to Seafloor
 /// Cavern". The player dived at (307, 190), south of the ring, swam 6 north into the gap and stood
 /// in `0x62` at (21, 35) (omega_ruby_route-128-sea-floor2.ctm); from inside the ring, diving at
-/// (307, 175), P's way stopped 5 short of the gap.
+/// (307, 175), P's way stopped 5 short of the gap. The way back is `0x62`'s trigger 3, eleven cells
+/// wide at (16, 36), the row south of where the player arrives, whose script leads to (308, 185)
+/// under Route 128: "way out to Route 128", left out until a player found no exit listed there
+/// (or_route_128_into_seafloor_cavern). Not swum through.
 ///
 /// The way into Sootopolis City, under Route 126 (spike 165), is the same: the underwater zone's
 /// only trigger, script 2, five cells wide at (55, 95), ends in its one call into `0x4c`, the
@@ -682,6 +726,13 @@ pub const SCANNER: i64 = 0x2;
 /// Its case ends in the script's one call into Littleroot Town's outdoors, `0x6`, at (100, 172),
 /// between the two houses' doors at (94, 171) and (106, 171). Until 2026-10-18 the truck listed its
 /// five signs and no exit (or_desc and or_desc2, the boy's opening and the girl's).
+///
+/// The Trick House's end room, `0x174`, where every puzzle comes out and the Trick Master gives
+/// his reward, has no warp record either: its only trigger, script 2, one cell at (15, 3), leads
+/// back to the entrance room, `0x173`, at (19, 27). The six puzzles, `0x175` to `0x17a`, have none
+/// either, each left by its locked door at the north end. The player walked out from the end room
+/// after the reward and stood in `0x173` at (19, 27) (or_trick_house_final_room, 2026-11-11);
+/// until then the end room listed no exit.
 ///
 /// Shoal Cave, off Route 125, is two pairs of zones, one for each tide, with no warp from the route
 /// into either: Route 125's only trigger, script 2, one cell at (240, 103) in front of the cave
@@ -726,6 +777,14 @@ pub fn triggers() -> &'static IndexMap<(i64, i64), (String, String, Option<i64>)
                 "exits".to_string(),
                 "entrance".to_string(),
                 Some(SEAFLOOR_CAVERN),
+            ),
+        );
+        out.insert(
+            (SEAFLOOR_CAVERN, 0x3),
+            (
+                "exits".to_string(),
+                "way out".to_string(),
+                Some(UNDERWATER_128),
             ),
         );
         out.insert(
@@ -782,6 +841,14 @@ pub fn triggers() -> &'static IndexMap<(i64, i64), (String, String, Option<i64>)
                 "exits".to_string(),
                 "way out".to_string(),
                 Some(LITTLEROOT_TOWN),
+            ),
+        );
+        out.insert(
+            (TRICK_HOUSE_END, 0x2),
+            (
+                "exits".to_string(),
+                "way out".to_string(),
+                Some(TRICK_HOUSE),
             ),
         );
         out.insert(
@@ -884,16 +951,21 @@ fn ice_floors(memory: Rc<dyn Memory>) -> Rc<dyn IceReader> {
 /// Sootopolis Gym, and the Gym's module sets them in place.
 pub const STOPPER: i64 = 0x8A;
 /// The sparkle at each of the 28 places a Mega Stone lies, a script each from 0x41f to 0x43a
-/// (or_mega_stone: "Raiden found a Sablenite!"): an item found, listed under items.
+/// (or_mega_stone: "Brendan found a Sablenite!"): an item found, listed under items.
 pub const KIRAKIRA: i64 = 0x203D;
+/// What Route 111's two fossils in the desert are drawn as, one model for both: things the player
+/// takes an item at, listed under items (a player's report, spike 233).
+pub const FOSSIL: i64 = 0x2051;
+/// Route 111's fossils by record, west and east, and the item each is: the Root Fossil and the
+/// Claw Fossil, as the player reported them and the ROM's item list numbers them.
+pub const FOSSILS: [((i64, i64), i64); 2] = [((0x23, 3), 99), ((0x23, 4), 100)];
 
 /// `STOPPER`, and `STOPPER3` everywhere but Mauville Gym, where it is the barriers: in Seafloor
 /// Cavern ten round the submarine, whose furniture records are what the player reads; on each Regi
 /// chamber's sealed door (Desert Ruins, Island Cave, Ancient Tomb) and on the Sealed Chamber's wall
 /// the player digs through, each on the warp it shuts, the wall's three cells wide at (40, 25); five
 /// each in Dewford Town, Route 104 and Route 109, and one on Route 120. Every one was listed as a
-/// person, and as "Submarine Explorer 1" once the player named one so (Orion, movie44,
-/// 2026-10-13).
+/// person, and as "Submarine Explorer 1" once the player named one so (movie44).
 ///
 /// Python's is a frozenset; an array here, collected where a set is wanted.
 pub const BLOCKERS: [i64; 2] = [STOPPER, STOPPER3];
@@ -901,7 +973,7 @@ pub const BLOCKERS: [i64; 2] = [STOPPER, STOPPER3];
 /// The shared scripts of the elevators' doors, a furniture record a cell, two side by side: two
 /// doors on each of Mauville City's floors, `0x1bd` and `0x1be`, Mauville Hills' among them, and one
 /// on each of the Lilycove Department Store's five, `0x143` to `0x147`, its first at (8, 9) and
-/// (9, 9). Facing either cell runs the elevator (Orion, 2026-10-13); each was listed as two signs.
+/// (9, 9). Facing either cell runs the elevator; each was listed as two signs.
 ///
 /// Python's is a frozenset of the range; a `Range` here, collected where a set is wanted.
 pub const ELEVATORS: std::ops::Range<i64> = 0x27DA..0x27EC;
@@ -912,6 +984,53 @@ pub const ELEVATORS: std::ops::Range<i64> = 0x27DA..0x27EC;
 ///
 /// Python's is a frozenset of the range; a `Range` here, collected where a set is wanted.
 pub const PLAYER_LOOKS: std::ops::Range<i64> = 0xAB..0xB3;
+
+/// Where the field's process holds the field's work (`gen6.field.dowsing`).
+pub const WORK: i64 = 0x24;
+/// Where the field's work holds the frame round the PlayNav's pages, `field::subscreen::
+/// FieldMenu`, whose +0x4C is Pokémon-Amie's page and +0x50 Super Training's (spike 282).
+pub const MENU: i64 = 0x174;
+/// The AreaNav's process +0x20, and its +0xEC, the object holding its views and navigator.
+pub const TOWNMAP_WORK: [i64; 2] = [0x20, 0xEC];
+
+/// What each app's process leads to (`gen6.anchors`, spike 282, twelve movies): the field's move
+/// models, a pool round the one chained, its four map blocks, by an array, the PlayNav's frame and
+/// pages, a Secret Base's mapper and decorating cursor and Route 113's ash; and the AreaNav's views
+/// and navigator. Each swept for as well, where a chain hands nothing over. Not Amie's
+/// games' objects: Head It's and Berry Picker's processes lead to a model of the class that is not
+/// the round's, and the balls were said "ball of yarn" and the berries "Razz Berry wanted".
+pub fn anchors() -> IndexMap<String, Vec<Chain>> {
+    let [process, work] = TOWNMAP_WORK;
+    let mut townmap: Vec<Chain> = townmap::VIEWS
+        .iter()
+        .zip([0xB8, 0xB4, 0xBC, 0xC0, 0xC4])
+        .map(|(&(view, _), at)| Chain::new(view, &[process, work, at]))
+        .collect();
+    townmap.push(Chain::new(distribution::CLASS, &[process, work, 0xAC]));
+    IndexMap::from([
+        (
+            FIELD.to_string(),
+            vec![
+                Chain {
+                    count: 32,
+                    stride: mmodel::SLOT,
+                    ..Chain::new(mmodel::CLASS, &[WORK, 0x164, 0x0C])
+                },
+                Chain {
+                    count: 4,
+                    ..Chain::new(mapblock::CLASS, &[WORK, 0x10C, 0x44, 0x00])
+                },
+                Chain::new(buttons::MENU_CLASS, &[WORK, MENU]),
+                Chain::new(amie::CLASS, &[WORK, MENU, 0x4C]),
+                Chain::new(super_training::CLASS, &[WORK, MENU, 0x50]),
+                Chain::new(secret_base::MAPPER_CLASS, &[WORK, 0x108, 0x15C]),
+                Chain::new(secret_base::CURSOR_CLASS, &[WORK, 0x108, 0x154]),
+                Chain::new(ash::CLASS, &[WORK, 0x1AC]),
+            ],
+        ),
+        (townmap::APP.to_string(), townmap),
+    ])
+}
 
 /// Omega Ruby and Alpha Sapphire as the gen 6 readers read them.
 pub fn game() -> &'static Game {
@@ -932,7 +1051,8 @@ pub fn game() -> &'static Game {
         doors: Some(rotating_doors),
         ice: Some(ice_floors),
         blockers: HashSet::from(BLOCKERS),
-        pickups: HashSet::from([KIRAKIRA]),
+        pickups: HashSet::from([KIRAKIRA, FOSSIL]),
+        items_at: IndexMap::from(FOSSILS),
         elevators: ELEVATORS.collect(),
         hidden_triggers: HashSet::from([(CONTROL_ROOM, SCANNER)]),
         crossed: HashSet::from(DEWFORD_SWITCHES),
@@ -952,6 +1072,11 @@ pub fn game() -> &'static Game {
         memories: Some(Memories::of),
         form: Some(mmodel::FORM),
         whole: HashSet::from(SAFARI_ZONE),
+        anchors: anchors(),
+        box_mode: Some((0x24, 0x21)),
+        registered: Some(0x0E),
+        version_flags: Some(VERSION_FLAGS),
+        models: Some(MODELS),
         ..Game::new(
             "Omega Ruby and Alpha Sapphire",
             [OMEGA_RUBY, ALPHA_SAPPHIRE],

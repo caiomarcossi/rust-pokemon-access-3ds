@@ -11,7 +11,7 @@
 
 ## Pictures whose name says what they do, in English or close to it: each is its name's words,
 ## less the designer's "button", "btn" and "icon", a move's "waza", a contest's "con", and the
-## size "mini" (the user, 2026-09-16 to 2026-10-09).
+## size "mini".
 
 texture-bag_button = bolsa
 texture-button = botão
@@ -35,28 +35,32 @@ texture-waza_con_change = trocar
 # Super Training's `gameover_c.bclim` runs two words together.
 texture-gameover = fim do jogo
 
-## Pictures whose name says what they look like, or says it in Japanese, by what they do
-## (Orion, 2026-10-01).
+## Pictures whose name says what they look like, or says it in Japanese, by what they do.
 
 # The AreaNav's map draws `map_big` on the button that makes the map bigger, and `map_small` on
 # the one that takes it back (movie17).
 texture-map_big = ampliar
 texture-map_small = reduzir
-# The Bag's `rireki_icon` ("rireki", history) lists the last items used (Orion, 2026-10-02,
-# movie21).
+# The Bag's `rireki_icon` ("rireki", history) lists the last items used (movie21).
 texture-rireki_icon = itens recentes
 # The PC Box's three modes, its red tab (a Poké Ball), its blue (two balls and an arrow both ways)
 # and its green (a grid and an arrow): pick a Pokémon up as usual, move one with a press, and
-# select a group (Orion, 2026-10-02, movie22).
+# select a group (movie22).
 texture-mode01 = modo normal
 texture-mode02 = modo de troca
 texture-mode03 = modo de seleção múltipla
 # The DexNav's crown for an area's Pokémon all caught, by its colour, decoded from the ROM:
-# brown, grey, yellow and a paler grey (Orion, movie28).
+# brown, grey, yellow and a paler grey (movie28).
 texture-complete0 = coroa de bronze
 texture-complete1 = coroa de prata
 texture-complete2 = coroa de ouro
 texture-complete3 = coroa de platina
+# The kind of shot a Pokémon fires in Super Training, by its ball's colour, decoded from the ROM.
+texture-shot_icon00 = tiro negro
+texture-shot_icon01 = tiro verde
+texture-shot_icon02 = tiro azul
+texture-shot_icon03 = atiro laranja
+texture-shot_icon04 = tiro amarelo
 # The round ▶ under each app's logo on the PlayNav, which starts that app, its tutorial the first
 # time (spike 198).
 texture-menu_bg_button = iniciar
@@ -64,10 +68,10 @@ texture-menu_bg_button = iniciar
 # area, and a tap on it closes the menu (omega_ruby_bottom-screen2).
 texture-msg_win_c = fechar
 # Super Training's button in the lower right of its PlayNav page, which opens the list of training
-# bags; the game names it only in a sentence (Khai, 2026-10-09, omega_ruby_bottom-screen5).
+# bags; the game names it only in a sentence (omega_ruby_bottom-screen5).
 texture-list_button = sacos de treinamento
 # The button that starts a regimen of Super Training once it is cleared, `stage_icon00_rock` and
-# every `stage_icon` after it: before then the game titles each (Khai's session of 2026-10-09).
+# every `stage_icon` after it: before then the game titles each (a session of 2026-10-09).
 texture-stage_icon = iniciar
 # The battle's move info screen, opened from its move list, draws each move's button as a
 # `waza_pos` picture with no words: no name of its own, said by its place (`picture-move`)
@@ -81,8 +85,10 @@ texture-bgbutton_L = anterior
 texture-bgbutton_R = próximo
 texture-button_back = voltar
 texture-button_exit = sair
-# A página do Pokémon-Amie mostra três botões só por figuras: comida, jogos e uma Poké Bola que
-# volta ao PlayNav.
+# Pokémon-Amie's own three buttons, beside the Pokémon PLAY opens it on: a Poké Puff in the top
+# left, which opens the Poké Puffs to feed it, a music note in the top right, which opens the
+# games, and a Poké Ball in the bottom right, which goes back to the PlayNav (as_play_nav, and
+# the guides).
 texture-button_food = Poké Puffs
 texture-button_play = jogos
 texture-button_ball = voltar
@@ -100,7 +106,7 @@ top-bar-next = próximo
 # holding no Pokémon.
 picture-empty = vazio
 # A battle's button drawn with no words, by its place among those like it in reading order: the
-# move info's four bars, in the move list's order (Khai, 2026-10-18).
+# move info's four bars, in the move list's order.
 picture-move = movimento { $number }
 # A Box mark set or not, which the game says only by drawing it solid: "●, on". The mark is its
 # sign, which the screen reader names.
@@ -116,8 +122,8 @@ slot-titled-grid = { $title }, linha { $row }, coluna { $column }
 slot-titled-list = { $title } { $number }
 slot-empty = { $slot }, vazio
 slot-held = { $slot }, { $name }
-# A contest's places, drawn as pictures beside each entrant, said after the entrant: "Raiden &
-# Metagross third place" (Orion, 2026-10-09).
+# A contest's places, drawn as pictures beside each entrant, said after the entrant: "Brendan &
+# Metagross third place".
 contest-place-one = primeiro lugar
 contest-place-two = segundo lugar
 contest-place-three = terceiro lugar
@@ -128,20 +134,21 @@ dexnav-higher-level = nível superior
 dexnav-egg-move = movimento do ovo
 dexnav-hidden-ability = habilidade oculta
 # Said after a Pokémon the DexNav shows in colour, caught, where the rest are its silhouettes:
-# only the caught are said so (Orion, 2026-10-06).
+# only the caught are said so.
 dexnav-caught = capturado
-# Potential's stars as words, three in a row filled or not.
+# Potential's stars as words, three in a row filled or not; and the stars Pokémon-Amie's games rate
+# a result with, out of five.
 dexnav-stars = { $count ->
     [one] { $count } estrela
    *[other] { $count } estrelas
+}
+# Those games' stars with half a star after the whole ones: "4 and a half stars".
+stars-and-a-half = { $count ->
+    [0] meia estrela
+   *[other] { $count } estrelas e meia
 }
 # A contest move's hearts as words, those hidden counted as none: "Appeal 4 hearts".
 contest-hearts = { $count ->
     [one] { $count } coração
    *[other] { $count } corações
-}
-# As estrelas dos minijogos seguidas por meia estrela.
-stars-and-a-half = { $count ->
-    [0] meia estrela
-   *[other] { $count } estrelas e meia
 }

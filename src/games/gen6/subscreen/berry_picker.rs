@@ -64,14 +64,12 @@ pub const CLOCK: i64 = 0x38;
 pub const CLOCK_RATE: i64 = 30;
 /// What the clock stands at before a round's START!, and again from each Play Again (spike 260).
 pub const FULL: i64 = 60 * CLOCK_RATE;
-/// More frames than any round's clock counts: a word past it is not one.
-pub const LONGEST: i64 = 20 * 60 * CLOCK_RATE;
 /// How long the clock is watched to say how fast the game runs: a player lowers Azahar's speed
 /// limit for a higher score, and a drag is timed by the game's frames (`speed`).
 pub const PACE_SECONDS: f64 = 0.5;
 pub const MODEL: &str = "N3app5nuts25ModelE";
 /// The game's opening, "Pick Berries for your Pokémon!", READY and START!, which shows three
-/// Pokémon wanting berries before the round: a demonstration, said nothing of (Orion, 2026-10-28).
+/// Pokémon wanting berries before the round: a demonstration, said nothing of.
 pub const DEMO: &str = "N3app5nuts24DemoE";
 /// Where `DEMO` says whether it is over: 0 while it plays, 1 from just after START!, through the
 /// round and its results (spike 260).
@@ -127,6 +125,9 @@ pub const LOG: &str = "berry picker";
 
 /// What a Pokémon of the player's is called (`Gen6Profile._yours`).
 pub type Name = Rc<dyn Fn(&pokemon::Pokemon) -> Option<String>>;
+/// `Callable[[str], int | None]`: where an app's process begins while that app runs, else None
+/// (`Gen6Profile._process_of`).
+pub type Process = Rc<dyn Fn(&str) -> Option<i64>>;
 
 /// A bubble on the screen: its berry's picture, where the Pokémon under it is, and what it
 /// wants, said.
@@ -140,14 +141,14 @@ pub struct Want {
     pub who: Option<pokemon::Pokemon>,
     /// Its Pokémon's place in the game's own order, its key's and the lineup's, 0 to 2: where its
     /// cry is heard, the first on the left. Not where it pops up, which changes all round: cries
-    /// heard there came from every side for one Pokémon (Orion, 2026-11-02).
+    /// heard there came from every side for one Pokémon.
     pub key: i64,
 }
 
 /// Says which berry each of Berry Picker's Pokémon wants, and offers each to be given one.
 pub struct BerryPicker {
     /// Plays a Pokémon's cry toward its place as its want is said, and says whether it did;
-    /// None where Pokémon are said by name alone (`[pa3ds.amie] feedback_style`).
+    /// None where Pokémon are said by name alone (`[pa3ds.amie] berry_picker_style`).
     cry: Option<Crier>,
     /// Whether the cry, where it plays, is said in the name's place: the berry alone.
     instead: bool,
@@ -164,8 +165,9 @@ pub struct BerryPicker {
     models: IndexMap<i64, i64>,
     /// Demo object -> the vtable it was found with.
     demos: IndexMap<i64, i64>,
-    /// The app's own object -> the vtable it was found with: the round's clock.
-    apps: IndexMap<i64, i64>,
+    /// Where an app's process begins while that app runs, else None
+    /// (`apps.RunningApp.process`): Berry Picker's keeps the round's clock.
+    process: Process,
     /// The bubbles shown at the last poll, by their berry's picture and what it said.
     ///
     /// A set only tested.
@@ -187,10 +189,10 @@ pub struct BerryPicker {
 }
 
 impl BerryPicker {
-    /// What the heap is swept for: the app's own object, whose clock says how fast the game
-    /// runs, the Pokémon, who want each berry, and the opening, which says whether the round
-    /// has begun.
-    pub const CLASSES: [&'static str; 3] = [APP, MODEL, DEMO];
+    /// What the heap is swept for: the Pokémon, who want each berry, and the opening, which
+    /// says whether the round has begun. The app's own object, whose clock says how fast the game
+    /// runs, is the process the game runs, known as the app starts (`process`).
+    pub const CLASSES: [&'static str; 2] = [MODEL, DEMO];
 
     /// `BerryPicker(...)` with Python's default clock, `time.monotonic`.
     pub fn new(
@@ -222,12 +224,23 @@ impl BerryPicker {
         clock: Rc<dyn Fn() -> f64>,
     ) -> Self {
         BerryPicker::with_settings(
-            memory, names, layouts, image_of, words, name, clock, false, false, None, false,
+            memory,
+            names,
+            layouts,
+            image_of,
+            words,
+            name,
+            clock,
+            false,
+            false,
+            None,
+            false,
+            Rc::new(|_app: &str| None),
         )
     }
 
-    /// `BerryPicker(...)` with every argument, `berry_first`, `one_at_a_time`, `cry` and
-    /// `instead` among them.
+    /// `BerryPicker(...)` with every argument, `berry_first`, `one_at_a_time`, `cry`, `instead`
+    /// and `process` among them.
     #[allow(clippy::too_many_arguments)]
     pub fn with_settings(
         memory: Rc<dyn Memory>,
@@ -241,6 +254,7 @@ impl BerryPicker {
         one_at_a_time: bool,
         cry: Option<Crier>,
         instead: bool,
+        process: Process,
     ) -> Self {
         BerryPicker {
             cry,
@@ -254,7 +268,7 @@ impl BerryPicker {
             clock,
             models: IndexMap::new(),
             demos: IndexMap::new(),
-            apps: IndexMap::new(),
+            process,
             said: HashSet::new(),
             paced: None,
             speed: 1.0,
@@ -266,26 +280,23 @@ impl BerryPicker {
         }
     }
 
-    /// The models, demonstrations and apps a sweep found, by class: all of them, or with `adding`
+    /// The models and demonstrations a sweep found, by class: all of them, or with `adding`
     /// the new ones.
     pub fn track(&mut self, found: &IndexMap<i64, String>, adding: bool) -> Result<()> {
-        let mut kept: IndexMap<&str, IndexMap<i64, i64>> = [
-            (MODEL, &self.models),
-            (DEMO, &self.demos),
-            (APP, &self.apps),
-        ]
-        .into_iter()
-        .map(|(kind, have)| {
-            (
-                kind,
-                if adding {
-                    have.clone()
-                } else {
-                    IndexMap::new()
-                },
-            )
-        })
-        .collect();
+        let mut kept: IndexMap<&str, IndexMap<i64, i64>> =
+            [(MODEL, &self.models), (DEMO, &self.demos)]
+                .into_iter()
+                .map(|(kind, have)| {
+                    (
+                        kind,
+                        if adding {
+                            have.clone()
+                        } else {
+                            IndexMap::new()
+                        },
+                    )
+                })
+                .collect();
         for (&at, name) in found {
             if let Some(objects) = kept.get_mut(name.as_str()) {
                 objects.insert(at, u32(&self.memory.read(at, 4)?, 0)?);
@@ -293,7 +304,6 @@ impl BerryPicker {
         }
         self.models = kept.shift_remove(MODEL).unwrap_or_default();
         self.demos = kept.shift_remove(DEMO).unwrap_or_default();
-        self.apps = kept.shift_remove(APP).unwrap_or_default();
         Ok(())
     }
 
@@ -343,7 +353,7 @@ impl BerryPicker {
             }
             return Ok(lineup);
         }
-        // One at a time (Orion, 2026-10-29): three said together took 1.5 s, the first of them
+        // One at a time: three said together took 1.5 s, the first of them
         // all a player can act on. The next waits until a berry is given or the one said goes.
         let mut waiting: Vec<(i64, String)> = self
             .waiting
@@ -394,7 +404,7 @@ impl BerryPicker {
 
     /// The round's three Pokémon in the game's own order, Berry Picker's own keys' order, said
     /// once while its clock stands full before START! and again before each Play Again's: the
-    /// keys are learnt too late by pressing them as the round begins (Orion, 2026-10-29).
+    /// keys are learnt too late by pressing them as the round begins.
     fn lineup(&mut self, running: Option<&str>) -> Result<Vec<String>> {
         let frames = if running == Some(APP) {
             self.frames()?
@@ -527,20 +537,13 @@ impl BerryPicker {
         Ok(())
     }
 
-    /// The round's clock, in frames left, or None with no app object found.
+    /// The round's clock, in frames left, read from Berry Picker's process, or None outside
+    /// it.
     fn frames(&self) -> Result<Option<i64>> {
-        // A copy in the module's code, as `Model`'s are, holds instructions where the clock is:
-        // every one a word far beyond any round's frames.
-        for (&at, &vtable) in &self.apps {
-            let head = self.memory.read(at, CLOCK + 4)?;
-            if u32(&head, 0)? == vtable {
-                let value = u32(&head, CLOCK)?;
-                if value <= LONGEST {
-                    return Ok(Some(value));
-                }
-            }
-        }
-        Ok(None)
+        let Some(process) = (self.process)(APP) else {
+            return Ok(None);
+        };
+        Ok(Some(u32(&self.memory.read(process + CLOCK, 4)?, 0)?))
     }
 
     /// Whether the game runs and no demonstration is showing; with none found, it runs.
@@ -615,16 +618,60 @@ impl BerryPicker {
 }
 
 /// Touch mode as a screen's own keys ask it: the targets it offers, and a drag given, Berry
-/// Picker's, or a tap, Head It's (`TouchMode`, or a test's stand-in, as Python duck-types it).
+/// Picker's, or a tap, Head It's, or a target moved, Amie's stylus (`TouchMode`, or a test's
+/// stand-in, as Python duck-types it: one that never moves a target has no `choose` or `carry`,
+/// which here do nothing, nor `picked`, which here holds nothing).
 pub trait Touching {
     fn targets(&mut self) -> Result<Vec<Target>>;
     fn give(&mut self, picked: &Target, over: &Target) -> String;
     fn tap(&mut self, target: &Target) -> String;
+    fn choose(&mut self, _pane: i64) -> Result<String> {
+        Ok(String::new())
+    }
+    fn carry(&mut self, _pane: i64) -> Result<()> {
+        Ok(())
+    }
+    fn picked(&self) -> Option<String> {
+        None
+    }
+    fn holding(&self) -> bool {
+        false
+    }
+    fn follow(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn tapped(&self) -> f64 {
+        f64::NEG_INFINITY
+    }
 }
 
 impl Touching for TouchMode {
     fn targets(&mut self) -> Result<Vec<Target>> {
         TouchMode::targets(self)
+    }
+
+    fn choose(&mut self, pane: i64) -> Result<String> {
+        TouchMode::choose(self, pane)
+    }
+
+    fn carry(&mut self, pane: i64) -> Result<()> {
+        TouchMode::carry(self, pane)
+    }
+
+    fn picked(&self) -> Option<String> {
+        TouchMode::picked(self)
+    }
+
+    fn holding(&self) -> bool {
+        TouchMode::holding(self)
+    }
+
+    fn follow(&mut self) -> Result<()> {
+        TouchMode::follow(self)
+    }
+
+    fn tapped(&self) -> f64 {
+        TouchMode::tapped(self)
     }
 
     fn give(&mut self, picked: &Target, over: &Target) -> String {
@@ -636,7 +683,7 @@ impl Touching for TouchMode {
     }
 }
 
-/// Berry Picker's own keys (Orion, 2026-10-29): a berry's picks it up off the tree, and a
+/// Berry Picker's own keys: a berry's picks it up off the tree, and a
 /// Pokémon's gives it the berry picked up, the drag made then as touch mode's is on letting go; a
 /// Pokémon's with none picked up says what it wants. Another berry's key picks that one up instead.
 /// Touch mode's own keys still drag as ever, for a player who wants the challenge.
