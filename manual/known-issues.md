@@ -13,8 +13,7 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
   O-Power list shows six powers at once, and touch mode offers only those six: the 3DS's L and R
   buttons turn its page to the rest.
 - **Battling another player in the PSS**: the battle's "Battle Time" and "Command Time" are
-  read from the pictures they are drawn as, checked in Alpha Sapphire and Y so far. As the question whether to
-  forfeit opens, the cursor can say "poke" for a moment before "Yes".
+  read from the pictures they are drawn as, checked in Alpha Sapphire and Y so far.
 - **Registering each other as friends** after a trade or battle never finishes in Azahar: both
   games wait for good, and only restarting Azahar gets out. Choose "Do not register".
 - **X, Y, Sun and Moon** are read less completely than Omega Ruby and Alpha Sapphire.
@@ -49,8 +48,8 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 
 ## The map
 
-- **How far above or below** a thing is, is in the game's units, 18 to a square, as `C` and
-  `Shift+C` say heights: a thing 54 below is three squares down, and a slope or stairs can take
+- **How far above or below** a thing is, is in the game's units, 18 to a square (50 in Sun and
+  Moon), as `C` and `Shift+C` say heights: a thing 54 below is three squares down, and a slope or stairs can take
   you there in three steps.
 - **A part of a town or route joined to the rest only through the next one** can list two or
   more exits to the same place, and `P` walks you out and back in. Step off the way while you are
@@ -152,34 +151,45 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 - **Townspeople are named by how they look**, "Old woman", "Clerk", "Little boy": the game has
   no word for them, so pa3ds chose one from their clothes and what they say, and one can be
   wrong. A few people, about 15 in the whole game, are still "person".
+- **Who is speaking** is said only where the game shows a name over the message, for someone you
+  talked to with A, for a trainer who walks up to battle you, and for Rotom in the Rotom Dex. A
+  line in a scene with no name over it says nobody. Rotom's tip already showing as the game
+  loads is said without its name: pa3ds learns where Rotom speaks a moment after.
 - **Some doors are only "door"**: every plain house, which the game never names, and a few
   buildings its map does not place, such as the Trainers' School and the Thrifty Megamart.
-- **A scene spot does not say what it is**: the story's next place and a place the story turns
-  you back from are both "scene spot". A scene the story starts in other ways, by talking to
-  someone or by the time of day, has no spot.
+- **Most things are "object"**: the game names only its signs and boards, so beds, books,
+  diaries and the like are "object" until you face them and read what the game says, or name
+  them yourself. A Pokémon Center's PC is "PC", every house's TV "TV", and the rock shadows you
+  can fish at on routes' water "fishing spot".
 - **The compass turns with the camera**: where the camera swings as you walk a bend, north turns
   a quarter at a time, and a way said a few steps before can point the other way. Press `P`
   again after a turn.
 - **The PC Box** says each slot as the cursor comes to it, "row 1, column 6, Slowpoke" or "Party
   1, Rowlet" or "row 1, column 5, empty", and then the Pokémon's whole summary on the top screen
-  at once, each value after its label, ending with its name and level. While you carry a
-  Pokémon, a slot says what it held when the cursor last passed it with nothing carried, and only
-  its place if it has not been passed since the box was turned to.
-- **The Pokédex's list** says each entry where the cursor lands, "Rowlet 001", "????? 012", a
-  moment after it gets there. An entry's page is read whole as it opens.
-- **Hidden items**, listed with `hidden_items = "all"`: whether one leaves the list once you
-  have found it has not been tried, nor where you stand to pick one up; `P` says "here" anywhere
-  within the patch of ground the game gives it.
+  at once, each value after its label, ending with its name and level. The summary comes a
+  moment after the slot, once the game has finished writing it.
+- **The Pokédex's list** says each entry where the cursor lands, "001 Rowlet", "012 ?????":
+  entries passed while you hold a direction are not said. An entry's page is read whole as it
+  opens.
+- **Hidden items**, listed with `hidden_items = "all"`: `P` says "here" anywhere within the
+  patch of ground the game gives one.
 - **A board can run its two lines together** where its second line has no quotation marks:
   "Hau'oli Police Station Keep our roads safe!".
+- **Zygarde Cells and Cores are never listed**, even once you have the Zygarde Cube and the game
+  shows them.
 
 ## Ultra Sun and Ultra Moon
 
 - **Checked only in the opening**: the language choice, your house and Route 1 up to your
   first Pokémon, a wild battle and Hau's, and Route 1's Pokémon Center: dialogue, choices, the
   map and pathfinding, the menu, the Options screen, the Bag, the party, the summary, battles,
-  the nurse and the Poké Mart's counter and buy list. The other menus are read as in Sun and
-  Moon but not yet checked.
+  a battle's Bag, its party list and switching, catching a Pokémon, the PC Box, the nurse and
+  the Poké Mart's counter and buy list. The other menus are read as in Sun and Moon but not yet
+  checked.
+- **What only the touch screen answers cannot be answered**: Rotom's questions on the field,
+  which battle style, day or night, how you feel, and the Poké Finder, the Rotom Dex's camera,
+  whose tutorial the story makes you finish. Their choices are said as screen text, but touch
+  mode finds nothing to touch.
 - **Ultra Moon** has not been tried at all: it is read as Ultra Sun.
 - **Only the opening cutscene is described** with `descriptions` on, in English.
 - Everything listed for Sun and Moon above applies too.

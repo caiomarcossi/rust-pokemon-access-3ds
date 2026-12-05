@@ -124,6 +124,9 @@ pub struct Settings {
     /// the replay's own answers. None logs none: a player's run, and a recording, where the
     /// searches would only make the replays drift (ADR-0041).
     pub ways: Option<Ways>,
+    /// Called each time a game is running, before it is read: the player's run says there when
+    /// Azahar is older than pa3ds is made for (ADR-0045). None for a replay, which reads no window.
+    pub attached: Option<Rc<dyn Fn()>>,
 }
 
 impl Default for Settings {
@@ -149,6 +152,7 @@ impl Default for Settings {
             touch_port: None,
             census: false,
             ways: None,
+            attached: None,
         }
     }
 }
@@ -165,14 +169,20 @@ pub fn wait_for_game(
     settings: &Settings,
 ) -> Result<Option<Process>> {
     let mut told = false;
+    let mut why = String::new();
     while !until() {
         match rpc.attach() {
             Ok(process) => return Ok(Some(process)),
             Err(error) if error.is(Kind::RpcError) => {
                 if !told {
-                    log("waiting for the game");
                     speech.say(&own("app-waiting", &[]), Category::System);
                     told = true;
+                }
+                // Why, each time it changes: a player left waiting with a game running had a log
+                // that said "waiting for the game" alone, and nothing of why.
+                if error.to_string() != why {
+                    why = error.to_string();
+                    log(&format!("waiting for the game: {why}"));
                 }
                 time::sleep(settings.wait);
             }
@@ -523,6 +533,9 @@ pub fn run_with(
         let Some(process) = wait_for_game(&*rpc, &speech, until, &log, &settings)? else {
             return Ok(());
         };
+        if let Some(attached) = &settings.attached {
+            attached();
+        }
         let mut ended = session(
             rpc.clone(),
             speech.clone(),
@@ -796,10 +809,12 @@ fn session(
         })
     };
     let between: Rc<dyn Fn()> = {
-        let (poll_dialogue, answer_keys, poll_screen) = (
+        let (poll_dialogue, answer_keys, poll_screen, profile, screen) = (
             poll_dialogue.clone(),
             answer_keys.clone(),
             poll_screen.clone(),
+            profile.clone(),
+            screen.clone(),
         );
         let walking = heap_walk.is_some();
         Rc::new(move || {
@@ -808,8 +823,16 @@ fn session(
             // keys, the menus' cursors and the field waited it out every 2 s (sun_4.ctm,
             // 2026-09-26). It reads nothing a poll reads by until it has finished, so a poll
             // halfway through reads what the last walk found, as it would just before this one.
+            // A cursor's move is chased here too: a screen's walk comes as it opens, as the
+            // player sets off through it, and its first moves waited for the screen poll for
+            // 3.6 s of the party's (us_party).
             if walking {
                 raise(answer_keys());
+                raise(profile.poll_menus().map(|polled| {
+                    if polled {
+                        screen.wait(time::monotonic());
+                    }
+                }));
                 raise(poll_screen());
             }
         })

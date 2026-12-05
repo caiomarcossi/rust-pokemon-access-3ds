@@ -48,6 +48,39 @@ pub struct VersionLayout {
     /// Where the save keeps its trainer record, `Savedata::MyStatus` (`savedata`): 0xea0 in Sun
     /// and 0xee8 in Ultra Sun, as 68 and 73 of their functions reach it.
     pub my_status: i64,
+    /// Where the GameManager keeps its lists of the layouts drawn (`anchors`): Ultra Sun's fields
+    /// from +0x54 on are 4 bytes on, a `RotomPowerManager` before them (spike 325).
+    pub drawn: i64,
+    /// Where a battle's `BtlvUi` keeps its four HP gauges, a word a position (`anchors`).
+    pub gauges: i64,
+    /// Where it keeps its four trays of balls (`anchors`).
+    pub balls: i64,
+    /// Where the field's placement data keeps its warps', things' and balls' actors, and how many
+    /// slots each list has (`anchors`); the story's steps' (+0xb8, 32) are not read (`field`).
+    pub actor_lists: &'static [(i64, i64)],
+    /// Where the summary's `StatusFrame` keeps the Pokémon it shows (`summary`): Ultra Sun's frame
+    /// has an object of 0x30 bytes before it (spike 325).
+    pub status_pokemon: i64,
+    /// Where the summary's `StatusFrame` keeps the page it shows (`summary`): Ultra Sun's +0xba, as
+    /// each decompile's own page turns set it.
+    pub status_page: i64,
+    /// Where the Pokédex list's cell keeps its view, and the view its `PaneListView` (`lists`):
+    /// Ultra Sun's +0x74 and +0x114, as each decompile builds them.
+    pub dex_list: (i64, i64),
+    /// Where a battle's move list, `BattleUISkillSelectLowerDraw`, keeps its `MenuCursor`
+    /// (`anchors`): 4 bytes on in Ultra Sun, as its own code updates it in each decompile.
+    pub skill_cursor: i64,
+    /// Where a battle's action menu, `BattleUIActSelectLowerDraw`, keeps its buttons' Parts panes,
+    /// a word each by the button's number, FIGHT first (`anchors.SunAnchors.chosen_action`): Ultra
+    /// Sun's +0x458, as each decompile fills them from the menu's button table.
+    pub act_buttons: i64,
+    /// Where the Bag's process keeps its `BagFrame`, and where the frame keeps the item under the
+    /// cursor and the pocket (`bag`); None where not measured. Sun's and Ultra Sun's alike,
+    /// measured live over each (us_bag, sun_bag).
+    pub bag_frame: Option<(i64, i64, i64)>,
+    /// The frame's number for its first pocket, Medicine, the rest in order after it: Sun's 0,
+    /// Ultra Sun's 1 (sun_bag, us_bag).
+    pub bag_medicine: i64,
 }
 
 impl VersionLayout {
@@ -84,6 +117,17 @@ pub const SUN_LAYOUT: VersionLayout = VersionLayout {
     shop_item: Some(0xC4),
     plaza: &[0x119, 0x11A],
     my_status: 0xEA0,
+    drawn: 0xA8,
+    gauges: 0x52C,
+    balls: 0x544,
+    actor_lists: &[(0x138, 24), (0x25C, 24), (0x424, 16)],
+    status_pokemon: 0x70,
+    status_page: 0xB5,
+    dex_list: (0x70, 0x110),
+    skill_cursor: 0x1C0,
+    act_buttons: 0x448,
+    bag_frame: Some((0x54, 0x64, 0x6C)),
+    bag_medicine: 0,
 };
 /// Ultra Sun's, read against Sun's in its ROM and its bedroom (spike 317, 2026-11-23): every class
 /// the readers find has Sun's name, and every field of each is where Sun's is but a move model's,
@@ -93,7 +137,10 @@ pub const SUN_LAYOUT: VersionLayout = VersionLayout {
 /// (whose 316 models with a name keep Sun's numbers) and the Town Map's at `a/2/4/5`, where Sun's
 /// paths hold others. System text files from 36 on (the level's 21 is Sun's) are four or five on,
 /// the item names' 36 at 40, the language choice's 51 at 55 and the place names' 67 at 72; a
-/// Mart's list keeps its item at `ShopDraw` +0xc4, as Sun's does.
+/// Mart's list keeps its item at `ShopDraw` +0xc4, as Sun's does. Its decompile against Sun's
+/// (spike 325, 2026-11-29): the GameManager 4 bytes on from +0x54, a battle's gauges 0x1c on, and
+/// the placement data's lists 8 on from the steps and 0x18 on from the props, its things' list 28
+/// slots.
 pub const ULTRA_LAYOUT: VersionLayout = VersionLayout {
     system_files: &[
         (36, 40),
@@ -104,6 +151,8 @@ pub const ULTRA_LAYOUT: VersionLayout = VersionLayout {
         (105, 110),
         (106, 111),
         (107, 112),
+        (112, 117),
+        (113, 118),
     ],
     sign_text: 23,
     trainers: "a/1/0/6",
@@ -117,6 +166,17 @@ pub const ULTRA_LAYOUT: VersionLayout = VersionLayout {
     shop_item: Some(0xC4),
     plaza: &[0x13E, 0x13F],
     my_status: 0xEE8,
+    drawn: 0xAC,
+    gauges: 0x548,
+    balls: 0x560,
+    actor_lists: &[(0x140, 24), (0x264, 28), (0x43C, 16)],
+    status_pokemon: 0x74,
+    status_page: 0xBA,
+    dex_list: (0x74, 0x114),
+    skill_cursor: 0x1C4,
+    act_buttons: 0x458,
+    bag_frame: Some((0x54, 0x64, 0x6C)),
+    bag_medicine: 1,
 };
 
 /// `GAME`: a function, since a `String` and a `HashSet` cannot be built in a constant.
@@ -152,12 +212,14 @@ pub fn layout_of(title: i64) -> VersionLayout {
 }
 
 pub mod apps;
+pub mod bag;
 pub mod battle;
 pub mod camera;
 pub mod field;
 pub mod gametext;
 pub mod heaps;
 pub mod langselect;
+pub mod lists;
 pub mod lyt;
 pub mod msgwin;
 pub mod naming;
@@ -176,3 +238,7 @@ pub mod r#box;
 pub mod savedata;
 
 pub mod summary;
+
+pub mod anchors;
+
+pub mod moved;

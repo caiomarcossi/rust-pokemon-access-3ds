@@ -23,12 +23,14 @@ use crate::games::common::msgwin as common_msgwin;
 use crate::games::common::screen::ScreenText;
 use crate::games::common::screen_order::{in_rows, join};
 use crate::games::common::session::Profile;
-use crate::games::sm::heaps::{self, Blocks, Heaps};
+use crate::games::sm::heaps::{self, Heaps};
 use crate::games::sm::langselect::{self, LangSelectReader, Shown};
 use crate::games::sm::profile::{
-    SunProfile, chart_stats, counted_rows, cursors_off, labelled_rows, stat_rows, words_apart,
+    SunProfile, chart_stats, counted_rows, cursors_off, labelled_rows, stat_rows,
+    types_after_moves, words_apart,
 };
 use crate::games::sm::shop::{self, ShopReader};
+use crate::games::sm::talk::Speakers;
 use crate::games::sm::text::SunText;
 use crate::games::sm::{SUN_LAYOUT, ULTRA_LAYOUT, VersionLayout, apps, field, msgwin, talk};
 use crate::py::Result;
@@ -261,6 +263,37 @@ fn test_a_walk_polls_as_it_goes() {
     assert_eq!(polls.borrow().len(), 4);
 }
 
+/// Naming Rowlet, a walk met a block freed after the one before it was read, and lost the X
+/// menu's `G2DUtil` further down the list until the next whole sweep, 30 s on
+/// (sun_getting_starter): the heap is walked again, and each block is kept once.
+#[test]
+fn test_a_heap_whose_block_is_freed_mid_walk_is_walked_again_from_its_head() {
+    let memory = FakeMemory::new();
+    let ctr = FakeClasses::new(memory.clone()).add(heaps::CLASS);
+    let first = block(&memory, 0x30001000, 0x30, 0x30001040);
+    let second = block(&memory, 0x30001040, 0x30, 0x30001080);
+    let menu = block(&memory, 0x30001080, 0x30, 0);
+    heap(&memory, ctr, 0x30000000, 5, 0x30001000, 0, 0);
+    let taken_again = served(&memory);
+    memory.u16(0x30001040, 0x4652); // 'RF', a free block's mark
+    let rounds = RefCell::new(Vec::new());
+    let emu = FakeEmulator::new(served(&memory));
+    let rpc = connect(&emu);
+    let between = || {
+        rounds.borrow_mut().push(1);
+        if rounds.borrow().len() == 2 {
+            emu.clear_pages();
+            for (at, data) in &taken_again {
+                emu.set_page(*at, data.clone());
+            }
+        }
+    };
+    let walked = Heaps::new(rpc, names(&memory))
+        .walk(Some(&between), 1)
+        .unwrap();
+    assert_eq!(walked.spans, [first, second, menu]);
+}
+
 fn buffer(memory: &FakeMemory, buffer: i64, text_at: i64, text: &str) -> i64 {
     let raw: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
     memory.write(text_at, &[raw.clone(), vec![0, 0]].concat());
@@ -419,6 +452,103 @@ fn test_a_window_its_util_holds_is_read_before_any_sweep_finds_it() {
     );
 }
 
+/// A script event, its block's header `OBJECT` and a header before it.
+const EVENT: i64 = 0x3000A030;
+const SPOKEN_TO: i64 = 0x3000B000;
+
+/// Iki Town's people have no plate: the script talking to one runs points at their move
+/// model, and a scene's at nobody (spike 320).
+#[test]
+fn test_a_page_with_no_plate_names_whoever_was_spoken_to_with_a() {
+    let scene = Scene::new();
+    scene.message("My Rockruff is the best bodyguard ever!", "");
+    let event_class = FakeClasses::starting(scene.memory.clone(), CODE.0 + 0x8000).add(talk::EVENT);
+    scene.memory.u16(
+        EVENT - field::OBJECT - heaps::BLOCK_HEADER,
+        heaps::USED_BLOCK,
+    );
+    scene.memory.u32(EVENT, &[event_class]);
+    scene.memory.u32(EVENT + talk::EVENT_MODEL, &[SPOKEN_TO]);
+    let memory: Rc<dyn Memory> = scene.memory.clone();
+    let names = Rc::new(ClassNames::new(memory.clone(), CODE));
+    let speakers = Speakers::with(
+        memory,
+        names,
+        Rc::new(|model| Ok((model == SPOKEN_TO).then(|| "Little boy".to_string()))),
+        None,
+    );
+    speakers.track([TALK], false, [EVENT], None);
+    assert_eq!(
+        speakers.name_for(WINDOW).unwrap().as_deref(),
+        Some("Little boy")
+    );
+    // A scene's script was spoken to for nobody.
+    scene.memory.u32(EVENT + talk::EVENT_MODEL, &[0]);
+    assert_eq!(speakers.name_for(WINDOW).unwrap(), None);
+    // Nor is a script whose block has been freed, though its bytes still say who it was.
+    scene.memory.u32(EVENT + talk::EVENT_MODEL, &[SPOKEN_TO]);
+    let header = EVENT - field::OBJECT - heaps::BLOCK_HEADER;
+    scene.memory.u16(header, 0x4652); // 'RF', a free block's
+    assert_eq!(speakers.name_for(WINDOW).unwrap(), None);
+    scene.memory.u16(header, heaps::USED_BLOCK);
+    // The plate's name comes first, and once one has shown under a script, its pages with none
+    // are not its person's: Nebby's "Pew!" in the scene Hau ran up to start (sun_meeting_hau).
+    buffer(&scene.memory, NAME_BUFFER, NAME_TEXT, "Hala");
+    assert_eq!(speakers.name_for(WINDOW).unwrap().as_deref(), Some("Hala"));
+    buffer(&scene.memory, NAME_BUFFER, NAME_TEXT, "");
+    assert_eq!(speakers.name_for(WINDOW).unwrap(), None);
+}
+
+/// The Rotom Dex speaks in the field menu's own message window, which no talk window points
+/// at: the window its util's +0x34 points at (spike 324, sun_kukui_research_lab_2). Found from the
+/// blocks a sweep read, so a page there costs no read.
+#[test]
+fn test_a_line_in_the_field_menus_window_is_rotoms() {
+    let (menu, util): (i64, i64) = (0x31802600, 0x3181A33C);
+    let (mut menu_body, mut util_body) = (vec![0u8; 0xDC], vec![0u8; 0x64]);
+    let (at, window_at) = (
+        (field::OBJECT + talk::MENU_UTIL) as usize,
+        (field::OBJECT + talk::UTIL_WINDOW) as usize,
+    );
+    menu_body[at..at + 4].copy_from_slice(&(util as u32).to_le_bytes());
+    util_body[window_at..window_at + 4].copy_from_slice(&(WINDOW as u32).to_le_bytes());
+    let pages: IndexMap<i64, Vec<u8>> = IndexMap::from([
+        (menu - field::OBJECT, menu_body),
+        (util - field::OBJECT, util_body),
+    ]);
+    let found = Found {
+        pages: pages.clone(),
+        heap: IndexMap::from([
+            (menu, talk::MENU_CLASS.to_string()),
+            (util, talk::UTIL_CLASS.to_string()),
+        ]),
+        partial: false,
+    };
+    assert_eq!(talk::menu_window(&found).unwrap(), Some(WINDOW));
+    let unread = Found {
+        pages,
+        heap: IndexMap::from([(menu, talk::MENU_CLASS.to_string())]),
+        partial: false,
+    };
+    assert_eq!(talk::menu_window(&unread).unwrap(), None);
+    let memory = FakeMemory::new();
+    let memory: Rc<dyn Memory> = memory;
+    let speakers = Speakers::with(
+        memory.clone(),
+        Rc::new(ClassNames::new(memory, CODE)),
+        Rc::new(|_model| Ok(None)),
+        Some("Rotom".to_string()),
+    );
+    speakers.track([], false, [], talk::menu_window(&found).unwrap());
+    assert_eq!(speakers.name_for(WINDOW).unwrap().as_deref(), Some("Rotom"));
+    assert_eq!(speakers.name_for(WINDOW + 0x100).unwrap(), None);
+    // A sweep of new blocks that finds no menu keeps it; a whole sweep with none forgets it.
+    speakers.track([], true, [], None);
+    assert_eq!(speakers.name_for(WINDOW).unwrap().as_deref(), Some("Rotom"));
+    speakers.track([], false, [], None);
+    assert_eq!(speakers.name_for(WINDOW).unwrap(), None);
+}
+
 const FILE_51: [&str; 19] = [
     "",
     "Use the +Control Pad to select a language.",
@@ -521,6 +651,18 @@ fn test_the_language_list_says_its_title_the_language_under_its_cursor_and_its_h
     );
 }
 
+/// A cursor over the upper screen's `Button_00` was said "button" the poll before (us_opening).
+#[test]
+fn test_the_language_choice_is_this_reader_s_screen_before_it_shows_which_screen_it_is() {
+    let mut choosing = Choosing::new();
+    assert!(choosing.reader.showing(), "handed over, before any poll");
+    assert_eq!(choosing.show(0xFF, 0, 0), None);
+    assert!(choosing.reader.showing());
+    choosing.reader.track([], false);
+    choosing.reader.poll().unwrap();
+    assert!(!choosing.reader.showing());
+}
+
 #[test]
 fn test_ultra_sun_s_language_choice_keeps_its_language_four_bytes_on() {
     let mut choosing = Choosing::laid_out(ULTRA_LAYOUT);
@@ -586,14 +728,58 @@ fn test_a_mart_s_list_says_the_item_under_its_cursor_by_its_number() {
         opened,
     };
     memory.write(item, &4u16.to_le_bytes());
-    assert_eq!(reader.poll().unwrap(), Some(focus("Poké Ball", true)));
-    assert_eq!(reader.poll().unwrap(), None);
+    assert_eq!(
+        reader.poll(|_| Ok(String::new())).unwrap(),
+        Some(focus("Poké Ball", true))
+    );
+    assert_eq!(reader.poll(|_| Ok(String::new())).unwrap(), None);
     memory.write(item, &18u16.to_le_bytes());
-    assert_eq!(reader.poll().unwrap(), Some(focus("Antidote", false)));
+    assert_eq!(
+        reader.poll(|_| Ok(String::new())).unwrap(),
+        Some(focus("Antidote", false))
+    );
     assert_eq!(reader.showing().as_deref(), Some("Antidote"));
     memory.u32(DRAW, &[0]);
-    assert_eq!(reader.poll().unwrap(), None);
+    assert_eq!(reader.poll(|_| Ok(String::new())).unwrap(), None);
     assert_eq!(reader.showing(), None);
+}
+
+/// Past the last item `ShopDraw` keeps that item (us_pokemart); `ShopFrame`'s row and the rows
+/// scrolled past add up to the items there, and that row's word is said.
+#[test]
+fn test_a_mart_s_quit_is_said_by_the_word_on_its_row() {
+    let memory = FakeMemory::new();
+    let classes = FakeClasses::new(memory.clone());
+    let frame = DRAW + 0x400;
+    memory.u32(DRAW, &[classes.add(shop::CLASS)]);
+    memory.u32(frame, &[classes.add(shop::FRAME)]);
+    let mut items = vec![String::new(); 4];
+    items.push("Poké Ball".to_string());
+    let mut reader = ShopReader::new(
+        memory.clone(),
+        Rc::new(ClassNames::new(memory.clone(), CODE)),
+        Some(Rc::new(SunText {
+            files: IndexMap::from([(shop::ITEM_NAMES, items)]),
+        })),
+        ULTRA_LAYOUT.shop_item,
+    );
+    reader.track([DRAW, frame], false);
+    memory.write(DRAW + 0xC4, &4u16.to_le_bytes());
+    memory.u32(frame + shop::FRAME_COUNT, &[1]);
+    let rows = |row: i64| Ok(["Poké Ball", "Quit"][row as usize].to_string());
+    let focus = |label: &str, opened: bool| Focus {
+        source: DRAW,
+        label: label.to_string(),
+        index: 0,
+        count: 0,
+        opened,
+    };
+    assert_eq!(reader.poll(rows).unwrap(), Some(focus("Poké Ball", true)));
+    memory.write(frame + shop::FRAME_ROW, &1u16.to_le_bytes());
+    assert_eq!(reader.poll(rows).unwrap(), Some(focus("Quit", false)));
+    assert_eq!(reader.showing().as_deref(), Some("Quit"));
+    memory.write(frame + shop::FRAME_ROW, &0u16.to_le_bytes());
+    assert_eq!(reader.poll(rows).unwrap(), Some(focus("Poké Ball", false)));
 }
 
 /// A list cursor stood over the HP box as the battle opened, "Rockruff7" said before "A wild
@@ -638,8 +824,10 @@ fn test_a_mart_s_item_is_priced_by_the_row_its_price_shares_on_screen() {
         at("Poké Ball", 90.0),
         at("Paralyze Heal", 30.0),
         at("Awakening", 10.0),
+        at("Quit", -10.0),
     ];
     let prices = [at("$200", 90.5), at("$300", 30.5), at("$100", 10.5)];
+    // Quit has no price of its own, and is not given the row above's (us_pokemart).
     assert_eq!(
         shop::priced(&names, &prices),
         IndexMap::from([
@@ -685,7 +873,8 @@ fn test_a_word_and_a_number_drawn_touching_are_said_apart_and_a_level_mark_is_no
             .iter()
             .map(|piece| (piece.r#box, piece.clone()))
             .collect(),
-    );
+    )
+    .unwrap();
     let joined: Vec<String> = [(1, 2), (3, 4), (5, 6), (7, 8)]
         .iter()
         .map(|(a, b)| join(&[apart[a].clone(), apart[b].clone()], false))
@@ -769,6 +958,19 @@ fn test_a_level_up_s_stats_are_read_whole_once_they_have_slid_in() {
         &[89.0, 200.0, 89.0, 200.0, 89.0, 200.0],
     );
     assert!(stat_rows(&party).is_none());
+    // The Bag's party plates in a battle, "Lv." and a level each, in one column (us_battle_bag).
+    let plates: Vec<ScreenText> = panel(&["5", "8", "5", "5", "10", "5"], &[], &[89.0; 6])
+        .into_iter()
+        .map(|piece| ScreenText {
+            text: if piece.r#box % 10 == 1 {
+                "Lv.".to_string()
+            } else {
+                piece.text.clone()
+            },
+            ..piece
+        })
+        .collect();
+    assert!(stat_rows(&plates).is_none());
 }
 
 /// Ultra Sun's summary of Rowlet (spike 318): the names are pictures, two side by side read as
@@ -861,6 +1063,42 @@ fn test_the_pc_box_summary_reads_each_value_after_its_label() {
         join(&in_rows(labelled_rows(&texts)), false),
         "Name Rowlet HP 15/33 Attack 13 Sp. Atk 16 Nature Timid Moves Learned Leafage"
     );
+}
+
+/// The summary's moves page as us_party drew it: Tackle's type icon is drawn under Tackle, on
+/// the row of Dart's name across the page, and was read after Dart, "Dart Normal L9".
+#[test]
+fn test_a_move_s_type_is_read_after_the_move_not_beside_the_pokemon_s_name() {
+    let (root, name, level, row, icon) = (0x3040EBA0, 0x10, 0x20, 0x30, 0x40);
+    let pieces: [(i64, &str, i64, f64, f64, bool); 9] = [
+        (1, "Dart", name, -114.0, 79.0, false),
+        (2, "L", level, -108.0, 58.0, false),
+        (3, "9", level, -100.0, 57.0, false),
+        (4, "Tackle", row, 22.0, 106.0, false),
+        (5, "PP", row, 81.0, 86.0, false),
+        (6, "35", row, 98.0, 86.0, false),
+        (7, "/", row, 107.0, 86.0, false),
+        (8, "35", row, 118.0, 86.0, false),
+        (9, "Normal", icon, 14.0, 86.0, true),
+    ];
+    let texts: Vec<ScreenText> = pieces
+        .iter()
+        .map(|&(r#box, text, parent, left, at, picture)| ScreenText {
+            left,
+            right: left + 7.5 * text.chars().count() as f64,
+            row: at,
+            glyph: 16.0,
+            root,
+            parent,
+            panel: root + 0xD4,
+            picture,
+            ..ScreenText::new(r#box, text, false)
+        })
+        .collect();
+    let moved = types_after_moves(&texts, |r#box| Ok((r#box == 9).then_some(4))).unwrap();
+    let read = join(&in_rows(labelled_rows(&moved)), false);
+    assert!(!read.contains("Dart Normal"), "{read}");
+    assert!(read.contains("Tackle Normal"), "{read}");
 }
 
 #[test]
@@ -958,7 +1196,7 @@ fn test_another_app_is_said_to_start_when_the_manager_points_somewhere_new() {
 }
 
 /// The manager points at a record in heap 6, whose +0x0c is the process, whose vtable names it;
-/// a pointer into no small block names nothing rather than read past a block (ADR-0035).
+/// a pointer out of Sun's memory names nothing.
 #[test]
 fn test_the_app_started_is_named_through_the_record_the_manager_points_at() {
     let memory = FakeMemory::new();
@@ -970,37 +1208,20 @@ fn test_the_app_started_is_named_through_the_record_the_manager_points_at() {
     memory.u32(process, &[proc_class]);
     memory.u32(record, &[2]);
     memory.u32(record + apps::RECORD_PROCESS, &[process]);
-    let all: Blocks = Rc::new(|| {
-        Rc::new(vec![
-            (0x30010000, 0x30010040),
-            (0x3417E6F4, 0x3417E760),
-            (0x3417E770, 0x3417E7A0),
-        ])
-    });
-    let mut running = apps::RunningApp::with(memory.clone(), names(&memory), Some(all));
+    let mut running = apps::RunningApp::new(memory.clone(), names(&memory));
     running.track([manager]).unwrap();
     memory.u32(manager + apps::RUNNING, &[record]);
     assert_eq!(
         running.poll().unwrap(),
         Some((record, Some("N5Field9FieldProcE".to_string())))
     );
-    // Started before the watch has handed its blocks over: named the poll they can be read.
-    let blocks: Rc<RefCell<Rc<Vec<Span>>>> =
-        Rc::new(RefCell::new(Rc::new(vec![(0x30010000, 0x30010040)])));
-    let held: Blocks = {
-        let blocks = blocks.clone();
-        Rc::new(move || blocks.borrow().clone())
-    };
-    let mut late = apps::RunningApp::with(memory.clone(), names(&memory), Some(held));
+    // The record set before its process: named the poll the process is.
+    memory.u32(record + apps::RECORD_PROCESS, &[0]);
+    let mut late = apps::RunningApp::new(memory.clone(), names(&memory));
     late.track([manager]).unwrap();
-    memory.u32(manager + apps::RUNNING, &[record]);
     assert_eq!(late.poll().unwrap(), Some((record, None)));
     assert_eq!(late.late_name().unwrap(), None);
-    *blocks.borrow_mut() = Rc::new(vec![
-        (0x30010000, 0x30010040),
-        (0x3417E6F4, 0x3417E760),
-        (0x3417E770, 0x3417E7A0),
-    ]);
+    memory.u32(record + apps::RECORD_PROCESS, &[process]);
     assert_eq!(
         late.late_name().unwrap(),
         Some("N5Field9FieldProcE".to_string())
@@ -1021,23 +1242,12 @@ fn test_a_demo_says_which_it_plays_once_it_is_named() {
     let (process, record) = (0x3417E714, 0x3417E790);
     memory.u32(process, &[classes.add(apps::DEMO)]);
     memory.u32(process + apps::DEMO_NUMBER, &[6]);
-    memory.u32(record + apps::RECORD_PROCESS, &[process]);
-    let blocks: Rc<RefCell<Rc<Vec<Span>>>> =
-        Rc::new(RefCell::new(Rc::new(vec![(0x30010000, 0x30010040)])));
-    let held: Blocks = {
-        let blocks = blocks.clone();
-        Rc::new(move || blocks.borrow().clone())
-    };
-    let mut running = apps::RunningApp::with(memory.clone(), names(&memory), Some(held));
+    let mut running = apps::RunningApp::new(memory.clone(), names(&memory));
     running.track([manager]).unwrap();
     memory.u32(manager + apps::RUNNING, &[record]);
     assert_eq!(running.poll().unwrap(), Some((record, None)));
     assert_eq!(running.demo().unwrap(), None);
-    *blocks.borrow_mut() = Rc::new(vec![
-        (0x30010000, 0x30010040),
-        (0x3417E6F4, 0x3417E760),
-        (0x3417E770, 0x3417E7A0),
-    ]);
+    memory.u32(record + apps::RECORD_PROCESS, &[process]);
     assert_eq!(running.late_name().unwrap(), Some(apps::DEMO.to_string()));
     assert_eq!(running.demo().unwrap(), Some(6));
     memory.u32(manager + apps::RUNNING, &[0x33000000]);

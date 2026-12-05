@@ -198,6 +198,10 @@ struct Gathering {
     /// each move between them read again the card the tabs had changed
     /// (x_cyllage_boutique_fitting_room).
     rows: i64,
+    /// The item is the cursor's last, its words written again where they stood: a value turned on
+    /// its row. With nothing else changed, its details are those already heard: Ultra Sun's options
+    /// said Battle Style's description again at each turn of its value (us_options).
+    turned: bool,
 }
 
 impl Gathering {
@@ -223,6 +227,7 @@ impl Gathering {
             written: HashSet::new(),
             menu: 0,
             rows: 0,
+            turned: false,
         }
     }
 }
@@ -235,6 +240,7 @@ pub struct ScreenAnnouncer {
     speech: Rc<Speech>,
     log: Log,
     pauses: bool,
+    top_down: bool,
     clocks: Box<dyn Clocked>,
     /// Roots of the layouts a cursor has been over, for as long as those layouts live.
     menus: HashSet<i64>,
@@ -251,6 +257,9 @@ pub struct ScreenAnnouncer {
     /// place the poll after: the Bag's said "Pokéblock Kit" as it opened and again 0.2 s later
     /// (movie30).
     opened: IndexMap<i64, (String, i64)>,
+    /// The cursor and the words of each TextBox of the item it last said
+    /// (`_Gathering.turned`).
+    item_words: (i64, IndexMap<i64, String>),
     /// (cursor, layout of its item, its list) -> every panel its moves along that list have
     /// changed. Ember to Scratch changes only the description, and the move's power and accuracy
     /// went unsaid. Kept a layout at a time: the battle's move to forget, changed as the cursor
@@ -294,23 +303,26 @@ impl ScreenAnnouncer {
 
     /// `ScreenAnnouncer(speech, log, pauses)`: clocks of no game's.
     pub fn with(speech: Rc<Speech>, log: Log, pauses: bool) -> Self {
-        ScreenAnnouncer::with_clocks(speech, log, pauses, None)
+        ScreenAnnouncer::with_clocks(speech, log, pauses, None, false)
     }
 
     /// `clocks` leave unsaid what ticks, turns or scores, asked once a poll; where no game
     /// times anything, clocks of no game's, which leave clocks alone and rows turned unsaid
-    /// all the same.
+    /// all the same. `top_down` reads a layout's table row by row, not in the order it was
+    /// built (`panels_of`): Sun's and the Ultra games'.
     pub fn with_clocks(
         speech: Rc<Speech>,
         log: Log,
         pauses: bool,
         clocks: Option<Box<dyn Clocked>>,
+        top_down: bool,
     ) -> Self {
         let clocks = clocks.unwrap_or_else(|| Box::new(Clocks::new(log.clone())));
         ScreenAnnouncer {
             speech,
             log,
             pauses,
+            top_down,
             clocks,
             menus: HashSet::new(),
             gathering: None,
@@ -318,6 +330,7 @@ impl ScreenAnnouncer {
             rewrite: None,
             held: (IndexSet::new(), IndexSet::new()),
             opened: IndexMap::new(),
+            item_words: (0, IndexMap::new()),
             detail_panels: IndexMap::new(),
             polls: 0,
             cursor_said: IndexMap::new(),
@@ -580,6 +593,24 @@ impl ScreenAnnouncer {
             // the key changed: the bag's cursor came back with the pocket name, and "MEDICINE"
             // was read as the details of the Potion under it. A move drops the details of the
             // item before it unsaid, as the player has moved on, but not the panels they were in.
+            // A turn keeps some of the row's words, its label, as a list scrolled under a cursor
+            // standing still does not, and is a move, not a cursor opening.
+            let row: IndexMap<i64, String> = item
+                .pieces
+                .iter()
+                .map(|p| (p.r#box, p.text.clone()))
+                .collect();
+            let (cursor, before) = &self.item_words;
+            let turned = *cursor == item.cursor
+                && row.len() == before.len()
+                && row.keys().all(|r#box| before.contains_key(r#box))
+                && row != *before
+                && row
+                    .iter()
+                    .any(|(r#box, written)| before.get(r#box) == Some(written))
+                && !item.opened
+                && !held;
+            self.item_words = (item.cursor, row);
             if !item.opened || held {
                 if let Some(gathering) = &self.gathering {
                     self.detail_panels
@@ -591,6 +622,7 @@ impl ScreenAnnouncer {
                     item: text.clone(),
                     menu: item.pieces[0].root,
                     rows: item.rows,
+                    turned,
                     ..Gathering::new(item.cursor, item.quiet, count, held)
                 });
             }
@@ -915,7 +947,7 @@ impl ScreenAnnouncer {
         }
         let shown = with_row_mates(shown, on_screen, kept, labels);
         let stayed = self.with_what_stayed(&shown, on_screen, said, labels, left);
-        for pieces in panels_of(&stayed, on_screen) {
+        for pieces in panels_of(&stayed, on_screen, self.top_down) {
             if pieces.is_empty() {
                 continue;
             }
@@ -1206,6 +1238,9 @@ impl ScreenAnnouncer {
         self.gathering = None;
         let kept = self.detail_panels.entry(gathering.kept()).or_default();
         kept.extend(gathering.panels.iter().copied());
+        if gathering.turned && gathering.panels.is_empty() && gathering.joined.is_empty() {
+            return HashSet::new();
+        }
         let mut panels = kept.clone();
         panels.extend(gathering.joined.iter().copied());
         // Words hung under a label are of the label's panel: the Bag's TM pocket hangs each number
@@ -1293,7 +1328,7 @@ impl ScreenAnnouncer {
                     let rest = py::slice_from(&group, first.len() as i64).to_vec();
                     text = format!("{} {}", join(&first, self.pauses), gathering.count);
                     if !rest.is_empty() {
-                        text = line(&[text, join(&rest, self.pauses)]);
+                        text = one_line(&[text, join(&rest, self.pauses)]);
                     }
                 }
                 if gathering.quiet {
@@ -1315,7 +1350,7 @@ impl ScreenAnnouncer {
             (texts, roots) = (vec![gathering.count.clone()], vec![0]);
         }
         if !texts.is_empty() {
-            let line = line(&texts);
+            let line = one_line(&texts);
             let r#where = roots
                 .iter()
                 .collect::<IndexSet<_>>()
@@ -1451,7 +1486,7 @@ impl ScreenAnnouncer {
             .collect();
         let (lead, first) = &rewrite.lead;
         let mut parts: IndexMap<String, i64> = IndexMap::new();
-        for group in panels_of(&pieces, on_screen) {
+        for group in panels_of(&pieces, on_screen, self.top_down) {
             let text = join(&group, self.pauses);
             // Nor what a cursor has just said: the Bag's, back on Exp. Share as the pocket
             // changed, and the panel's own "Exp. Share" after it (movie30).
@@ -1468,7 +1503,7 @@ impl ScreenAnnouncer {
             .map(|(text, _root)| text.clone())
             .collect();
         if !texts.is_empty() {
-            let line = line(&texts);
+            let line = one_line(&texts);
             let r#where = parts
                 .values()
                 .collect::<IndexSet<_>>()
@@ -1592,7 +1627,7 @@ fn hinted(
 
 /// Panels said as one line, a comma between two where the first ends no sentence, for the pause
 /// a line of its own had: "In Bag: 9, A spray-type medicine for treating wounds.".
-fn line(parts: &[String]) -> String {
+pub fn one_line(parts: &[String]) -> String {
     let mut out = String::new();
     for part in parts {
         if let Some(last) = out.chars().last() {

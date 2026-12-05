@@ -409,6 +409,12 @@ pub trait FieldSource {
     fn interactables(&self, r#where: &Field) -> Result<Field>;
 
     fn ground(&self, r#where: &Field) -> Result<Ground>;
+
+    /// Whether an event of the game's holds the player: a script walking them, a talk, a
+    /// menu, a battle starting; never while they walk free. Read only as a way is about to be
+    /// found again (`Guide._again`), so a replay of a tape that never pressed P reads nothing
+    /// new.
+    fn held(&self) -> Result<bool>;
 }
 
 /// `Callable[[], float]`: `time.monotonic` unless a test or a tape says otherwise.
@@ -552,13 +558,18 @@ fn over_ice(
 /// to that spot, the nearest, by its bearing from there, which is where the list puts it once they
 /// have risen. None above the water, or where no light joins the two. Under Route 126 the player
 /// dived into a pocket with no way to Sootopolis City's (omega_ruby_route-126-dive.ctm, spike
-/// 165).
+/// 165). Where the ground has no light to rise through at all, nothing is searched: Sun has none,
+/// and the thing's pocket, found over all of Route 1, held P up 5.7 s to an item ball it could
+/// not reach (sun_pathfinding_glitch).
 fn dive_again(
     start: Cell,
     ground: &Ground,
     goals: &IndexMap<Cell, Option<&'static str>>,
     heading: &str,
 ) -> Result<Option<(Vec<Step>, String)>> {
+    if ground.surfaces.is_empty() {
+        return Ok(None);
+    }
     let r#box = ground.r#box(start, goals.keys().copied())?;
     let theirs: HashSet<Cell> = pocket(goals.keys().copied(), ground, &r#box)?
         .into_iter()
@@ -838,6 +849,9 @@ struct Way {
     short: bool,
     /// Whether it ends clearing a room of thin ice, the way on.
     ice: bool,
+    /// Whether, short, no way reaches the thing even with every move, nobody standing anywhere
+    /// and every doorway and scene spot crossed (`Guide._nowhere`): no other search finds one.
+    nowhere: bool,
 }
 
 /// How far along `path` the cell nearest `cell` is, when one is within `slack` cells of it
@@ -1438,30 +1452,50 @@ impl Guide {
                 (goals, path, short) = (talked, over, false);
             }
         }
-        if short {
-            let spots: HashSet<Cell> = r#where
-                .interactables
-                .iter()
-                .filter(|thing| thing.place_kind() == Some(field::TRIGGER_SOURCE))
-                .flat_map(|thing| thing.cells())
-                .filter(|cell| ground.stepped.contains(cell))
-                .collect();
-            if !spots.is_empty() {
-                // A scene spot is walked round, unless the only way crosses one: Sun's Iki Town
-                // has one over the whole stair up to Mahalo Trail, and P led into a dead end.
-                let crossing = Ground {
-                    stepped: ground
-                        .stepped
-                        .iter()
-                        .copied()
-                        .filter(|cell| !spots.contains(cell))
-                        .collect(),
-                    ..ground.clone()
-                };
-                let over = crossing.find(r#where.cell, &goals, heading, Some(item), true, None)?;
-                if reached(&crossing, item, &goals, &over)? {
-                    (ground, path, short) = (crossing, over, false);
-                }
+        // Out of a door, the player stands in its own cells, which are walked round: Sun's are
+        // cells deep, and from Iki Town's houses no first step was left. A warp fires walked
+        // into, not walked out of, so its cells are crossed on the way out.
+        let doorway: HashSet<Cell> = r#where
+            .interactables
+            .iter()
+            .filter(|thing| thing.place_kind() == Some(field::WARP_SOURCE))
+            .map(|thing| thing.cells())
+            .filter(|cells| cells.contains(&r#where.cell))
+            .flatten()
+            .collect();
+        // A scene spot is walked round, unless the only way crosses one: Sun's Iki Town has one
+        // over the whole stair up to Mahalo Trail, and P led into a dead end. Where one is
+        // crossed, it is stood on too: at the festival every cell beside Hau was his, left no
+        // cell to talk to him from, and P said "no path to Pokémon Trainer Hau"
+        // (sun_iki_town_festival).
+        let spots: HashSet<Cell> = r#where
+            .interactables
+            .iter()
+            .filter(|thing| thing.place_kind() == Some(field::TRIGGER_SOURCE))
+            .flat_map(|thing| thing.cells())
+            .collect();
+        let both: HashSet<Cell> = doorway.union(&spots).copied().collect();
+        // Each search after a way falls short is the whole ground over again where nothing
+        // reaches the thing: on Sun's Route 1 five of them took 10 s to say "then can't
+        // continue". Where the widest finds nothing, none of the others is made.
+        let nowhere = short && self.nowhere(r#where, item, &ground, heading, push, &both)?;
+        for crossed in [&doorway, &both] {
+            if nowhere || !short || !ground.stepped.iter().any(|cell| crossed.contains(cell)) {
+                continue;
+            }
+            let freer = Ground {
+                stepped: ground
+                    .stepped
+                    .iter()
+                    .copied()
+                    .filter(|cell| !crossed.contains(cell))
+                    .collect(),
+                ..ground.clone()
+            };
+            let aims = aims(&freer, item, push)?;
+            let over = freer.find(r#where.cell, &aims, heading, Some(item), true, None)?;
+            if reached(&freer, item, &aims, &over)? {
+                (ground, goals, path, short) = (freer, aims, over, false);
             }
         }
         let over = if short {
@@ -1480,7 +1514,40 @@ impl Guide {
             path,
             short,
             ice,
+            nowhere: nowhere && short,
         }))
+    }
+
+    /// Whether no way reaches `item` on the widest ground P ever searches: with every move,
+    /// nobody listed standing anywhere (`_through`) and the `crossed` cells, doorways and scene
+    /// spots, walked over. Every search `to` makes where a way falls short is on a ground no
+    /// wider, so where this finds nothing they would find nothing either.
+    fn nowhere(
+        &self,
+        r#where: &Field,
+        item: &Interactable,
+        ground: &Ground,
+        heading: &str,
+        push: Option<&str>,
+        crossed: &HashSet<Cell>,
+    ) -> Result<bool> {
+        let widest = if ground.hm {
+            ground.clone()
+        } else {
+            round_it(self.ground(r#where, true)?, item)
+        };
+        let widest = Ground {
+            stepped: widest
+                .stepped
+                .iter()
+                .copied()
+                .filter(|cell| !crossed.contains(cell))
+                .collect(),
+            ..widest
+        };
+        Ok(self
+            .through(r#where, item, &widest, heading, &sides(item, push))?
+            .is_none())
     }
 
     /// Find the way from where the player stands to `item`, say it, and follow the player
@@ -1549,6 +1616,7 @@ impl Guide {
             mut path,
             short,
             ice,
+            nowhere,
         } = way;
         let sides = sides(item, push);
         if short {
@@ -1608,7 +1676,10 @@ impl Guide {
             return Ok(());
         }
         let mut blocker = String::new();
-        if short && let Some(past) = self.up_to(r#where, item, &ground, heading, &sides)? {
+        if short
+            && !nowhere
+            && let Some(past) = self.up_to(r#where, item, &ground, heading, &sides)?
+        {
             // Python also rebinds `goals` here, and reads it again only where not short.
             let (_goals, way, stood) = past;
             path = Some(way);
@@ -1623,7 +1694,10 @@ impl Guide {
             let (way, text) = again;
             path = Some(way);
             blocker = text;
-        } else if short && let Some(needed) = self.needs(r#where, item, &ground, heading, &sides)? {
+        } else if short
+            && !nowhere
+            && let Some(needed) = self.needs(r#where, item, &ground, heading, &sides)?
+        {
             // Python also rebinds `goals` here, and reads it again only where not short.
             let (_goals, way, why) = needed;
             path = Some(way);
@@ -2299,6 +2373,14 @@ impl Guide {
         guidance: &Rc<RefCell<Guidance>>,
         heading: &str,
     ) -> Result<()> {
+        if self.field.held()? {
+            // Not while the game holds the player: a script walking them off the way had a new
+            // way said at every cell, "5 north. 6 north. 7 north." out of Seafloor Cavern, and
+            // through Hau's scene on Ultra Sun's Route 1 the camera swinging round turned the
+            // compass and had the way said six times between his lines. Found again, and said
+            // once, when the game lets them go and they step on.
+            return Ok(());
+        }
         let listed = self.field.interactables(r#where)?;
         if Ground::of(&listed, Of::default())?
             .stepped

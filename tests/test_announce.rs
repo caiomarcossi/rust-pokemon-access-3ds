@@ -168,6 +168,7 @@ impl Screen {
             Rc::new(|_line: &str| {}),
             pauses,
             clocks,
+            false,
         );
         Screen { backend, announcer }
     }
@@ -1799,6 +1800,102 @@ fn test_details_that_change_with_the_cursor_are_said_whole_once_settled() {
     assert_eq!(said, ["Growl PP"]);
     assert_eq!(screen.on(&everything), NOTHING);
     assert_eq!(screen.on(&everything), ["Category Power 40 Accuracy 100"]);
+}
+
+/// Ultra Sun hangs a move's description from its panel's pane, under the labels and values
+/// and back at their left: the values were read after every label, "Category Power Accuracy 40
+/// 100" (us_party).
+#[test]
+fn test_a_panel_whose_description_hangs_under_its_values_reads_each_label_with_its_value() {
+    let mut screen = Screen::new();
+    let tackle = vec![piece(1, "Tackle", -120.0, 70.0, MENU)];
+    let under = Kw { parent: 5, ..PLAIN };
+    let panel = vec![
+        piece_kw(10, "Category", -194.0, 2.0, SUMMARY, under),
+        piece_kw(11, "Power", -194.0, -18.0, SUMMARY, under),
+        piece_kw(12, "Accuracy", -194.0, -38.0, SUMMARY, under),
+        piece_kw(13, "40", -104.0, -18.0, SUMMARY, under),
+        piece_kw(14, "100", -104.0, -38.0, SUMMARY, under),
+        piece_kw(15, "A physical attack.", -194.0, -83.0, SUMMARY, under),
+    ];
+    let everything = cat(&[&tackle, &panel]);
+    screen.say(args(
+        &[changed(&panel[3])],
+        vec![CursorItem::new(0x0C, tackle.clone(), false)],
+        &everything,
+    ));
+    assert_eq!(screen.on(&everything), NOTHING);
+    assert_eq!(
+        screen.on(&everything),
+        ["Category Power 40 Accuracy 100 A physical attack."]
+    );
+}
+
+/// Ultra Sun's options say each row's description as their details, and turning Battle
+/// Style's value, which leaves the description as it was, said it again at each turn (us_options,
+/// 55 s); Omega Ruby's turn says the value alone. Another row, its description unchanged, still
+/// hears it.
+#[test]
+fn test_a_value_turned_where_its_row_stands_brings_no_details_again() {
+    let mut screen = Screen::new();
+    let effects = vec![
+        piece(1, "Battle Effects", -120.0, 70.0, MENU),
+        piece(2, "On", 0.0, 70.0, MENU),
+    ];
+    let style = vec![
+        piece(3, "Battle Style", -120.0, 50.0, MENU),
+        piece(4, "Switch", 0.0, 50.0, MENU),
+    ];
+    let words = piece(
+        9,
+        "You can choose whether to be asked.",
+        -150.0,
+        -90.0,
+        PANEL,
+    );
+    screen.say(args(
+        &[],
+        vec![CursorItem::new(0x0C, effects.clone(), true)],
+        &cat(&[&effects, &style]),
+    ));
+    let shown = cat(&[&effects, &style, std::slice::from_ref(&words)]);
+    screen.say(args(
+        &[changed(&words)],
+        vec![CursorItem::new(0x0C, style.clone(), false)],
+        &shown,
+    ));
+    for _ in 0..DETAIL_POLLS {
+        screen.on(&shown);
+    }
+    let turned = vec![
+        style[0].clone(),
+        ScreenText {
+            text: "Set".to_string(),
+            ..changed(&style[1])
+        },
+    ];
+    let shown = cat(&[&effects, &turned, std::slice::from_ref(&words)]);
+    let mut said = screen.say(args(
+        &[],
+        vec![CursorItem::new(0x0C, turned.clone(), false)],
+        &shown,
+    ));
+    for _ in 0..DETAIL_MAX_POLLS {
+        said.extend(screen.on(&shown));
+    }
+    assert_eq!(said, ["Battle Style Set"]);
+    let mut said = screen.say(args(
+        &[],
+        vec![CursorItem::new(0x0C, effects.clone(), false)],
+        &shown,
+    ));
+    for _ in 0..DETAIL_MAX_POLLS {
+        said.extend(screen.on(&shown));
+    }
+    assert_eq!(
+        said,
+        ["Battle Effects On", "You can choose whether to be asked."]
+    );
 }
 
 /// With menus set to interrupt, a move's power cut off the move it belonged to, and the Mart's
@@ -4408,6 +4505,24 @@ fn test_a_first_page_waits_a_moment_for_the_name_on_its_plate() {
     assert!(told.pages(&[page(3, 1, "Two")]).unwrap());
     let spoken = backend.spoken();
     assert_eq!(spoken[spoken.len() - 2..], ["One", "Two"]);
+}
+
+/// Sun keeps a plate naming them out of the screen's words by it (sun_kukui_catching_tutorial).
+#[test]
+fn test_the_speaker_is_who_the_last_page_was_said_as() {
+    let names: HashMap<i64, String> = HashMap::from([(1, "Kukui".to_string())]);
+    let mut told = Announcements::with(
+        Rc::new(Speech::plain(Recorder::new())),
+        silent(),
+        Some(Rc::new(move |window| Ok(names.get(&window).cloned()))),
+        false,
+    );
+    let page = |window, index, text: &str| Shown::Page(PageShown::new(window, index, text));
+    told.pages(&[page(1, 0, "Yeah, over here!")]).unwrap();
+    assert_eq!(told.speaker().as_deref(), Some("Kukui"));
+    told.pages(&[page(2, 0, "A wild Pikipek appeared!")])
+        .unwrap();
+    assert_eq!(told.speaker(), None);
 }
 
 #[test]

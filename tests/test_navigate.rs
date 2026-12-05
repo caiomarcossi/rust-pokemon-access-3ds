@@ -136,6 +136,8 @@ struct FakeField {
     ledges: HashSet<Cell>,
     sea: HashSet<Cell>,
     slopes: HashSet<Cell>,
+    /// Whether an event of the game's holds the player (`held`).
+    holding: Slot<bool>,
     /// Cells of the Acro Bike's bumpy slopes, each hopped up north.
     bumpy: RefCell<HashSet<Cell>>,
     /// Cells of the Acro Bike's rails, each with the way its beam runs, north or east.
@@ -200,6 +202,7 @@ impl FakeField {
             ledges: ledges.iter().copied().collect(),
             sea: sea.iter().copied().collect(),
             slopes: slopes.iter().copied().collect(),
+            holding: Slot::new(false),
             bumpy: RefCell::new(HashSet::new()),
             rails: RefCell::new(IndexMap::new()),
             shore: RefCell::new(HashSet::new()),
@@ -257,6 +260,10 @@ impl FieldSource for FakeField {
             interactables: here.interactables.clone(),
             ..r#where.clone()
         })
+    }
+
+    fn held(&self) -> Result<bool> {
+        Ok(self.holding.get())
     }
 
     fn ground(&self, r#where: &Field) -> Result<Ground> {
@@ -1761,6 +1768,75 @@ fn test_a_scene_spot_under_the_player_is_walked_off() {
     assert_eq!(said(&rig.backend), ["10 north"]);
 }
 
+/// At Iki Town's festival every cell beside Hau was the scene spot that starts his talk, so
+/// P had no cell to talk to him from, crossing spots or not: "no path to Pokémon Trainer Hau".
+#[test]
+fn test_someone_standing_in_a_scene_spot_is_walked_up_to_through_it() {
+    let hau = Interactable {
+        source: 0x08D1E9A8,
+        move_model: true,
+        ..Interactable::new("people", "person", (90, 170))
+    };
+    let spot = Interactable {
+        size: (3, 3),
+        source: place_source(TRIGGER_SOURCE, 0).unwrap(),
+        ..Interactable::new("signs", "scene spot", (89, 169))
+    };
+    let mut rig = navigator(on(Field {
+        interactables: vec![hau, spot],
+        ..Field::new(0x6, (90, 180))
+    }));
+    rig.press(CATEGORY_PREVIOUS);
+    rig.backend.spoken.borrow_mut().clear();
+    rig.press(PATHFIND);
+    assert_eq!(said(&rig.backend), ["9 north"]);
+}
+
+/// Out of a house in Iki Town the player stood in the door's own cells, Sun's being cells
+/// deep, and P to Hau said "no path to Pokémon Trainer Hau": every first step was the door's.
+/// Another door is still walked round.
+#[test]
+fn test_a_door_the_player_came_out_of_is_walked_out_of() {
+    let house = Interactable {
+        size: (5, 5),
+        zone: Some(0xDF),
+        source: place_source(WARP_SOURCE, 0).unwrap(),
+        ..Interactable::new("exits", "door", (88, 178))
+    };
+    let other = Interactable {
+        size: (1, 9),
+        zone: Some(0xE0),
+        source: place_source(WARP_SOURCE, 1).unwrap(),
+        ..Interactable::new("exits", "door", (95, 176))
+    };
+    let person = Interactable {
+        source: 0x08D1E9A8,
+        move_model: true,
+        ..Interactable::new("people", "person", (90, 170))
+    };
+    for at in [(90, 180), (97, 180)] {
+        let mut rig = navigator(on(Field {
+            interactables: vec![house.clone(), other.clone(), person.clone()],
+            ..Field::new(0x6, at)
+        }));
+        rig.press(CATEGORY_PREVIOUS);
+        rig.backend.spoken.borrow_mut().clear();
+        rig.press(PATHFIND);
+        let heard = said(&rig.backend);
+        if at == (90, 180) {
+            assert_eq!(heard, ["9 north"]);
+        } else {
+            // From beside the other door the way goes round it, not through.
+            assert!(
+                !heard.is_empty()
+                    && !heard[0].starts_with("no path")
+                    && !heard[0].starts_with("7 west"),
+                "{heard:?}"
+            );
+        }
+    }
+}
+
 /// Sun's lottery clerk in Festival Plaza stands in her stall, walled in, and P said "no
 /// path"; the game speaks to her from where the range it gives her reaches over the counter,
 /// and P now leads there and no further (spike 318).
@@ -1826,6 +1902,24 @@ fn test_a_step_the_wrong_way_says_the_new_way_from_there() {
     rig.press(PATHFIND);
     step(&mut rig, &[(89, 175)]);
     assert_eq!(said(&rig.backend), ["5 east, 2 north", "6 east, 2 north"]);
+}
+
+/// A script walking the player off the way had a new way said at every cell, "5 north. 6
+/// north. 7 north." out of Seafloor Cavern, and through Hau's scene in Ultra Sun the compass
+/// turning with the camera had it said six times between his lines.
+#[test]
+fn test_a_way_left_while_the_game_holds_the_player_is_found_again_once_it_lets_go() {
+    let mut rig = navigator(Want {
+        blocked: house_front(),
+        ..on(street())
+    });
+    rig.press(PATHFIND);
+    rig.field.holding.set(true);
+    step(&mut rig, &[(89, 175), (88, 175)]);
+    assert_eq!(said(&rig.backend), ["5 east, 2 north"]);
+    rig.field.holding.set(false);
+    step(&mut rig, &[(87, 175)]);
+    assert_eq!(said(&rig.backend), ["5 east, 2 north", "8 east, 2 north"]);
 }
 
 /// North first where the path went east first heard the whole way again at every step
@@ -6416,4 +6510,33 @@ fn test_the_sides_keys_say_no_battle_out_of_one() {
     rig.press(OUR_SIDE);
     rig.press(ENEMY_SIDE);
     assert_eq!(said(&rig.backend), ["no battle", "no battle"]);
+}
+
+/// Kukui's loft is 248 above the lab's floor in Sun's units, its things listed with the
+/// floor's and nothing said of it. Sun's player steps up 50 where gen 6's steps up 18, so what
+/// is twice that is said, and a bed a little higher than the floor is not.
+#[test]
+fn test_a_thing_on_another_floor_says_how_far_above_in_the_games_own_steps() {
+    let loft = Interactable {
+        height: Some(253.0),
+        ..Interactable::new("signs", "object", (90, 170))
+    };
+    let bed = Interactable {
+        height: Some(60.0),
+        ..Interactable::new("signs", "object", (92, 176))
+    };
+    for (thing, heard) in [(loft, Some("248 above")), (bed, None)] {
+        let mut rig = navigator(on(Field {
+            interactables: vec![thing],
+            height: Some(5.0),
+            climb: Some(50.0),
+            ..Field::new(0x6, (90, 180))
+        }));
+        rig.press(ITEM_NEXT);
+        let last = said(&rig.backend).last().unwrap().clone();
+        match heard {
+            Some(heard) => assert!(last.contains(heard), "{last}"),
+            None => assert!(!last.contains("above"), "{last}"),
+        }
+    }
 }

@@ -102,7 +102,7 @@ impl CursorReader {
             slot,
             named,
         ));
-        let said = Rc::new(Said::default());
+        let said = Rc::new(Said::new(cursor_panes));
         CursorReader {
             menus: MenuCursors::new(panes.clone(), said.clone(), names, blank),
             pictures: PictureCursors::new(panes.clone(), said.clone()),
@@ -126,9 +126,24 @@ impl CursorReader {
         self.menus.track(windows)
     }
 
+    /// The TextBoxes on screen in the rows drawn like those a cursor is over (`inside`): its
+    /// list's, as `CursorPoll.rows` holds an app menu's (`Panes.rows_of`).
+    pub fn rows_like(
+        &self,
+        inside: &[ScreenText],
+        on_screen: &[ScreenText],
+    ) -> Result<HashSet<i64>> {
+        Ok(Panes::row_boxes(&self.panes.rows_of(inside)?, on_screen))
+    }
+
     /// The app menus' cursors on screen, as of the last poll (`MenuCursors.shown`).
     pub fn windows(&self) -> Vec<i64> {
         self.menus.shown.clone()
+    }
+
+    /// Sun's cursor panes on screen, as of the last poll (`CursorPanes`).
+    pub fn cursor_panes(&self) -> Vec<i64> {
+        self.cursor_panes.shown()
     }
 
     /// Is there a named cursor on screen whose place each tick should sample?

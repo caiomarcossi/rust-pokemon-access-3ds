@@ -11,7 +11,8 @@ berries, ash, bike, riding, climbing, currents, arrows and pokémon, and while s
 routes, landmarks and mirage spots. A category with nothing in it is skipped. Each thing is said
 with where it is from you: "door, 1 of 3, 3 east 2 north". A thing more than two squares' height
 above or below you says how far, in the game's units, 18 to a square: "item ball, 1 north, 90
-below". North is the way up walks you: where the camera is turned, as in Parfum Palace's garden in
+below"; Sun and Moon count 50 to a square, and Kukui's loft is "248 above" his lab's floor.
+North is the way up walks you: where the camera is turned, as in Parfum Palace's garden in
 X, round Prism Tower in Lumiose City or on the Battle Resort's beach, the directions turn with it.
 Where the camera stays behind you and left, right and down turn you, as in X's Glittering Cave,
 things are said from the way you face, "9 ahead 8 left", and `P` says the turns, "turn left, 5
@@ -43,13 +44,6 @@ far, "here" once you are there.
 
 In Laverre Gym, in X and Y, the interactables list each teleporter with where it puts you, and `P`
 leads you through them, saying the way as far as the first and how many more.
-
-In Sun, Moon, Ultra Sun and Ultra Moon, the interactables list each "scene spot": a place the
-game starts a scene when you walk onto it. That is usually where the story goes next, such as
-where Lillie waits for you on Route 1, and `P` leads you there. A scene spot can also be where the
-story turns you back, such as the Tauros on the road to Hau'oli City before the festival. `P`
-walks round every scene spot on the way to anything else, unless the only way crosses one,
-as the stairs up from Iki Town to Mahalo Trail do.
 
 In the Poké Ball Factory, in X and Y, the interactables list each place you step onto a conveyor
 belt as "conveyor belt", and the switch that turns a belt round as "switch".
@@ -189,6 +183,11 @@ points before the clock runs out. Touch mode offers each goal:
   Wailmer, 3 points to 21), so shooting steadily scores more than tapping as fast as you can.
 
 ## Finding the way
+
+**Off the way.** Step off the way `P` is guiding you along and it finds the way again from where
+you are. Not while the game has you, in a scene, a talk or a menu: a scene that walks you
+somewhere, or swings the camera round, says nothing of the way until it lets you go and you take a
+step, and then says the way from there once.
 
 **Into another place.** A step of the way that takes you into another town or route names it:
 "5 north into Route 101".
@@ -331,7 +330,9 @@ are named by pa3ds, and so are townspeople, by how they look: "Old woman", "Cler
 boy". A Pokémon standing on the map is its species, "Meowth". A sign is its
 first line, "Route 1 sign" or "Trainer Tips sign". Something you can check is the first thing it
 says when you do, "It's a Wii U!". A building's door is the building: "Pokémon Center", "Apparel
-Shop", "Malie Library".
+Shop", "Malie Library". The game shows a name over a message only for some people: someone you
+talk to with A who has none, or a trainer who walks up to battle you, is said by their name on
+the map, and `Shift+J` names them. What the Rotom Dex says is said as Rotom's.
 
 People and things drawn alike, such as every Youngster or every big boulder, share a name
 unless you tick **Only this one**, a Tab away from the name and ticked as the box opens. A name

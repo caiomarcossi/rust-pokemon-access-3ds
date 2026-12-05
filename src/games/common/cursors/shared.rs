@@ -14,7 +14,7 @@ use crate::games::common::layout_file::{LayoutFile, LayoutFiles};
 use crate::games::common::lyt;
 use crate::games::common::pictures::{EMPTY, words_in};
 use crate::games::common::screen::{Pictures, ScreenText};
-use crate::games::common::screen_order::{distinct, in_rows};
+use crate::games::common::screen_order::{by_rows, distinct, in_rows};
 use crate::games::common::slots::Occupant;
 use crate::py::{self, Result};
 
@@ -326,8 +326,53 @@ impl Panes {
         Ok(py::PySet::of([row]).union(&py::PySet::of(alike)))
     }
 
+    /// (root, row) for the rows drawn like the ones a cursor is over (`inside`), its own
+    /// among them (`rows_like`). A set only tested and taken the least of.
+    pub fn rows_of(&self, inside: &[ScreenText]) -> Result<HashSet<(i64, i64)>> {
+        let mut rows: HashSet<(i64, i64)> = HashSet::new();
+        for piece in inside {
+            if piece.parent != piece.root {
+                for row in self.rows_like(piece)?.iter() {
+                    rows.insert((piece.root, row));
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    /// The TextBoxes on screen in these rows (`rows_of`): a cursor's list's, its to say.
+    pub fn row_boxes(rows: &HashSet<(i64, i64)>, on_screen: &[ScreenText]) -> HashSet<i64> {
+        on_screen
+            .iter()
+            .filter(|piece| {
+                rows.contains(&(piece.root, piece.parent))
+                    || rows.contains(&(piece.root, piece.panel))
+            })
+            .map(|piece| piece.r#box)
+            .collect()
+    }
+
+    /// The row a cursor is over and the rows drawn like it: its words' parent's, or, where
+    /// that pane stands alone, its panel's. Each row of the PC's menus is a panel of its own, its
+    /// words two panes below, and the rows the cursor was not on, "Log Out", "Organize Items",
+    /// were said as new (movie6).
+    pub fn rows_like(&self, piece: &ScreenText) -> Result<py::PySet> {
+        let alike = self.alike(piece.root, piece.parent, false)?;
+        if alike.len() == 1 && piece.panel != 0 && piece.panel != piece.parent {
+            let panels = self.alike(piece.root, piece.panel, false)?;
+            if panels.len() > 1 {
+                return Ok(panels);
+            }
+            // The fitting room's list is a column of cards, each in a pane of its own, the
+            // cursor on the middle one and the next and the last peeking at the screen's edges:
+            // their names were said as each move's details (x_cyllage_boutique_fitting_room).
+            return self.alike_in(piece.root, piece.parent, piece.panel);
+        }
+        Ok(alike)
+    }
+
     /// A row and the rows drawn like it anywhere in its panel, in one column: its class, at
-    /// its x and of its size, each under a pane of its own (`MenuCursors._rows`).
+    /// its x and of its size, each under a pane of its own (`rows_like`).
     pub fn alike_in(&self, root: i64, row: i64, panel: i64) -> Result<py::PySet> {
         let tree = self.layouts.tree(root);
         let ((x, _y), (width, height)) = (self.place(row)?, self.size(row)?);
@@ -413,8 +458,12 @@ impl Panes {
 /// What each cursor was over and has said, by the cursor.
 ///
 /// Shared by every kind of cursor, as one object in Python, so its tables are in `RefCell`s.
+/// `Said()` is `Said::default()`: `top_down` False.
 #[derive(Default)]
 pub struct Said {
+    /// Whether an item's rows are read from the top (`report`), as Sun's are, where gen 6's
+    /// keep the order the game built them in.
+    top_down: bool,
     /// Cursor -> the pieces under it at the last poll, for cursors on screen.
     under: RefCell<IndexMap<i64, Vec<ScreenText>>>,
     /// Cursor -> the words last reported and where they were, for cursors on screen.
@@ -425,6 +474,14 @@ pub struct Said {
 }
 
 impl Said {
+    /// `Said(top_down=top_down)`.
+    pub fn new(top_down: bool) -> Self {
+        Said {
+            top_down,
+            ..Said::default()
+        }
+    }
+
     /// Has the cursor said what it is over, or been restarted, since it came on screen?
     /// (Python's `cursor in said`.)
     pub fn contains(&self, cursor: i64) -> bool {
@@ -492,6 +549,14 @@ impl Said {
     /// one of them the same name, so comparing words alone said it once and then nothing however
     /// far the player arrowed, until they landed on a Pokemon and came back.
     /// A cursor that has moved to another item has news even when the item reads the same.
+    ///
+    /// With `top_down`, an item's rows are read from the top, each left to right (`by_rows`),
+    /// where every piece's place is known: Ultra Sun's move button builds its PP's TextBoxes
+    /// before its move's, and the order they were built in said "PP 35/35 Tackle" with Tackle
+    /// above (us_meeting_hau), and Sun's title said "Pokédex: Play time: 1 0:54". Not gen 6's:
+    /// ORAS's and X's party slots stand the level above the name and build the name first, and
+    /// read from the top said "L10 Blaze ♂", the summary's moves "Fighting Close Combat" (all the
+    /// tapes, 2026-11-30).
     pub fn report(
         &self,
         cursor: i64,
@@ -516,6 +581,14 @@ impl Said {
         rows: i64,
         key: bool,
     ) {
+        let inside = if self.top_down
+            && !inside.is_empty()
+            && inside.iter().all(|piece| piece.glyph > 0.0)
+        {
+            by_rows(inside)
+        } else {
+            inside
+        };
         self.under.borrow_mut().insert(cursor, inside.clone());
         if inside.is_empty() {
             return;

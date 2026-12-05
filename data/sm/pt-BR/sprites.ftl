@@ -119,4 +119,6 @@ sprite-0x26 = Handsome
 # Café owner: a striped shirt and an apron, one in every Pokémon Center: "Welcome to the Pokémon Center Café!"; pa3ds's own words
 sprite-0xb8 = Dono da cafeteria
 # car: tr1000, a red car, three in Iki Town; pa3ds's own words
-sprite-0xc8 = carro
+sprite-0xc8 = Poké Bola
+furniture-0x13b2 = televisão
+furniture-0x142d = local de pesca

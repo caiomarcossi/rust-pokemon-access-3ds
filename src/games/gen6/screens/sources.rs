@@ -37,6 +37,7 @@ use indexmap::IndexMap;
 
 use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
+use crate::games::common::bag_sort;
 use crate::games::common::cursors::shared::{CursorItem, CursorPoll};
 use crate::games::common::layout::Layouts;
 use crate::games::common::layout_file::{FilesOnScreen, LayoutFiles};
@@ -49,8 +50,8 @@ use crate::games::gen6::rom::archives::GameText;
 use crate::games::gen6::screens::registered::Registered;
 use crate::games::gen6::screens::townmap::OwnLists;
 use crate::games::gen6::screens::{
-    bag, bag_sort, battle_bag, boxes, counts, mart, partyicons, pokedex, reminder, rows, scrolled,
-    shiny, summary, townmap,
+    bag, battle_bag, boxes, counts, mart, partyicons, pokedex, reminder, rows, scrolled, shiny,
+    summary, townmap,
 };
 use crate::py::{Error, Result};
 

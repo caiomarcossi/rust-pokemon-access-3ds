@@ -22,7 +22,8 @@
 //! ```text
 //! gauge  +0x0c -> the battle record of the Pokémon shown, whose +0x00 is its PokemonParam, as
 //!                 ORAS's (spike 66); +0x0c u16 species, +0x0e u16 maximum HP, +0x10 current HP
-//!        +0x20 -> its panel    +0x24 u32 0 the player's side, 1 the enemy's
+//!        +0x20 -> its panel    +0x24 u32 its position, 0 to 3: the player's side even, the
+//!                 enemy's odd (spike 325)
 //!        +0x28 u32 the HP the box shows    +0x2c u32 the HP it is counting towards
 //! ```
 //!
@@ -40,6 +41,7 @@
 //! - ADR-0016: the HP box is the battle reader's alone: screen text leaves its pieces out while a
 //!   battle is up.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
@@ -51,14 +53,13 @@ use crate::core::rtti::ClassNames;
 use crate::core::words::own;
 use crate::games::common::battle::{Battler, GAUGE_RECORD, MAX_ASKS, REASK, RECORD_PARAM, SIGNS};
 use crate::games::common::layout::Layouts;
-use crate::games::common::lyt::PICTURE_CLASS;
 use crate::games::common::pokemon;
 use crate::games::common::screen::ScreenText;
 use crate::py::{self, Error, Result};
 
 pub const GAUGE_CLASS: &str = "N3btl13BtlvGaugeBaseE";
 pub const GAUGE_PANEL: i64 = 0x20;
-pub const GAUGE_SIDE: i64 = 0x24;
+pub const GAUGE_POSITION: i64 = 0x24;
 pub const GAUGE_SHOWN_HP: i64 = 0x28;
 pub const GAUGE_TARGET_HP: i64 = 0x2C;
 pub const GAUGE_HEAD: i64 = 0x30;
@@ -66,10 +67,10 @@ pub const ENEMY: i64 = 1;
 pub const BALL_CLASS: &str = "N3btl13BtlvGaugeBallE";
 pub const BALL_TRAY: i64 = 0x14;
 pub const BALL_SIDE: i64 = 0x1C;
-pub const BALL_HEAD: i64 = 0x20;
-/// The start of the six balls' pictures' names, `IconBall_00` to `IconBall_05`, beside the tray's
-/// own `BG_Ball`, which is always shown (a wild battle on Route 1, spike 318).
-pub const BALL_PANE: &[u8] = b"IconBall";
+/// Six s32s, the balls the tray reveals, in the order it reveals them, -1 past the last.
+pub const BALL_QUEUE: i64 = 0x48;
+pub const BALL_HEAD: i64 = BALL_QUEUE + 6 * 4;
+pub const BALLS: i64 = 6;
 /// Screen polls the tray is looked for from the battle's first page, as gen 6's.
 pub const TRAY_POLLS: i64 = 10;
 /// Sun and Moon's last species, Marshadow.
@@ -95,6 +96,8 @@ pub struct SunBattleReader {
     gauges: Vec<i64>,
     /// Panel -> its gauge, as last polled.
     panels: IndexMap<i64, i64>,
+    /// Panels laid out as an HP box at the last poll of a battle, its gauge found or not.
+    boxes: HashSet<i64>,
     /// Battle record -> the Pokémon it holds, decrypted once rather than every poll.
     shown: IndexMap<i64, Option<pokemon::Pokemon>>,
     pending: IndexMap<i64, String>,
@@ -115,6 +118,7 @@ impl SunBattleReader {
             layouts,
             gauges: Vec::new(),
             panels: IndexMap::new(),
+            boxes: HashSet::new(),
             shown: IndexMap::new(),
             pending: IndexMap::new(),
             said: IndexMap::new(),
@@ -147,9 +151,16 @@ impl SunBattleReader {
 
     /// Is this piece in a panel a gauge shows? Then it is this reader's to say, whole and once
     /// it holds still, not screen text's: "Rowlet 5 22 22" and then "21 22", "20 22" as the
-    /// count went, the maximum in fullwidth digits (sun_9.ctm).
+    /// count went, the maximum in fullwidth digits (sun_9.ctm). So is one holding what an HP box
+    /// holds in a battle before a sweep has found its gauge: a list cursor stood over Rockruff's
+    /// box as Kukui's catching tutorial opened, and "Rockruff7" was said before "Oh! A wild
+    /// Pikipek appeared!", the gauges found two seconds later (sun_kukui_catching_tutorial).
+    /// Its words need not stand in the box's rows: "hedwig/29, 829", the first 29 in fullwidth
+    /// digits, was said as Lass Madison's battle opened, the box's words out of their order,
+    /// three seconds before the sweep found the gauges (sun_hidden_item_and_trainer_battle's
+    /// recording).
     pub fn owns(&self, piece: &ScreenText) -> bool {
-        self.panels.contains_key(&piece.panel)
+        self.panels.contains_key(&piece.panel) || self.boxes.contains(&piece.panel)
     }
 
     /// Whether a panel drawn as the HP box is on the top screen with no gauge found for it,
@@ -163,8 +174,19 @@ impl SunBattleReader {
         due
     }
 
-    /// The sides whose reading has changed, finished counting and held still for a poll.
+    /// `poll(on_screen)`: out of a battle.
     pub fn poll(&mut self, on_screen: &[ScreenText]) -> Result<Vec<Battler>> {
+        self.poll_battling(on_screen, false)
+    }
+
+    /// The sides whose reading has changed, finished counting and held still for a poll.
+    /// `battling` is whether a battle's app runs, where a panel holding what an HP box holds is
+    /// this reader's before its gauge is found (`owns`), however its words stand.
+    pub fn poll_battling(
+        &mut self,
+        on_screen: &[ScreenText],
+        battling: bool,
+    ) -> Result<Vec<Battler>> {
         let mut panels: IndexMap<i64, Vec<&ScreenText>> = IndexMap::new();
         for piece in on_screen {
             if piece.top && piece.panel != 0 {
@@ -175,6 +197,11 @@ impl SunBattleReader {
         for (&panel, pieces) in &panels {
             readings.insert(panel, read(pieces)?);
         }
+        self.boxes = panels
+            .iter()
+            .filter(|(_panel, pieces)| battling && shaped(pieces).is_some())
+            .map(|(&panel, _pieces)| panel)
+            .collect();
         self.panels = IndexMap::new();
         let mut out: Vec<Battler> = Vec::new();
         for gauge in self.gauges.clone() {
@@ -193,7 +220,9 @@ impl SunBattleReader {
             if !panels.contains_key(&panel) {
                 continue;
             }
-            let player = u32(&head, GAUGE_SIDE)? != ENEMY;
+            // A wild battle builds a gauge at 3 too, for the ally an SOS call brings to the
+            // enemy's side: taken for anything but 1 the enemy's, it was the player's (spike 325).
+            let player = u32(&head, GAUGE_POSITION)? % 2 == 0;
             let Some((name, level, hp, r#box)) = &readings[&panel] else {
                 continue;
             };
@@ -303,16 +332,21 @@ impl SunBattleReader {
 /// How many Pokémon a trainer has, told once a battle after its first page, as gen 6's
 /// (`gen6.screens.battle.OpponentsParty`): the balls the trainer's tray shows.
 ///
-/// The tray is `btl::BtlvGaugeBall`, one a side (decompiled, spike 318). It sets each of six ball
-/// pictures visible for a Pokémon, whole, poisoned or fainted, and hides it for none or an Egg:
+/// The tray is `btl::BtlvGaugeBall`, one a side (decompiled, spike 318). As it sets its pane
+/// shown, it queues a ball for each Pokémon, whole, poisoned or fainted, none for an Egg or an
+/// empty place, and its update reveals them one every three frames, in an order it shuffles
+/// (both in Sun's decompile, `FUN_1018f5fc` and the tray's `vf2`):
 ///
 /// ```text
-/// BtlvGaugeBall  +0x14 -> the tray's pane, the balls' pictures under it, `IconBall_00`
-///                       to `IconBall_05`, beside `BG_Ball`
+/// BtlvGaugeBall  +0x14 -> the tray's pane
 ///                +0x1c u32 its side, 1 the trainer's
+///                +0x48 six s32s, the balls queued, -1 past the last
 /// ```
 ///
-/// The balls are shown one after another as the tray comes on, so a count holds for a poll.
+/// Counted by the balls already drawn, a trainer of two was told "1" when two polls fell before
+/// the second (sun_iki_town_festival_2); the queue is whole as the pane shows. The pane is set
+/// shown and the queue filled in one frame, so a count still holds for a poll, against a poll's
+/// reads falling either side of it.
 pub struct SunOpponentsParty {
     memory: Rc<dyn Memory>,
     names: Rc<ClassNames>,
@@ -385,7 +419,7 @@ impl SunOpponentsParty {
         Ok(count)
     }
 
-    /// The balls the trainer's tray shows, or None while it is not on screen.
+    /// The balls the trainer's tray queues, or None while it is not on screen.
     pub fn count(&self) -> Result<Option<i64>> {
         for &tray in &self.trays {
             let head = self.memory.read(tray, BALL_HEAD)?;
@@ -394,17 +428,16 @@ impl SunOpponentsParty {
             {
                 continue;
             }
-            let pane = u32(&head, BALL_TRAY)?;
-            let Some(r#where) = self.layouts.placement(pane)?.filter(|at| at.shown) else {
+            if self
+                .layouts
+                .placement(u32(&head, BALL_TRAY)?)?
+                .is_none_or(|at| !at.shown)
+            {
                 return Ok(None);
-            };
-            let kinds = self.layouts.tree(r#where.root);
+            }
             let mut balls = 0;
-            for p in self.under(r#where.root, pane) {
-                if kinds.get(&p).map(String::as_str) == Some(PICTURE_CLASS)
-                    && self.layouts.name(p)?.starts_with(BALL_PANE)
-                    && self.layouts.placement(p)?.is_some_and(|shown| shown.shown)
-                {
+            for i in 0..BALLS {
+                if u32(&head, BALL_QUEUE + 4 * i)? < BALLS {
                     balls += 1;
                 }
             }
@@ -412,21 +445,11 @@ impl SunOpponentsParty {
         }
         Ok(None)
     }
-
-    fn under(&self, root: i64, pane: i64) -> Vec<i64> {
-        let mut out: Vec<i64> = Vec::new();
-        for child in self.layouts.children(root, pane) {
-            out.push(child);
-            out.extend(self.under(root, child));
-        }
-        out
-    }
 }
 
-/// A panel's words as (name, level, current/maximum HP or None, the name's TextBox): the name
-/// is its one piece that is not a number, the HP the row holding two numbers, the level the number
-/// left over. None where the panel is not laid out so.
-fn read(pieces: &[&ScreenText]) -> Result<Option<Reading>> {
+/// A panel's name and numbers where it holds what an HP box does, one name and one to three
+/// numbers, wherever they stand; None otherwise.
+fn shaped<'a>(pieces: &[&'a ScreenText]) -> Option<(&'a ScreenText, Vec<&'a ScreenText>)> {
     // A number is told by its text alone, so `piece not in numbers` of the Python, which compares
     // whole pieces, is the same as not being one.
     let is_number = |piece: &ScreenText| {
@@ -445,9 +468,18 @@ fn read(pieces: &[&ScreenText]) -> Result<Option<Reading>> {
         .filter(|piece| !is_number(piece) && piece.text.chars().any(isalnum))
         .collect();
     if names.len() != 1 || !(1..=3).contains(&numbers.len()) {
-        return Ok(None);
+        return None;
     }
-    let name = names[0];
+    Some((names[0], numbers))
+}
+
+/// A panel's words as (name, level, current/maximum HP or None, the name's TextBox): the name
+/// is its one piece that is not a number, the HP the row holding two numbers, the level the number
+/// left over. None where the panel is not laid out so.
+fn read(pieces: &[&ScreenText]) -> Result<Option<Reading>> {
+    let Some((name, numbers)) = shaped(pieces) else {
+        return Ok(None);
+    };
     let beside = |piece: &ScreenText| (piece.row - name.row).abs() < name.glyph / 2.0;
     let on_row: Vec<&ScreenText> = numbers
         .iter()

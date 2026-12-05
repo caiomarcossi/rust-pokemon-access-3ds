@@ -17,14 +17,12 @@ use crate::core::memory::{self, Cache, ExactCache, Memory, RpcMemory};
 use crate::core::rpc::{MAX_READ, Process, Rpc, UdpRpc};
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
-use crate::games::common::field::things::{
-    FURNITURE_SOURCE, Field, Interactable, TRIGGER_SOURCE, WARP_SOURCE,
-};
+use crate::games::common::field::things::{FURNITURE_SOURCE, Field, Interactable, WARP_SOURCE};
 use crate::games::common::scenes::{Beat, Scene};
 use crate::games::common::session::Profile;
 use crate::games::sm::field::{self, SunFieldReader, Walls};
 use crate::games::sm::gametext::SunGameText;
-use crate::games::sm::heaps::{self, Blocks, Heaps};
+use crate::games::sm::heaps::{self, Heaps};
 use crate::games::sm::profile::{Options, SunProfile};
 use crate::games::sm::text::SunText;
 use crate::games::sm::walls::{AreaWalls, Block};
@@ -61,7 +59,10 @@ const RANGES: i64 = 0x3036F4D8;
 const TRANSLATOR: i64 = 0x3000A834;
 const BOX: i64 = 0x30373100;
 const TERRAIN: i64 = 0x30004398;
-/// Each object's block, as the sweep reads it: nothing is read outside one.
+/// What holds Meowth's drawable node, and the node, set visible.
+const HOLDER: i64 = 0x3096DA00;
+const NODE: i64 = 0x3096DB00;
+/// Each object's block, as the sweep reads it.
 const SIZES: &[(i64, i64)] = &[
     (MANAGER, 0x24C),
     (PLAYER, 0x780),
@@ -87,6 +88,8 @@ const SIZES: &[(i64, i64)] = &[
     (HERE, 0x74),
     (HERE_SHAPE, 0x18),
     (TERRAIN, 0x80),
+    (HOLDER, field::HOLDER_SIZE),
+    (NODE, field::NODE_VISIBLE + 4),
 ];
 
 type Span = (i64, i64);
@@ -155,9 +158,14 @@ fn place_names() -> SunText {
     }
 }
 
-/// The bedroom's area as the ROM has it: its door, three cells wide, and the Ditto pillow;
-/// zone 0 is Iki Town here, so the door says where it goes.
+/// `rom(people=())`.
 fn rom() -> SunZones {
+    rom_placing(Vec::new())
+}
+
+/// The bedroom's area as the ROM has it: its door, three cells wide, and the Ditto pillow;
+/// zone 0 is Iki Town here, so the door says where it goes. And any `people` it places.
+fn rom_placing(people: Vec<Record>) -> SunZones {
     let mut rows = vec![0u8; (zones::ZONE_ROW * 0x20) as usize];
     for (zone, place) in [(BEDROOM, 6), (LIVING_ROOM, 6), (OUTSIDE, 24)] {
         put(
@@ -191,7 +199,8 @@ fn rom() -> SunZones {
         )
     };
     let pillow = Record {
-        kind: 0x33,
+        kind: 0x31,
+        code: 5,
         ..record(
             50.5 * C,
             57.5 * C,
@@ -205,6 +214,7 @@ fn rom() -> SunZones {
     };
     let post = Record {
         kind: 0x12,
+        code: 0xB,
         ..record(47.5 * C, 57.5 * C, None)
     };
     let ball = Record {
@@ -231,6 +241,7 @@ fn rom() -> SunZones {
             Area {
                 warps: vec![vec![door]],
                 things: vec![vec![pillow, post]],
+                people: vec![people],
                 items: vec![vec![ball, hidden, other]],
                 ..Area::default()
             },
@@ -291,7 +302,6 @@ impl Bedroom {
             field::THING,
             field::WARP,
             field::ITEM,
-            field::STEP,
             field::PROP,
             field::BOX,
             field::CYLINDER,
@@ -324,6 +334,9 @@ impl Bedroom {
         );
         memory.u32(MEOWTH + field::MODEL_CODE, &[0x77]);
         memory.u32(MEOWTH + layout.model_shown, &[1]);
+        memory.u32(MEOWTH + field::MODEL_DRAWN, &[HOLDER]);
+        memory.u32(HOLDER + field::HOLDER_NODE, &[NODE]);
+        memory.u32(NODE + field::NODE_VISIBLE, &[1]);
         memory.u32(STATE, &[vtables[field::STATE]]);
         memory.u32(STATE + field::STATE_FIELD, &[FIELDMAP]);
         memory.u32(FIELDMAP + field::FIELD_AREA, &[LOADED, BEDROOM]);
@@ -360,17 +373,9 @@ impl Bedroom {
         }
     }
 
-    /// What the reader lists after a sweep that found `found`, this bedroom's by default;
-    /// `walked` gives it every block the heaps' walk found, as the runtime does, but those
-    /// `unwalked`.
-    fn listed(
-        &self,
-        rom: Option<SunZones>,
-        found: Option<&Found>,
-        walked: bool,
-        unwalked: &[i64],
-    ) -> Option<Field> {
-        self.listed_hidden(rom, found, walked, unwalked, "off")
+    /// What the reader lists after a sweep that found `found`, this bedroom's by default.
+    fn listed(&self, rom: Option<SunZones>, found: Option<&Found>) -> Option<Field> {
+        self.listed_hidden(rom, found, "off")
     }
 
     /// `listed(..., hidden_items=...)`.
@@ -378,29 +383,17 @@ impl Bedroom {
         &self,
         rom: Option<SunZones>,
         found: Option<&Found>,
-        walked: bool,
-        unwalked: &[i64],
         hidden_items: &str,
     ) -> Option<Field> {
-        let blocks: Vec<Span> = SIZES
-            .iter()
-            .filter(|(at, _size)| !unwalked.contains(at))
-            .map(|&(at, size)| (at, at + size))
-            .collect();
         let emu = FakeEmulator::new(served(&self.memory));
         let memory: Rc<dyn Memory> = Rc::new(Watched {
             memory: RpcMemory::new(connect(&emu)),
             reads: self.reads.clone(),
         });
-        let blocks: Option<Blocks> = walked.then(|| {
-            let blocks = Rc::new(blocks);
-            Rc::new(move || blocks.clone()) as Blocks
-        });
         let reader = SunFieldReader::with_hidden(
             memory.clone(),
             names(&memory),
             rom.map(Rc::new),
-            blocks,
             None,
             None,
             self.layout,
@@ -475,7 +468,7 @@ fn with_heap(bedroom: &Bedroom, added: &[(i64, &str)]) -> Found {
 
 #[test]
 fn test_the_player_is_in_the_zone_the_field_says_at_the_cell_their_model_stands_in() {
-    let at = Bedroom::new().listed(None, None, false, &[]).unwrap();
+    let at = Bedroom::new().listed(None, None).unwrap();
     assert_eq!((at.zone, at.cell), (BEDROOM, (50, 60)));
 }
 
@@ -568,9 +561,7 @@ fn test_ultra_profiles_read_their_area_and_coordinates_and_follow_movement() {
 
 #[test]
 fn test_people_things_and_exits_are_listed_where_the_field_placed_them() {
-    let at = Bedroom::new()
-        .listed(Some(rom()), None, false, &[])
-        .unwrap();
+    let at = Bedroom::new().listed(Some(rom()), None).unwrap();
     let listed: HashMap<(String, String), ((i64, i64), (i64, i64), Option<i64>)> = at
         .interactables
         .iter()
@@ -605,8 +596,8 @@ fn test_people_things_and_exits_are_listed_where_the_field_placed_them() {
 /// a pointer (spike 317): read through its layout, its bedroom lists as Sun's does.
 #[test]
 fn test_ultra_sun_s_bedroom_is_read_through_its_own_layout() {
-    let sun = Bedroom::new().listed(Some(rom()), None, false, &[]);
-    let ultra = Bedroom::laid_out(ULTRA_LAYOUT).listed(Some(rom()), None, false, &[]);
+    let sun = Bedroom::new().listed(Some(rom()), None);
+    let ultra = Bedroom::laid_out(ULTRA_LAYOUT).listed(Some(rom()), None);
     let (Some(sun), Some(ultra)) = (sun, ultra) else {
         panic!("both bedrooms listed");
     };
@@ -616,7 +607,7 @@ fn test_ultra_sun_s_bedroom_is_read_through_its_own_layout() {
 
 #[test]
 fn test_without_the_rom_each_thing_is_its_own_cell_and_an_exit_leads_nowhere_named() {
-    let at = Bedroom::new().listed(None, None, false, &[]).unwrap();
+    let at = Bedroom::new().listed(None, None).unwrap();
     let exits: Vec<_> = at
         .of("exits")
         .iter()
@@ -633,7 +624,7 @@ fn test_nothing_is_read_outside_a_block_the_sweep_read() {
     bedroom
         .memory
         .u32(MANAGER + field::MANAGER_PLAYER + 8, &[0x3F000000]);
-    assert!(bedroom.listed(Some(rom()), None, false, &[]).is_some());
+    assert!(bedroom.listed(Some(rom()), None).is_some());
     assert!(!bedroom.reads.borrow().is_empty());
     for &(address, size) in bedroom.reads.borrow().iter() {
         assert!(
@@ -687,20 +678,17 @@ impl Rpc for Singles {
 #[test]
 fn test_the_listing_reads_the_actors_and_the_models_in_one_burst() {
     let bedroom = Bedroom::new();
-    let blocks: Vec<Span> = SIZES.iter().map(|&(at, size)| (at, at + size)).collect();
     let emu = FakeEmulator::new(served(&bedroom.memory));
     let singles = Rc::new(Singles {
         rpc: connect(&emu),
         alone: RefCell::new(Vec::new()),
     });
-    let cache = Rc::new(ExactCache::new(singles.clone(), None));
+    let cache = Rc::new(ExactCache::new(singles.clone()));
     let memory: Rc<dyn Memory> = cache.clone();
-    let blocks = Rc::new(blocks);
     let reader = SunFieldReader::with(
         memory.clone(),
         names(&memory),
         Some(Rc::new(rom())),
-        Some(Rc::new(move || blocks.clone())),
         None,
         Some({
             let cache = cache.clone();
@@ -721,25 +709,61 @@ fn test_the_listing_reads_the_actors_and_the_models_in_one_burst() {
     assert!(![THING, WARP, MEOWTH].iter().any(|at| alone.contains(at)));
 }
 
-/// Such a sweep reads only the blocks near what was found before, and the field and the area
-/// loaded were not among them: the keys said "no map" in the bedroom (sun_3.ctm).
+/// A sweep between whole sweeps read only the blocks near what was found before, and the field
+/// and the area loaded were not among them: read only inside what was swept, the keys said "no
+/// map" in the bedroom (sun_3.ctm); the field is in heap 0x21, whose own blocks no walk reads.
 #[test]
-fn test_a_sweep_between_whole_sweeps_leaves_the_field_readable_through_the_heaps_walk() {
+fn test_the_field_is_read_where_its_pointers_lead_whatever_the_sweep_read() {
     let bedroom = Bedroom::new();
     let near = found_of(
         &pages_of(&[MANAGER, PLAYER, STATE, THING, WARP].map(|at| (at, size_of(at)))),
         bedroom.found.heap.clone(),
     );
-    assert_eq!(bedroom.listed(Some(rom()), Some(&near), false, &[]), None);
-    let at = bedroom.listed(Some(rom()), Some(&near), true, &[]).unwrap();
+    let at = bedroom.listed(Some(rom()), Some(&near)).unwrap();
     assert_eq!((at.zone, at.interactables.len()), (BEDROOM, 3));
+}
+
+/// A map loaded in the field's own run, as Kukui walks the player on towards Iki Town, builds
+/// another state, and until a sweep found it the keys said "no map" for 13 s
+/// (us_getting_starter): the field the GameManager holds is read first.
+#[test]
+fn test_the_field_is_the_one_the_game_manager_holds_whatever_states_a_sweep_found() {
+    let bedroom = Bedroom::new();
+    let unswept = found_of(
+        &bedroom.found.pages,
+        bedroom
+            .found
+            .heap
+            .iter()
+            .filter(|(_at, name)| name.as_str() != field::STATE)
+            .map(|(&at, name)| (at, name.clone()))
+            .collect(),
+    );
+    for (fieldmap, zone) in [(FIELDMAP, Some(BEDROOM)), (0, None)] {
+        let memory: Rc<dyn Memory> = bedroom.memory.clone();
+        let reader = SunFieldReader::with_furniture(
+            memory.clone(),
+            names(&memory),
+            Some(Rc::new(rom())),
+            None,
+            None,
+            SUN_LAYOUT,
+            "off",
+            IndexMap::new(),
+            Some(Rc::new(move || Ok(fieldmap))),
+            None,
+        );
+        reader.track(&unswept);
+        let at = reader.poll().unwrap();
+        assert_eq!(at.map(|at| at.zone), zone, "{fieldmap:#x}");
+    }
 }
 
 #[test]
 fn test_the_field_is_not_up_until_the_player_has_a_model_on_it() {
     let bedroom = Bedroom::new();
     bedroom.memory.u32(PLAYER + field::MODEL_NODE, &[0]);
-    assert_eq!(bedroom.listed(Some(rom()), None, false, &[]), None);
+    assert_eq!(bedroom.listed(Some(rom()), None), None);
 }
 
 #[test]
@@ -923,7 +947,7 @@ fn test_a_wanted_heap_under_another_still_has_the_heaps_after_it_walked() {
 fn test_a_zone_is_the_field_s_low_half_word() {
     let bedroom = Bedroom::new();
     bedroom.memory.u16(FIELDMAP + field::FIELD_ZONE + 2, 1);
-    let at = bedroom.listed(Some(rom()), None, false, &[]).unwrap();
+    let at = bedroom.listed(Some(rom()), None).unwrap();
     assert_eq!(at.zone, BEDROOM);
 }
 
@@ -1000,9 +1024,7 @@ fn test_a_ball_on_the_ground_a_signpost_and_a_thing_built_twice_are_each_said_on
         );
     }
     let found = with_heap(&bedroom, &added.map(|(actor, name, _at)| (actor, name)));
-    let at = bedroom
-        .listed(Some(rom()), Some(&found), false, &[])
-        .unwrap();
+    let at = bedroom.listed(Some(rom()), Some(&found)).unwrap();
     let mut listed: Vec<(String, String, (i64, i64), i64)> = at
         .interactables
         .iter()
@@ -1038,6 +1060,7 @@ fn test_a_thing_of_the_pc_s_kind_is_the_pc() {
     let bedroom = Bedroom::new();
     let pc = Record {
         kind: zones::PC,
+        code: 5011,
         ..record(49.5 * C, 57.5 * C, None)
     };
     let base = rom();
@@ -1062,9 +1085,7 @@ fn test_a_thing_of_the_pc_s_kind_is_the_pc() {
         &[49.5 * C, 1.0, 57.5 * C],
     );
     let found = with_heap(&bedroom, &[(actor, field::THING)]);
-    let at = bedroom
-        .listed(Some(ground), Some(&found), false, &[])
-        .unwrap();
+    let at = bedroom.listed(Some(ground), Some(&found)).unwrap();
     let kinds: Vec<String> = at
         .of("signs")
         .iter()
@@ -1074,19 +1095,113 @@ fn test_a_thing_of_the_pc_s_kind_is_the_pc() {
     assert_eq!(kinds, [field::PC]);
 }
 
-/// The field is in heap 0x21, whose own blocks the walk passes over: its block's header, 0x30
-/// before it, says the block is there (sun_4.ctm, 2026-09-26).
+/// Facing a thing of case 0 runs nothing, as Iki Town's fifteen that P led to with nothing
+/// said, and the game shows no Zygarde Cell before the Zygarde Cube; in Heahea City a thing of
+/// case 0 stands on the cell of one with words, and comes first (a census of Sun's things,
+/// 2026-11-28).
 #[test]
-fn test_the_field_is_read_through_its_own_block_s_header_where_the_walk_passes_it_over() {
+fn test_a_thing_that_runs_nothing_or_a_zygarde_cell_is_unlisted_and_hides_none_that_does() {
     let bedroom = Bedroom::new();
-    let header = FIELDMAP - field::OBJECT - heaps::BLOCK_HEADER;
-    assert_eq!(bedroom.listed(Some(rom()), None, true, &[FIELDMAP]), None);
-    bedroom.memory.u16(header, heaps::USED_BLOCK);
-    bedroom.memory.u32(header + heaps::BLOCK_SIZE, &[0x1A0]);
-    let at = bedroom
-        .listed(Some(rom()), None, true, &[FIELDMAP])
-        .unwrap();
-    assert_eq!(at.zone, BEDROOM);
+    let nothing = Record {
+        script: 0x260,
+        ..record(50.2 * C, 57.2 * C, None)
+    };
+    let cell = Record {
+        script: 0x40C8,
+        kind: 3,
+        code: 5705,
+        ..record(49.5 * C, 57.5 * C, None)
+    };
+    let base = rom();
+    let area = base.areas[&AREA].clone();
+    let mut things = vec![nothing, cell];
+    things.extend(area.things[0].clone());
+    let ground = SunZones {
+        areas: IndexMap::from([(
+            AREA,
+            Area {
+                things: vec![things],
+                ..area
+            },
+        )]),
+        ..base
+    };
+    for (actor, (x, z)) in [
+        (THING, (50.2, 57.2)),
+        (AGAIN, (50.5, 57.5)),
+        (0x3037B068, (49.5, 57.5)),
+    ] {
+        bedroom.memory.u32(actor, &[bedroom.vtables[field::THING]]);
+        floats(
+            &bedroom.memory,
+            actor + field::ACTOR_X,
+            &[x * C, 1.0, z * C],
+        );
+    }
+    let found = with_heap(
+        &bedroom,
+        &[(AGAIN, field::THING), (0x3037B068, field::THING)],
+    );
+    let where_ = bedroom.listed(Some(ground), Some(&found)).unwrap();
+    let listed: Vec<(String, (i64, i64), i64)> = where_
+        .of("signs")
+        .iter()
+        .map(|item| (item.kind.clone(), item.cell, item.code))
+        .collect();
+    assert_eq!(listed, [("object".to_string(), (50, 57), 0)]);
+}
+
+/// Iki Town's sign, the direction signs and the Island Challenge Markers were said "object" in
+/// play (2026-11-28): their kinds show lines of the signs' file, as the others' do, and a
+/// password board's finds one only by chance.
+#[test]
+fn test_a_town_s_sign_a_direction_sign_and_a_challenge_marker_are_signs() {
+    let none = IndexMap::new();
+    let things: Vec<String> = [0x10, 0x11, 0x14]
+        .into_iter()
+        .map(|kind| {
+            field::thing(
+                Some(&Record {
+                    kind,
+                    code: 12,
+                    ..record(0.0, 0.0, None)
+                }),
+                &none,
+            )
+        })
+        .collect();
+    assert_eq!(things, ["sign"; 3]);
+    assert_eq!(
+        field::thing(
+            Some(&Record {
+                kind: 0x27,
+                code: 2,
+                ..record(0.0, 0.0, None)
+            }),
+            &none,
+        ),
+        "object"
+    );
+}
+
+/// Every house's TV runs shared case 5042, and the shipped table calls it "TV"; a thing
+/// running its zone's own script is an object, and a sign is a sign whatever it runs.
+#[test]
+fn test_a_thing_running_a_shared_script_is_what_the_shipped_table_calls_it() {
+    let furniture = IndexMap::from([(5042, "TV".to_string())]);
+    let thing = |kind: i64, code: i64| {
+        field::thing(
+            Some(&Record {
+                kind,
+                code,
+                ..record(0.0, 0.0, None)
+            }),
+            &furniture,
+        )
+    };
+    assert_eq!(thing(0x07, 5042), "TV");
+    assert_eq!(thing(0x07, 3), "object");
+    assert_eq!(thing(0x10, 5042), "sign");
 }
 
 /// The bedroom's area with a wall two cells west of the player, from z 58 to 62.
@@ -1168,7 +1283,6 @@ fn test_a_barrier_is_closed_while_a_person_stands_beside_it_and_open_once_they_a
         memory.clone(),
         names(&memory),
         Some(Rc::new(rom())),
-        None,
         Some(rooms),
         None,
         bedroom.layout,
@@ -1203,7 +1317,6 @@ fn test_the_walls_are_asked_for_with_each_loaded_block_in_its_variant() {
         memory.clone(),
         names(&memory),
         Some(Rc::new(rom())),
-        None,
         Some(rooms.clone()),
         None,
         bedroom.layout,
@@ -1227,7 +1340,7 @@ fn test_a_model_the_area_has_not_placed_yet_is_not_listed() {
         MEOWTH + field::MODEL_PLACE,
         &[0.0, 0.0, 0.0],
     );
-    let at = bedroom.listed(Some(rom()), None, false, &[]).unwrap();
+    let at = bedroom.listed(Some(rom()), None).unwrap();
     assert!(at.of("people").is_empty());
 }
 
@@ -1244,9 +1357,7 @@ fn test_an_actor_the_loaded_area_has_no_record_of_is_the_last_area_s_and_is_not_
         &[20.5 * C, 1.0, 30.5 * C],
     );
     let found = with_heap(&bedroom, &[(stale, field::WARP)]);
-    let at = bedroom
-        .listed(Some(rom()), Some(&found), true, &[])
-        .unwrap();
+    let at = bedroom.listed(Some(rom()), Some(&found)).unwrap();
     let cells: Vec<(i64, i64)> = at.of("exits").iter().map(|item| item.cell).collect();
     assert_eq!(cells, [(52, 60)]);
 }
@@ -1257,8 +1368,51 @@ fn test_an_actor_the_loaded_area_has_no_record_of_is_the_last_area_s_and_is_not_
 fn test_a_model_on_the_field_that_is_not_drawn_is_not_listed() {
     let bedroom = Bedroom::new();
     bedroom.memory.u32(MEOWTH + field::MODEL_SHOWN, &[0]);
-    let at = bedroom.listed(Some(rom()), None, false, &[]).unwrap();
+    let at = bedroom.listed(Some(rom()), None).unwrap();
     assert!(at.of("people").is_empty());
+}
+
+/// The Spearow on the Plank Bridge once Tapu Koko scattered them, the starters before Hala
+/// sent them out and Hau in the lab before he came in were listed: loaded, +0x308 1, but their
+/// drawable nodes set not visible (spike 321).
+#[test]
+fn test_a_model_loaded_but_not_drawn_is_not_listed() {
+    let bedroom = Bedroom::new();
+    let at = bedroom.listed(Some(rom()), None).unwrap();
+    assert!(at.of("people").len() == 1 && !at.settling);
+    bedroom.memory.u32(NODE + field::NODE_VISIBLE, &[0]);
+    let at = bedroom.listed(Some(rom()), None).unwrap();
+    assert!(at.of("people").is_empty());
+}
+
+/// Taken as drawn before their nodes could be read, the starters on Iki Town's stage, Hau in
+/// the lab and the starters back from the Pokédex were listed (sun_getting_starter,
+/// sun_kukui_research_lab): left out, the field settling so a key waits it out, until the model
+/// holds its node.
+#[test]
+fn test_a_model_whose_node_is_not_yet_set_waits_to_be_listed() {
+    let bedroom = Bedroom::new();
+    bedroom.memory.u32(MEOWTH + field::MODEL_DRAWN, &[0]);
+    let memory: Rc<dyn Memory> = bedroom.memory.clone();
+    let reader = SunFieldReader::with(
+        memory.clone(),
+        names(&memory),
+        Some(Rc::new(rom())),
+        None,
+        None,
+        SUN_LAYOUT,
+    );
+    reader.track(&bedroom.found);
+    let at = reader.poll().unwrap().expect("the player placed");
+    assert!(!at.settling);
+    assert!(reader.interactables(&at).unwrap().of("people").is_empty());
+    let at = reader.poll().unwrap().expect("the player placed");
+    assert!(at.settling);
+    bedroom.memory.u32(MEOWTH + field::MODEL_DRAWN, &[HOLDER]);
+    let at = reader.poll().unwrap().expect("the player placed");
+    assert_eq!(reader.interactables(&at).unwrap().of("people").len(), 1);
+    let at = reader.poll().unwrap().expect("the player placed");
+    assert!(!at.settling);
 }
 
 /// Three of the seven item actors beside the house were hidden items, and P led the user onto
@@ -1278,13 +1432,11 @@ fn test_a_hidden_item_is_not_listed_though_the_field_builds_it_an_actor() {
         );
     }
     let found = with_heap(&bedroom, &[(BALL, field::ITEM), (hidden, field::ITEM)]);
-    let at = bedroom
-        .listed(Some(rom()), Some(&found), true, &[])
-        .unwrap();
+    let at = bedroom.listed(Some(rom()), Some(&found)).unwrap();
     let cells: Vec<(i64, i64)> = at.of("items").iter().map(|item| item.cell).collect();
     assert_eq!(cells, [(48, 62)]);
     let at = bedroom
-        .listed_hidden(Some(rom()), Some(&found), true, &[], "all")
+        .listed_hidden(Some(rom()), Some(&found), "all")
         .unwrap();
     let mut items: Vec<((i64, i64), String, i64)> = at
         .of("items")
@@ -1299,58 +1451,6 @@ fn test_a_hidden_item_is_not_listed_though_the_field_builds_it_an_actor() {
             ((48, 62), "item ball".to_string(), 4)
         ]
     );
-}
-
-/// Of Route 1's twelve steps one was armed, and walking at it started its scene (spike 317).
-#[test]
-fn test_only_a_step_the_field_has_armed_is_listed_and_p_steps_round_it() {
-    let bedroom = Bedroom::new();
-    let (armed, idle) = (0x30372F00, 0x3037B068);
-    for (actor, (x, z), on) in [(armed, (47.5, 60.5), 1), (idle, (44.5, 62.5), 0)] {
-        bedroom.memory.u32(actor, &[bedroom.vtables[field::STEP]]);
-        bedroom.memory.u32(actor + field::ARMED, &[on]);
-        floats(
-            &bedroom.memory,
-            actor + field::ACTOR_X,
-            &[x * C, 1.0, z * C],
-        );
-    }
-    let step = Record {
-        number: 0x7738,
-        ..record(
-            47.5 * C,
-            60.5 * C,
-            Some(Shape {
-                west: 47.1 * C,
-                north: 60.1 * C,
-                east: 48.9 * C,
-                south: 60.9 * C,
-            }),
-        )
-    };
-    let unarmed = Record {
-        number: 0x773B,
-        ..record(44.5 * C, 62.5 * C, None)
-    };
-    let mut zones_rom = rom();
-    zones_rom
-        .areas
-        .get_mut(&AREA)
-        .expect("the bedroom's area")
-        .steps = vec![vec![step, unarmed]];
-    let found = with_heap(&bedroom, &[(armed, field::STEP), (idle, field::STEP)]);
-    let at = bedroom
-        .listed(Some(zones_rom), Some(&found), true, &[])
-        .unwrap();
-    let spots: Vec<_> = at
-        .of("signs")
-        .into_iter()
-        .filter(|item| item.kind == "scene spot")
-        .collect();
-    let placed: Vec<((i64, i64), (i64, i64))> =
-        spots.iter().map(|item| (item.cell, item.size)).collect();
-    assert_eq!(placed, [((47, 60), (2, 1))]);
-    assert_eq!(spots[0].place_kind(), Some(TRIGGER_SOURCE));
 }
 
 /// A prop in a collision group at a cell's centre: a box if `values` are a box's twelve
@@ -1439,7 +1539,7 @@ fn test_someone_whose_shapes_are_in_no_group_has_left_and_is_not_listed() {
     let bedroom = Bedroom::new();
     let people = |found: &Found| -> Vec<String> {
         let at = bedroom
-            .listed(Some(rom()), Some(found), false, &[])
+            .listed(Some(rom()), Some(found))
             .expect("the field up");
         at.of("people")
             .iter()
@@ -1461,6 +1561,63 @@ fn test_someone_whose_shapes_are_in_no_group_has_left_and_is_not_listed() {
         &[40.0, 150.0],
     );
     assert_eq!(people(&found), ["person"]);
+}
+
+/// Sun loads a person's model only near the player, and a Pokémon Center's nurse not at all as
+/// the game loads in it (us_pokemon_center_pathfinding_glitch): listed where the area places
+/// someone drawn as them with something to say, in range to be talked to; not the starters the
+/// living room places for a scene, with nothing to say (sun_kukui_research_lab).
+#[test]
+fn test_someone_placed_whose_model_is_not_loaded_is_listed_where_they_can_be_talked_to() {
+    let bedroom = Bedroom::new();
+    let memory = &bedroom.memory;
+    let (holder, node) = (HOLDER + 0x10, NODE + 0x10);
+    memory.u32(FREE + field::MODEL_NODE, &[0x3096D9DC]);
+    floats(
+        memory,
+        FREE + SUN_LAYOUT.model_place,
+        &[44.5 * C, 1.0, 57.5 * C],
+    );
+    memory.u32(FREE + field::MODEL_CODE, &[0x42]);
+    memory.u32(FREE + field::MODEL_DRAWN, &[holder]);
+    memory.u32(holder + field::HOLDER_NODE, &[node]);
+    memory.u32(node + field::NODE_VISIBLE, &[1]);
+    // Meowth's body shows which group is the bodies'; the nurse's range is another's.
+    prop(
+        &bedroom,
+        BODY,
+        BODY_SHAPE,
+        BODIES,
+        (46.5, 60.5),
+        &[40.0, 150.0],
+    );
+    prop(
+        &bedroom,
+        TALK,
+        TALK_SHAPE,
+        RANGES,
+        (44.5, 57.5),
+        &[160.0, 150.0],
+    );
+    let found = with_heap(&bedroom, &[(BODY, field::PROP), (TALK, field::PROP)]);
+
+    let people = |script: i64| -> Vec<i64> {
+        let nurse = Record {
+            zone: Some(BEDROOM),
+            script,
+            code: 0x42,
+            ..record(44.5 * C, 57.5 * C, None)
+        };
+        let at = bedroom
+            .listed(Some(rom_placing(vec![nurse])), Some(&found))
+            .expect("the field up");
+        let mut codes: Vec<i64> = at.of("people").iter().map(|item| item.code).collect();
+        codes.sort();
+        codes
+    };
+
+    assert_eq!(people(5030), [0x42, 0x77]);
+    assert_eq!(people(0), [0x77]);
 }
 
 /// Taken as solid, every group walled the user in at their own door and sent them round Route
@@ -1580,7 +1737,6 @@ fn test_a_camera_given_no_angle_yet_keeps_the_compass_as_it_was() {
         Some(Rc::new(rom())),
         None,
         None,
-        None,
         SUN_LAYOUT,
     );
     reader.track(&found);
@@ -1617,7 +1773,6 @@ fn test_the_first_angle_read_takes_the_nearest_quarter() {
         Some(Rc::new(rom())),
         None,
         None,
-        None,
         SUN_LAYOUT,
     );
     reader.track(&found);
@@ -1636,7 +1791,6 @@ fn test_walking_into_another_zone_of_the_area_is_not_a_warp() {
         memory.clone(),
         names(&memory),
         Some(Rc::new(rom())),
-        None,
         None,
         None,
         SUN_LAYOUT,
@@ -1708,6 +1862,38 @@ fn test_a_beat_waiting_for_a_zone_comes_as_the_field_arrives_there() {
     );
 }
 
+/// Out of Kukui's lab the navigation keys went unanswered for seconds: the navigator held
+/// each while the field was unsure who is drawn, and Sun's profile never pressed one again.
+///
+/// Python stands in for the navigator's `held` and `press`, which Rust cannot: here the key is
+/// held while Meowth's node is not set, and said at the first `poll_renames` once it is.
+#[test]
+fn test_a_key_held_for_the_zone_to_settle_is_pressed_again_at_the_next_poll() {
+    let bedroom = Bedroom::new();
+    bedroom.memory.u32(MEOWTH + field::MODEL_DRAWN, &[0]);
+    let memory: Rc<dyn Memory> = bedroom.memory.clone();
+    let profile = SunProfile::with(
+        memory.clone(),
+        names(&memory),
+        Rc::new(Speech::plain(bedroom.recorder.clone())),
+        silent(),
+        Options {
+            zones: Some(Rc::new(rom())),
+            ..Options::default()
+        },
+    );
+    profile.track(&bedroom.found).unwrap();
+    profile.poll_field().unwrap();
+    profile.press("l").unwrap();
+    assert!(profile.navigator.borrow().held().is_some());
+    bedroom.memory.u32(MEOWTH + field::MODEL_DRAWN, &[HOLDER]);
+    profile.poll_field().unwrap();
+    let said = bedroom.recorder.spoken().len();
+    profile.poll_renames().unwrap();
+    assert!(profile.navigator.borrow().held().is_none());
+    assert!(bedroom.recorder.spoken().len() > said);
+}
+
 /// Sun's player walks anywhere, a body a cell and a half across: counted as leaving the way,
 /// every step a cell off it found a new one and said it (sun_6.ctm, 2026-09-26).
 #[test]
@@ -1764,7 +1950,6 @@ fn test_the_field_is_not_up_until_the_player_is_placed_in_the_area_loaded() {
         Some(Rc::new(rom())),
         None,
         None,
-        None,
         SUN_LAYOUT,
     );
     reader.track(&bedroom.found);
@@ -1787,11 +1972,11 @@ fn test_the_field_is_not_up_until_the_player_is_placed_in_the_area_loaded() {
 #[test]
 fn test_a_thing_is_the_same_thing_from_either_zone_of_its_area() {
     let bedroom = Bedroom::new();
-    let before = bedroom.listed(Some(rom()), None, false, &[]);
+    let before = bedroom.listed(Some(rom()), None);
     bedroom
         .memory
         .u16(FIELDMAP + field::FIELD_ZONE, LIVING_ROOM);
-    let after = bedroom.listed(Some(rom()), None, false, &[]);
+    let after = bedroom.listed(Some(rom()), None);
     let (before, after) = (before.unwrap(), after.unwrap());
     let keys = |at: &Field| -> Vec<_> { at.of("exits").iter().map(|item| item.key()).collect() };
     assert_eq!(keys(&before), keys(&after));
@@ -1825,7 +2010,6 @@ fn test_things_of_the_area_s_other_zones_are_kept_until_their_own_zone_has_them_
         memory.clone(),
         names(&memory),
         Some(Rc::new(rom())),
-        None,
         None,
         None,
         SUN_LAYOUT,
@@ -1898,9 +2082,7 @@ fn test_an_exit_of_a_zone_the_player_has_not_been_in_is_listed_from_the_rom() {
             .map(|(&at, name)| (at, name.clone()))
             .collect(),
     );
-    let at = bedroom
-        .listed(Some(rom()), Some(&found), false, &[])
-        .unwrap();
+    let at = bedroom.listed(Some(rom()), Some(&found)).unwrap();
     let exits: Vec<_> = at
         .of("exits")
         .iter()
@@ -1941,9 +2123,7 @@ fn test_indoors_only_the_player_s_own_zone_is_listed() {
             .map(|(&at, name)| (at, name.clone()))
             .collect(),
     );
-    let at = bedroom
-        .listed(Some(indoors), Some(&found), false, &[])
-        .unwrap();
+    let at = bedroom.listed(Some(indoors), Some(&found)).unwrap();
     assert!(at.of("exits").is_empty());
 }
 
@@ -2007,8 +2187,13 @@ fn test_adjacent_records_to_one_destination_are_one_exit() {
             zone: Some(41),
             ..exit((12, 10), 4)
         },
+        Interactable {
+            height: Some(120.0),
+            ..exit((11, 10), 5)
+        },
     ]);
-    assert_eq!(grouped.len(), 3);
+    assert_eq!(grouped.len(), 4);
+    assert!(grouped.iter().any(|item| item.source == 5));
     assert_eq!(
         (grouped[0].cell, grouped[0].size, grouped[0].source),
         ((10, 10), (2, 1), 1)

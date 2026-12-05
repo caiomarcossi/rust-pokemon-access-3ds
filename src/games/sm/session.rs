@@ -1,6 +1,6 @@
-//! Sun and Moon put together for the runtime: its readers, read to the byte and only in the small
-//! allocations (ADR-0035), its heaps walked for a whole sweep and watched between walks (spike 123),
-//! and its own words out of the player's ROM.
+//! Sun and Moon put together for the runtime: its readers, read to the byte (ADR-0035), its heaps
+//! walked for a whole sweep and watched between walks, sweeping only the small allocations (spike
+//! 123), and its own words out of the player's ROM.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,21 +20,21 @@ use crate::core::words::{self, Words};
 use crate::games::common::scenes;
 use crate::games::common::session::{Profile, Session, Setup};
 use crate::games::sm::gametext::SunGameText;
-use crate::games::sm::heaps::Blocks;
 use crate::games::sm::profile::{Options, REQUIRED, STAT_NAMES, SunProfile, heap_classes};
 use crate::games::sm::text::SunText;
 use crate::games::sm::walls::SunWalls;
 use crate::games::sm::zones::SunZones;
-use crate::games::sm::{SunMoon, apps, field, heaps, langselect, lyt, savedata, shop, summary};
+use crate::games::sm::{
+    SunMoon, apps, bag, field, heaps, langselect, lyt, savedata, shop, summary,
+};
 use crate::py::{PySet, Result};
 
 /// The RomFS file where the executable names what it exports (`pa3ds.core.cro`).
 pub const CRS: &str = "static.crs";
 
 /// Sun, read to the byte, never a page around what is asked for: in Sun the byte after an
-/// object may be the GPU's, and reading that took the emulator down (`games.sm.heaps`). A poll's
-/// reads are fetched together at the next poll of its kind, kept to the small blocks that may be
-/// read now.
+/// object may be the GPU's, and reading that took Azahars before 2127.0 down (`games.sm.heaps`).
+/// A poll's reads are fetched together at the next poll of its kind.
 pub fn start(
     game: &SunMoon,
     rpc: Rc<dyn Rpc>,
@@ -58,21 +58,16 @@ pub fn start(
         |image, _language| cro::exports(&image.read(CRS)?),
         "the save's language is not read",
     )?;
+    let exports = exports.unwrap_or_default();
     let raw: Rc<dyn Memory> = Rc::new(RpcMemory::new(rpc.clone()));
     let save = savedata::SaveLanguage::new(
         raw.clone(),
-        Rc::new(ClassNames::new(raw, CODE_SPAN)),
-        &exports.unwrap_or_default(),
+        Rc::new(ClassNames::new(raw.clone(), CODE_SPAN)),
+        &exports,
         game.layout,
     );
     let live = Rc::new(heaps::SmallBlocks::new());
-    let exact = Rc::new(ExactCache::new(
-        rpc.clone(),
-        Some({
-            let live = live.clone();
-            Rc::new(move |address, size| live.may_read(address, size))
-        }),
-    ));
+    let exact = Rc::new(ExactCache::new(rpc.clone()));
     // The whole span code can be in, not what the executable was at the start: an app's classes
     // are in a module it loads later, as the language choice's are (0x006b2700).
     let names = Rc::new(ClassNames::new(exact.clone(), CODE_SPAN));
@@ -88,6 +83,10 @@ pub fn start(
                         shop::ITEM_NAMES,
                         STAT_NAMES.0,
                         summary::TYPE_NAMES,
+                        summary::MOVE_NAMES,
+                        summary::MOVE_DESCRIPTIONS,
+                        bag::POCKET_NAMES,
+                        bag::BATTLE_POCKET_NAMES,
                     ],
                 )
             },
@@ -144,8 +143,10 @@ pub fn start(
     // reads its pointers only inside a small block the last walk found (spike 113). The running
     // process is in heap 6, two small blocks (`sm.apps`, spike 116).
     //
-    // `DIALOGUE_HEAPS | field.HEAPS | {apps.HEAP}` is a set, read in the order Python iterates it.
+    // `DIALOGUE_HEAPS | NAME_ENTRY_HEAPS | field.HEAPS | {apps.HEAP}` is a set, read in the order
+    // Python iterates it.
     let wanted: Vec<i64> = PySet::of(heaps::DIALOGUE_HEAPS)
+        .union(&PySet::of(heaps::NAME_ENTRY_HEAPS))
         .union(&PySet::of(field::HEAPS))
         .union(&PySet::of([apps::HEAP]))
         .iter()
@@ -162,7 +163,7 @@ pub fn start(
     // Watched as ORAS's are, the look after an allocation, keeping to the heaps under the walk's
     // and to their small blocks, read to the byte: its 170 heads, a read each, in one pipelined
     // burst (spike 123). Made ahead of `walk`, which forgets in it; nothing is read in making it.
-    let watched = Rc::new(ExactCache::new(rpc.clone(), None));
+    let watched = Rc::new(ExactCache::new(rpc.clone()));
     let watch = Rc::new(RefCell::new(Heaps::with(
         watched.clone() as Rc<dyn Memory>,
         heaps::HEAD,
@@ -187,16 +188,12 @@ pub fn start(
         })
     };
 
-    let blocks: Blocks = {
-        let live = live.clone();
-        Rc::new(move || live.spans())
-    };
     let line: scenes::Lines = {
         let game_text = game_text.clone();
         Rc::new(
             move |archive: &str, file: i64, number: i64| match &game_text {
-                Some(game_text) if archive == "story" => game_text.story(file, number),
-                _ => Ok(None),
+                None => Ok(None),
+                Some(game_text) => game_text.line(archive, file, number),
             },
         )
     };
@@ -240,7 +237,6 @@ pub fn start(
             zones,
             named: Some(named),
             keys: Some(setup.keys.clone()),
-            blocks: Some(blocks),
             walls: walls.map(|walls| walls as Rc<dyn field::Walls>),
             phases: Some(exact.clone() as Rc<dyn Cache>),
             read_each: Some({
@@ -254,14 +250,15 @@ pub fn start(
             hidden_items: Some(setup.tables.extras.hidden_items.clone()),
             tones: setup.tones.clone(),
             types,
+            game_manager: exports.get(savedata::INSTANCE).copied(),
+            now: Some(raw),
         },
     ));
 
     let small_block = {
         let live = live.clone();
         move |block: Block| {
-            // A block owed another sweep may have been taken over since by one that may not be
-            // read.
+            // A block owed another sweep may have been taken over since by a larger one, not swept.
             let span = heaps::to_sweep(block);
             span.filter(|&span| live.holds(span))
         }

@@ -112,8 +112,8 @@ pub const ROW_MUSIC: i64 = 0x00;
 pub const ROW_STORY: i64 = 0x0C;
 /// An area's file of zone scripts, 'ZS', counted from its events (`zones.AREA_FILES`).
 pub const SCRIPTS: i64 = 7;
-/// A sign's kind (`zones.THING_KIND`) for a building's or a place's sign, beside 0x0e a route's
-/// and 0x15 a board of tips.
+/// A sign's kind (`zones.THING_KIND`) for a building's or a place's sign, beside a route's, a
+/// town's, a direction sign and the others (`zones.SIGNS`).
 pub const PLATE: i64 = 0x12;
 /// Cells a Pokémon Center's mark, a facility's mark and a plate may be from the door they name.
 /// The plates measured stand 5.4 to 15.8 cells from their doors, the next door 2.4 to 13 times as
@@ -169,15 +169,34 @@ pub struct SunGameText {
     /// A `frozenset` only tested.
     pub door_signs: HashSet<Slot>,
     pub text: Option<StoryText>,
+    /// The system text, read a file as it is asked for: Kukui's call is file 34.
+    pub system: Option<StoryText>,
+    /// The species' names by national number (`SPECIES`).
+    pub species: Vec<String>,
 }
 
 impl SunGameText {
-    /// A line of the story text by its file and number, as the ROM has it: what a scene
-    /// follows (`games.common.scenes`).
-    pub fn story(&self, file: i64, number: i64) -> Result<Option<Vec<u8>>> {
-        match &self.text {
+    /// What the game calls a species, by its national number, or None for none.
+    pub fn species_name(&self, number: i64) -> Option<String> {
+        if 0 < number && number < self.species.len() as i64 {
+            Some(self.species[number as usize].clone()).filter(|name| !name.is_empty())
+        } else {
+            None
+        }
+    }
+
+    /// A line by its file and number, as the ROM has it, of the story text (`story`) or of
+    /// the system text (`text`): what a scene follows (`games.common.scenes`), on the field or
+    /// in Kukui's call.
+    pub fn line(&self, archive: &str, file: i64, number: i64) -> Result<Option<Vec<u8>>> {
+        let lines = match archive {
+            "story" => self.text.as_ref(),
+            "text" => self.system.as_ref(),
+            _ => None,
+        };
+        match lines {
             None => Ok(None),
-            Some(text) => text.raw(file, Some(number)),
+            Some(lines) => lines.raw(file, Some(number)),
         }
     }
 
@@ -275,6 +294,8 @@ impl SunGameText {
             places,
             door_signs,
             text: Some(text.text),
+            system: Some(Story::new(texts, zones).text),
+            species,
         })
     }
 }
@@ -320,7 +341,7 @@ impl StoryText {
     }
 }
 
-/// The story text, its files read as they are asked for.
+/// The story text, or the system text, its files read as they are asked for.
 struct Story<'a> {
     text: StoryText,
     zones: &'a SunZones,
@@ -587,6 +608,8 @@ fn signs_and_things(
                     continue;
                 };
                 let slot = (zone, place_of(FURNITURE_SOURCE, record.x, record.z)?);
+                // A sign of no line of the signs' file says its zone's own, as the Battle Tree's
+                // board, "Welcome to the Battle Tree!".
                 if record.script == 0 && sm_zones::SIGNS.contains(&record.kind) {
                     let line = found.line(record.code, Some(1))?;
                     let said = text.line(signs_file, line)?;
@@ -596,13 +619,21 @@ fn signs_and_things(
                             record: record.clone(),
                             said,
                         });
+                        continue;
                     }
-                    continue;
                 }
                 let line = found.line(record.code, None)?;
-                let sentence = sentence(text.of_zone(record.zone, line)?.as_deref());
-                if let Some(sentence) = sentence {
-                    things.entry(slot).or_insert(sentence);
+                let said = text.of_zone(record.zone, line)?;
+                // Anything else is named only where its words are a board's, a name over a
+                // slogan: a sentence named nothing, "It's Cosmog's bed..." in Kukui's lab
+                // (sun_kukui_research_lab_2), and the list says "object".
+                let name = if sm_zones::SIGNS.contains(&record.kind) {
+                    sentence(said.as_deref())
+                } else {
+                    board(said.as_deref())
+                };
+                if let Some(name) = name {
+                    things.entry(slot).or_insert(name);
                 }
             }
         }
@@ -628,6 +659,28 @@ pub(crate) fn signs_named(signs: &[Sign]) -> Result<Vec<(Slot, String)>> {
         }
     }
     Ok(out)
+}
+
+/// A board's name: its first line where the next is a slogan in quotation marks, as a
+/// building's board has, "Hau'oli Police Station" over "“Keep our roads safe!”" (`_sentence`);
+/// None for anything else.
+pub(crate) fn board(said: Option<&str>) -> Option<String> {
+    let lines: Vec<&str> = said
+        .unwrap_or("")
+        .split('\n')
+        .map(py::strip)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() > 1
+        && lines[1]
+            .chars()
+            .next()
+            .is_some_and(|opening| OPENING.contains(opening))
+        && sentence_match(&lines[0].chars().collect::<Vec<char>>()).is_none()
+    {
+        return sentence(said);
+    }
+    None
 }
 
 /// What a thing is called by what it says: its first sentence, its lines run together, or

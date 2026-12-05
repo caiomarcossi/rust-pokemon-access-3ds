@@ -1,0 +1,396 @@
+//! The Bag's cursor source in Sun and the Ultra games: the item under its cursor and its pocket,
+//! from the Bag's own frame (spike 325, us_bag).
+//!
+//! pa3ds found the Bag's cursor by where its pane is drawn and said the row's words; the top screen's
+//! pocket, count and description were the details, so a quick move said the item left's words with
+//! the next one's name ("Paralyze Heal" moving onto Potion), and the pocket and the money came with
+//! every item of a pocket just turned to ("Items MONEY $36,112, times 11 ..."). The Bag keeps what it
+//! has chosen (spike 325's `objects` over us_bag, a quarter second a sample, both fields changing the
+//! sample the cursor or the pocket did):
+//!
+//! ```text
+//! app::bag::BagProc   +0x54 -> app::bag::BagFrame
+//! app::bag::BagFrame  +0x64 u16 the item under the cursor, its number in the item names
+//!                           (system text file 36, Sun's numbering): 17 Potion, 22 Paralyze
+//!                           Heal, 4 Poké Ball, 933 the Z-Power Ring
+//!                     +0x6c u32 the pocket: 1 Medicine, 2 Items, 3 TMs, 4 Berries, 5 Key Items,
+//!                           6 Free Space
+//! ```
+//!
+//! Sun's are the same fields, measured over sun_bag (2026-12-01), but for the pocket's number, one
+//! less: 0 Medicine to 5 Free Space (`sm.VersionLayout.bag_medicine`). Read as Ultra Sun's, Sun's
+//! Items was named Medicine and Medicine not at all, and "Items MONEY $35,366" came with every item.
+//!
+//! The pockets' names are system text file 2, Medicine, Items, Z-Crystals, TMs, Berries, Key Items,
+//! Free Space (and the Ultra games' Rotom Powers), in another order than the frame numbers them; a
+//! pocket not seen is not named (`POCKET_LINES`).
+//!
+//! **A battle's Bag** is the same frame, which the battle builds in its own Bag mode, no `BagProc`
+//! running: the battle loads the Bag's module and its draw is among the UI views (us_battle_bag,
+//! spike 325's view list, a quarter second a sample, 2026-12-01):
+//!
+//! ```text
+//!     app::bag::BagDraw   +0xb8 (from the view list's pointer, 4 bytes into the draw)
+//!                               -> 0x18 into its app::bag::BagFrame
+//!     app::bag::BagFrame  +0x28 -> its setup, whose first byte is 2 in a battle (the decompile's
+//!                               pocket tables, Bag module +0xd058)
+//!                         +0x6c u32 the battle's pocket: Ultra Sun's 1 HP/PP Restore, 2 Status
+//!                               Restore, 3 Poké Balls, 4 Battle Items, each as the pocket turned;
+//!                               Sun's one less, its battle pockets one fewer
+//!                               (`item::GetBattlePocketID`; Kukui's tutorial), as its field ones
+//!                         +0x64 0 all through: the item is the row's words alone
+//!                         +0xd4 u32 a pocket, its count of items: 1, 2, 2 and 0, as shown
+//! ```
+//!
+//! Its pockets are pictures, named in the battle's own text, system text file 12, lines 53 to 56
+//! (`BATTLE_POCKET_LINES`), the same in both games.
+//!
+//! The frame's choice is read as the poll comes to it, after the list's words: a poll's reads are
+//! fetched together as it begins, in no order, and one fetch read the pocket a frame before the
+//! game wrote it and the row after, "Poké Ball" said before its pocket, "Poké Balls" (us_battle_bag
+//! at 136.42 s, and again at 146.87 s; sun_kukui_catching_tutorial). The game writes the pocket and
+//! the rows in one frame: sampled every 0.2 ms over us_battle_bag's turns, nothing in the frame or
+//! its draw changes before the pocket does (2026-12-02).
+//!
+//! Bound by:
+//! - ADR-0043: a screen's cursor is read from its own objects, its details said once the screen
+//!   names its item.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use indexmap::IndexMap;
+
+use crate::core::binary::{u16, u32};
+use crate::core::memory::Memory;
+use crate::core::rtti::ClassNames;
+use crate::games::common::cursors::shared::{CursorItem, CursorPoll};
+use crate::games::sm::heaps::readable;
+use crate::games::sm::moved::{Word, Words};
+use crate::games::sm::text::SunText;
+use crate::py::Result;
+
+pub const PROCESS: &str = "N3app3bag7BagProcE";
+pub const FRAME: &str = "N3app3bag8BagFrameE";
+/// System text file 2, the pockets' names (Sun's numbering).
+pub const POCKET_NAMES: i64 = 2;
+/// The pane a TM's type icon (`summary.ICON`) hangs from on the Bag's top screen (us_party).
+pub const TM_TYPE: &str = "Parts_WazaType";
+/// The pane a TM's category icon (`summary.CATEGORY_ICON`) hangs from there.
+pub const TM_CATEGORY: &str = "Parts_WazaBunrui";
+/// The frame's pocket, counted from Medicine's, -> its name's line in `POCKET_NAMES`, each seen
+/// in us_bag and sun_bag.
+pub const POCKET_LINES: [(i64, i64); 6] = [(0, 0), (1, 1), (2, 3), (3, 4), (4, 5), (5, 6)];
+pub const VIEW: &str = "N3app3bag7BagDrawE";
+/// Where the Bag's view keeps its frame, a pointer `FRAME_LISTENER` bytes into it.
+pub const VIEW_FRAME: i64 = 0xB8;
+pub const FRAME_LISTENER: i64 = 0x18;
+/// The frame's `app::bag::BagDraw`, and the draw's byte set from Y's pick-up to the drop, which
+/// its list's own cursor stays on as the list shifts round it (both decompiles, Bag +0x42c8 in Sun;
+/// sun_bag, 1 through each of its three carries, the carried item's number beside it).
+pub const DRAW: i64 = 0x70;
+pub const CARRYING: i64 = 0xD4;
+/// Each pocket's count of items, a word a pocket by the frame's number (the decompile's pocket
+/// tables; 1, 2, 2 and 0 over us_battle_bag's pockets, as shown).
+pub const COUNTS: i64 = 0xD4;
+pub const SETUP: i64 = 0x28;
+/// The first byte of the frame's setup in a battle's Bag.
+pub const BATTLE_MODE: u8 = 2;
+/// System text file 12, the battle's own words.
+pub const BATTLE_POCKET_NAMES: i64 = 12;
+/// A battle's pocket, counted from HP/PP Restore's, -> its name's line in `BATTLE_POCKET_NAMES`,
+/// each seen in us_battle_bag.
+pub const BATTLE_POCKET_LINES: [(i64, i64); 4] = [(0, 53), (1, 54), (2, 55), (3, 56)];
+/// The frame's `app::bag::BagPokemon`, the party's plates beside the list (`plate`).
+pub const PLATES: i64 = 0x7C;
+pub const PLATES_CLASS: &str = "N3app3bag10BagPokemonE";
+/// The plates' party, an `App::PokeList::IntermediateData`; the plate under their cursor, a
+/// u16, 6 for none; and a byte, 1 while the keys choose a plate (both decompiles: Bag +0xc0e4 moves
+/// the cursor, +0xde4 takes the keys only so).
+pub const PLATE_PARTY: i64 = 0x8C;
+pub const PLATE: i64 = 0x1C6;
+pub const CHOOSING: i64 = 0x1CA;
+pub const KEYS: u8 = 1;
+pub const PARTY_SIZE: i64 = 6;
+/// The IntermediateData: a `pml::PokeParty` at +0x00, or another at +0x04, or in a battle its
+/// party at +0x08 and six PokemonParams from +0x0c (`GetPokeConst`); a PokeParty's first words are
+/// its six PokemonParams.
+pub const PARTY_DATA: i64 = 0x24;
+pub const BATTLE_PARTY: i64 = 0x08;
+pub const BATTLE_MEMBERS: i64 = 0x0C;
+/// A plate's pane, `PartsPoke_00` to `PartsPoke_05` by its number: the one chosen shows its
+/// Pokémon's name, level and HP, the others their level (us_bag).
+pub const PLATE_PANE: &str = "PartsPoke_";
+
+/// `lines.get(pocket)`.
+fn pocket_line(lines: &[(i64, i64)], pocket: i64) -> Option<i64> {
+    lines
+        .iter()
+        .find(|&&(frame, _)| frame == pocket)
+        .map(|&(_, line)| line)
+}
+
+/// The name of the item the Bag's frame says its list's cursor is on, and of its pocket as it
+/// changes, while the Bag runs.
+pub struct BagSource {
+    memory: Rc<dyn Memory>,
+    now: Rc<dyn Memory>,
+    names: Rc<ClassNames>,
+    text: Option<Rc<SunText>>,
+    items: i64,
+    process: Rc<dyn Fn() -> Option<i64>>,
+    view: Rc<dyn Fn() -> i64>,
+    frame: Option<(i64, i64, i64)>,
+    medicine: i64,
+    /// The list's cursor: the one whose words named the item the frame had chosen. Sun's
+    /// cursors mark no menu rows (`CursorPoll.rows`), as gen 6's Bag finds its list's by.
+    cursor: Option<i64>,
+    /// The cursors' items last said: opened from the party, the Bag's list said its first
+    /// item the poll before its process was named and then stood still, and its pocket was
+    /// unsaid, its name said with the details, until the cursor moved (us_party).
+    seen: Vec<CursorItem>,
+    /// Python's `_pocket`, the frame's number, beside the public `pocket`, its name.
+    pocket_number: Option<i64>,
+    /// The name of the pocket open, while the frame names it: the Bag's title.
+    pub pocket: Option<String>,
+    /// The frame, as the last poll found it.
+    at: Option<i64>,
+    /// Whether the last poll found the frame by the Bag's view, no Bag process running.
+    viewed: bool,
+    /// The layouts of the Bag's list, its cursor's, while the Bag is up: its rows are the
+    /// cursor's to say. Its next row coming into view as a pocket turned was said as words come
+    /// on screen, "Status Restore, Paralyze Heal, Antidote" (us_battle_bag), "Paralyze Heal
+    /// Lumiose Galette" (sun_bag). A set only tested.
+    pub lists: HashSet<i64>,
+    /// The layouts of a battle's Bag's list while its pocket is empty, which then shows its
+    /// empty word with no cursor over it. A set only tested and subtracted from.
+    pub empty: HashSet<i64>,
+}
+
+impl BagSource {
+    /// `process` is the running process and `view` the Bag's view the chains last found, or
+    /// 0; `frame` the version's (process -> frame, item, pocket) offsets, None where they are
+    /// not measured, and `medicine` its number for the first pocket; `items` the item names'
+    /// file. `now` reads the frame's choice as asked, where `memory` may answer from reads
+    /// fetched as the poll began. Python's `view` defaults to `lambda: 0`, and `now` to None.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        memory: Rc<dyn Memory>,
+        names: Rc<ClassNames>,
+        text: Option<Rc<SunText>>,
+        items: i64,
+        process: Rc<dyn Fn() -> Option<i64>>,
+        frame: Option<(i64, i64, i64)>,
+        medicine: i64,
+        view: Rc<dyn Fn() -> i64>,
+        now: Option<Rc<dyn Memory>>,
+    ) -> Self {
+        BagSource {
+            now: now.unwrap_or_else(|| memory.clone()),
+            memory,
+            names,
+            text,
+            items,
+            process,
+            view,
+            frame,
+            medicine,
+            cursor: None,
+            seen: Vec::new(),
+            pocket_number: None,
+            pocket: None,
+            at: None,
+            viewed: false,
+            lists: HashSet::new(),
+            empty: HashSet::new(),
+        }
+    }
+
+    /// Every tick: the item and pocket the frame the last poll found has chosen
+    /// (`moved.Moved`).
+    pub fn words(&self) -> Result<Words> {
+        let (Some(at), Some((_at, item_at, pocket_at))) = (self.at, self.frame) else {
+            return Ok(Words::new());
+        };
+        Ok(Words::from([(
+            at,
+            Word::Bytes(self.memory.read(at + item_at, pocket_at + 4 - item_at)?),
+        )]))
+    }
+
+    /// Whether the Bag has an item picked up with Y, by its draw's own byte, of the frame the
+    /// last poll found (`common.bag_sort`).
+    pub fn carrying(&self) -> Result<bool> {
+        let draw = match self.at {
+            Some(at) => u32(&self.memory.read(at + DRAW, 4)?, 0)?,
+            None => 0,
+        };
+        Ok(readable(draw + CARRYING, 1) && self.memory.read(draw + CARRYING, 1)? == [1])
+    }
+
+    /// The list's cursor -> the name of the item the Bag has chosen, and the pocket's name
+    /// where it has changed, from the poll the list's cursor is first known, or in a battle's
+    /// Bag, which names no item, from the poll it is found; nothing while the Bag is not up or
+    /// a pocket is empty.
+    pub fn poll(
+        &mut self,
+        cursors: &CursorPoll,
+    ) -> Result<(IndexMap<i64, String>, Option<String>)> {
+        if !cursors.items.is_empty() {
+            self.seen = cursors.items.clone();
+        }
+        self.lists = HashSet::new();
+        self.empty = HashSet::new();
+        let frame = self.frame_at()?;
+        self.at = frame;
+        let (Some(frame), Some(text), Some((_at, item_at, pocket_at))) =
+            (frame, self.text.clone(), self.frame)
+        else {
+            self.cursor = None;
+            self.pocket_number = None;
+            self.pocket = None;
+            return Ok((IndexMap::new(), None));
+        };
+        let data = self.now.read(frame + item_at, pocket_at + 4 - item_at)?;
+        let (number, pocket) = (u16(&data, 0)?, u32(&data, pocket_at - item_at)?);
+        let name = if number != 0 {
+            text.line(self.items, number)
+        } else {
+            None
+        };
+        for item in &self.seen {
+            if let Some(name) = &name
+                && item
+                    .pieces
+                    .iter()
+                    .any(|piece| piece.text.contains(name.as_str()))
+            {
+                self.cursor = Some(item.cursor);
+            }
+        }
+        let battle = self.battle(frame)?;
+        if self.cursor.is_none() && !battle {
+            return Ok((IndexMap::new(), None));
+        }
+        // ponytail: the list's layout is its cursor's last; a battle's Bag, naming no item to
+        // tell its cursor by, takes every cursor's, and one opened on an empty pocket has had
+        // none, and says only the pocket's name.
+        self.lists = self
+            .seen
+            .iter()
+            .filter(|item| self.cursor.is_none_or(|cursor| cursor == item.cursor))
+            .flat_map(|item| item.pieces.iter().map(|piece| piece.root))
+            .collect();
+        let counted = frame + COUNTS + 4 * pocket;
+        if battle && readable(counted, 4) && u32(&self.memory.read(counted, 4)?, 0)? == 0 {
+            self.empty = self.lists.clone();
+        }
+        let mut title = None;
+        if Some(pocket) != self.pocket_number {
+            self.pocket_number = Some(pocket);
+            let (file, lines): (i64, &[(i64, i64)]) = if battle {
+                (BATTLE_POCKET_NAMES, &BATTLE_POCKET_LINES)
+            } else {
+                (POCKET_NAMES, &POCKET_LINES)
+            };
+            let line = pocket_line(lines, pocket - self.medicine);
+            self.pocket = line.and_then(|line| text.line(file, line));
+            title = self.pocket.clone();
+        }
+        let chosen = match (name, self.cursor) {
+            (Some(name), Some(cursor)) => IndexMap::from([(cursor, name)]),
+            _ => IndexMap::new(),
+        };
+        Ok((chosen, title))
+    }
+
+    /// The party plate the cursor is on while the Bag asks which Pokémon an item is for, by
+    /// the frame the last poll found: the plates' object, the plate's number and its Pokémon's
+    /// PokemonParam; None otherwise. Its words were never said, the list's layout's rows the
+    /// list cursor's: "Which Pokémon do you want to give this item to?", and then nothing
+    /// (us_bag, filed again with six Pokémon).
+    pub fn plate(&self) -> Result<Option<(i64, i64, i64)>> {
+        let plates = match self.at {
+            Some(at) => u32(&self.memory.read(at + PLATES, 4)?, 0)?,
+            None => 0,
+        };
+        if !readable(plates, CHOOSING + 1)
+            || self.names.of_object(plates)?.as_deref() != Some(PLATES_CLASS)
+        {
+            return Ok(None);
+        }
+        let head = self.memory.read(plates, CHOOSING + 1)?;
+        let (number, data) = (u16(&head, PLATE)?, u32(&head, PLATE_PARTY)?);
+        if head[CHOOSING as usize] != KEYS || number >= PARTY_SIZE || !readable(data, PARTY_DATA) {
+            return Ok(None);
+        }
+        let held = self.memory.read(data, PARTY_DATA)?;
+        let party = match u32(&held, 0)? {
+            0 => u32(&held, 4)?,
+            first => first,
+        };
+        let param = if party != 0 {
+            if readable(party, 4 * PARTY_SIZE) {
+                u32(&self.memory.read(party + 4 * number, 4)?, 0)?
+            } else {
+                0
+            }
+        } else if u32(&held, BATTLE_PARTY)? != 0 {
+            u32(&held, BATTLE_MEMBERS + 4 * number)?
+        } else {
+            0
+        };
+        Ok(if param != 0 {
+            Some((plates, number, param))
+        } else {
+            None
+        })
+    }
+
+    /// The Bag's frame: its process's, or where no Bag process runs, as in a battle, its
+    /// view's (`viewed`).
+    fn frame_at(&mut self) -> Result<Option<i64>> {
+        self.viewed = false;
+        let Some(layout) = self.frame else {
+            return Ok(None);
+        };
+        let process = (self.process)();
+        let frame = match process {
+            Some(process) if self.names.of_object(process)?.as_deref() == Some(PROCESS) => {
+                let at = process + layout.0;
+                if readable(at, 4) {
+                    u32(&self.memory.read(at, 4)?, 0)?
+                } else {
+                    0
+                }
+            }
+            _ => {
+                let view = (self.view)();
+                if view != 0 && self.names.of_object(view)?.as_deref() == Some(VIEW) {
+                    let frame = u32(&self.memory.read(view + VIEW_FRAME, 4)?, 0)? - FRAME_LISTENER;
+                    self.viewed = true;
+                    frame
+                } else {
+                    return Ok(None);
+                }
+            }
+        };
+        Ok(
+            if frame > 0 && self.names.of_object(frame)?.as_deref() == Some(FRAME) {
+                Some(frame)
+            } else {
+                None
+            },
+        )
+    }
+
+    /// Whether the frame, found by its view, is a battle's Bag, by its setup's mode. A frame
+    /// its process holds is the field's, and is not asked.
+    fn battle(&self, frame: i64) -> Result<bool> {
+        if !self.viewed {
+            return Ok(false);
+        }
+        let setup = u32(&self.memory.read(frame + SETUP, 4)?, 0)?;
+        Ok(readable(setup, 1) && self.memory.read(setup, 1)? == [BATTLE_MODE])
+    }
+}

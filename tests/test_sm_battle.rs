@@ -121,14 +121,14 @@ impl Battle {
 
 const TRAYS: i64 = 0x30700000;
 
-/// Lass Madison's tray on Route 1 showed `BG_Ball` and `IconBall_00` and "1" was said after
-/// "You are challenged by Lass Madison!", and she had one Pokémon (spike 318). The player's tray
-/// and the background are not counted.
+/// Hau's tray in Iki Town queued two balls and revealed them one at a time, and two polls
+/// before the second said "1" (sun_iki_town_festival_2): the queue tells both at once, in the
+/// order the tray shuffled them. The player's tray is not counted, nor a tray not shown.
 #[test]
-fn test_a_trainer_s_party_is_the_balls_its_tray_shows_once_they_hold() {
+fn test_a_trainer_s_party_is_the_balls_its_tray_queues_once_they_hold() {
     let memory = FakeMemory::new();
     let classes = FakeClasses::new(memory.clone());
-    let (ball_class, picture) = (classes.add(hp::BALL_CLASS), classes.add(lyt::PICTURE_CLASS));
+    let ball_class = classes.add(hp::BALL_CLASS);
     let fake = FakeLayouts::with_shape(&memory, &classes, SHAPE);
     let (work, root) = fake.screen_with(BOX, true, false);
     fake.project(work, 400.0);
@@ -137,23 +137,23 @@ fn test_a_trainer_s_party_is_the_balls_its_tray_shows_once_they_hold() {
         Rc::new(ClassNames::new(memory.clone(), CODE)),
         fake.layouts.clone(),
     );
-    for (side, tray) in [BOX + 0x1000, BOX + 0x2000].into_iter().enumerate() {
+    let queues: [[i64; 6]; 2] = [[4, 1, 0, -1, -1, -1], [3, 0, -1, -1, -1, -1]];
+    for (side, (tray, queue)) in [BOX + 0x1000, BOX + 0x2000]
+        .into_iter()
+        .zip(queues)
+        .enumerate()
+    {
         let side = side as i64;
         fake.pane(tray, root);
-        let mut names: Vec<Vec<u8>> = vec![b"BG_Ball".to_vec()];
-        names.extend((0..6).map(|n| format!("IconBall_{n:02}").into_bytes()));
-        for (i, name) in names.into_iter().enumerate() {
-            let i = i as i64;
-            let ball = tray + 0x100 * (i + 1);
-            fake.pane_with_vtable(ball, tray, Some(picture));
-            let mut padded = name;
-            padded.resize(16, 0);
-            memory.write(ball + SHAPE.name, &padded);
-            fake.visible(ball, (i <= 3 && i != 2) || (side == 0 && i == 1));
-        }
         memory.u32(TRAYS + side * 0x80, &[ball_class]);
         memory.u32(TRAYS + side * 0x80 + hp::BALL_TRAY, &[tray]);
         memory.u32(TRAYS + side * 0x80 + hp::BALL_SIDE, &[side]);
+        for (i, ball) in queue.into_iter().enumerate() {
+            memory.u32(
+                TRAYS + side * 0x80 + hp::BALL_QUEUE + 4 * i as i64,
+                &[ball & 0xFFFFFFFF],
+            );
+        }
     }
     fake.track().unwrap();
     reader.track([TRAYS, TRAYS + 0x80], false).unwrap();
@@ -163,6 +163,9 @@ fn test_a_trainer_s_party_is_the_balls_its_tray_shows_once_they_hold() {
     reader.paged();
     let polled: Vec<Option<i64>> = (0..3).map(|_| reader.poll().unwrap()).collect();
     assert_eq!(polled, [None, Some(2), None]);
+    fake.visible(BOX + 0x2000, false);
+    fake.layouts.refresh();
+    assert_eq!(reader.count().unwrap(), None);
 }
 
 fn piece(r#box: i64, text: &str, panel: i64, row: f64, left: f64, root: i64) -> ScreenText {
@@ -227,6 +230,19 @@ fn test_each_side_is_said_from_its_panel_with_the_sign_of_the_pokemon_its_gauge_
     );
 }
 
+/// A gauge's +0x24 is its position, 0 to 3, the enemy's side odd: a wild battle builds one at 3
+/// for the ally an SOS call brings, which was taken for the player's (spike 325).
+#[test]
+fn test_a_gauge_at_an_odd_position_is_the_enemy_s() {
+    let mut battle = Battle::new();
+    battle.memory.u32(battle.theirs + hp::GAUGE_POSITION, &[3]);
+    let pieces = screen(&battle);
+    assert_eq!(
+        settle(&mut battle, &pieces),
+        strings(&["Rowlet♀ L5 22/22", "Popplio♂ L5 100%"])
+    );
+}
+
 /// Leafage took Popplio from 20 HP to 12 a point or two a poll (spike 124). Its fill drew
 /// 65.2 of 104.8, which is 62%: the fill keeps a sliver at 0 HP, so the HP is what is said.
 #[test]
@@ -283,6 +299,51 @@ fn test_the_box_is_the_battle_readers_while_a_gauge_shows_its_panel() {
     battle.heard(&pieces);
     assert!(pieces.iter().all(|p| battle.reader.owns(p)));
     let other = piece(20, "HP", BOX + 0x3000, 50.0, 0.0, battle.root);
+    assert!(!battle.reader.owns(&other));
+}
+
+/// Kukui's catching tutorial: a list cursor stood over Rockruff's box before any sweep had
+/// found its gauge, and "Rockruff7" was said. Outside a battle such a panel is not the
+/// reader's: a menu's row can be laid out as one.
+#[test]
+fn test_the_box_is_the_battle_readers_in_a_battle_before_its_gauge_is_found() {
+    let mut battle = Battle::new();
+    battle.reader.track([], false).unwrap();
+    let pieces = screen(&battle);
+    battle.fake.layouts.refresh();
+    battle.reader.poll(&pieces).unwrap();
+    assert!(!battle.reader.owns(&pieces[0]));
+    battle.reader.poll_battling(&pieces, true).unwrap();
+    assert!(pieces.iter().all(|p| battle.reader.owns(p)));
+}
+
+/// Lass Madison's battle on Route 1: "hedwig/29, 829" was said as screen text as it opened,
+/// the player's box out of its rows, three seconds before a sweep found the gauges
+/// (sun_hidden_item_and_trainer_battle's recording). A panel of anything else is not taken.
+#[test]
+fn test_the_box_is_the_battle_readers_before_its_gauge_is_found_however_its_words_stand() {
+    let mut battle = Battle::new();
+    battle.reader.track([], false).unwrap();
+    let root = battle.root;
+    let maximum: String = [
+        char::from_u32(0xFF12).unwrap(),
+        char::from_u32(0xFF19).unwrap(),
+    ]
+    .into_iter()
+    .collect();
+    let jumbled = vec![
+        piece(NAME, "hedwig", MINE, 0.0, 0.0, root),
+        piece(LEVEL, "8", MINE, 0.0, 30.0, root),
+        piece(CURRENT, "29", MINE, 0.0, 31.0, root),
+        piece(SLASH, "/", MINE, 0.0, 20.0, root),
+        piece(MAXIMUM, &maximum, MINE, 0.0, 25.0, root),
+    ];
+    let other = piece(20, "Wingull's Keen Eye", BOX + 0x3000, 50.0, 0.0, root);
+    battle.fake.layouts.refresh();
+    let mut on_screen = jumbled.clone();
+    on_screen.push(other.clone());
+    battle.reader.poll_battling(&on_screen, true).unwrap();
+    assert!(jumbled.iter().all(|p| battle.reader.owns(p)));
     assert!(!battle.reader.owns(&other));
 }
 

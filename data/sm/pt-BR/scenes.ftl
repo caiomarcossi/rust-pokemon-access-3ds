@@ -7,7 +7,17 @@
 # 89 s with the arrival, which plays without the player until Mom speaks at about 114 s. The
 # arrival's beats wait for the field, Route 1's zone 0x0, which came 91 s after the demo started in
 # movie1_opening.ctm (2026-10-13).
-chase-1 = Após a ligação, a câmera voltou-se para sua mesa: uma revista de viagens aberta com fotos de ilhas tropicais e uma passagem de avião.
+call-1 = Uma videochamada se abre sobre a imagem da praia. Aparece um homem de boné branco com um arco-íris e um sol na frente, óculos de armação verde e um pequeno cavanhaque preto. Ele usa um jaleco branco aberto sobre o peito nu. Atrás dele há uma sala com vigas de madeira e teto de vidro. Ele acena para você.
+call-2 = Um mapa aparece ao lado dele. Mostra um grupo de ilhas verdes num mar azul, com nuvens finas passando por cima.
+call-3 = Ele ergue uma bola vermelha e branca.
+call-4 = Um pequeno Pokémon salta à frente dele. É um cachorrinho bege de olhos azuis grandes, orelhas de pontas escuras e uma coleira branca e felpuda com pedras cinzentas. Ele dá pulinhos ao lado do homem.
+call-5 = O cachorrinho esfrega a cabeça na bochecha dele.
+call-6 = O cachorrinho desce e some de vista.
+call-7 = A chamada volta, com a foto que você escolheu num quadrinho ao lado do homem. Ele ri com a mão atrás da cabeça.
+call-8 = Ao lado dele, um pequeno Pokémon pássaro preto e branco de crista vermelha e pontuda bate as asas. O cachorrinho espia por cima do outro ombro. O homem cruza os braços e abre um sorriso.
+call-9 = Ele acena em despedida e a chamada se encerra.
+call-10 = Você está diante de um computador num quarto de cortinas verdes. A imagem da praia volta à tela.
+chase-1 = Na mesa, ao lado do teclado, há uma bebida alaranjada com canudo e uma revista de viagens aberta. Nas páginas estão um mapa das ilhas e fotos de um prédio branco reluzente sobre o mar, ao lado da foto de uma mulher de cabelos loiros compridos. Uma passagem de avião repousa sobre as páginas.
 chase-2 = Em outro lugar, uma garota com chapéu e vestido branco corre por um prédio branco e reluzente, com uma grande bolsa no ombro.
 chase-3 = Ela para em uma grade e olha para trás, segurando a sacola perto de si.
 chase-4 = Ela corre para um jardim com telhado de vidro, ao longo de uma ponte branca entre as árvores.
@@ -41,7 +51,7 @@ bridge-6 = Três Pokémon pássaros voam em círculos lá no alto.
 bridge-7 = Os três mergulham em direção a ele. O Pokémon se encolhe sobre as tábuas enquanto os pássaros o cercam e bicam.
 bridge-8 = Você sobe pela trilha até a garota, que observa a ponte da entrada.
 bridge-9 = Ela se vira para você, agarrada à bolsa.
-bridge-10 = A câmera mostra a ponte de ponta a ponta. No meio dela, o pequeno Pokémon se encolhe enquanto os três pássaros batem as asas e o bicam.
+bridge-10 = No meio da ponte, o pequeno Pokémon se encolhe enquanto os três pássaros batem as asas e o bicam.
 rescue-1 = Você corre pela ponte até o pequeno Pokémon, com os pássaros voando acima.
 rescue-2 = Você se agacha sobre ele e o protege com os braços.
 rescue-3 = Um pássaro mergulha na sua direção, gritando e com as garras estendidas.
@@ -56,6 +66,15 @@ rescue-11 = Você e a garota olham para ele, que sustenta o olhar mais um instan
 rescue-12 = Ele brilha entre relâmpagos e desaparece num raio que risca o céu.
 rescue-13 = De volta à margem, junto à ponte quebrada, você e a garota ficam lado a lado, com o pequeno Pokémon no chão à frente.
 rescue-14 = O pequeno Pokémon flutua para um pouco mais longe. Algo reluz no chão ao lado dele.
-rescue-15 = Um ponto de exclamação surge sobre a garota. Ela se vira para você.
+rescue-15 = A garota se sobressalta, como se tivesse acabado de se lembrar de algo, e se vira para você.
 rescue-16 = O pequeno Pokémon flutua para dentro da bolsa da garota. A imagem se apaga.
 rescue-17 = A garota segue pela trilha, para e olha para você.
+
+meowth-1 = O pequeno Pokémon felino de cor creme sai trotando pela varanda em direção à porta.
+meowth-2 = Num quarto de paredes azul-claras, uma TV grande fica sobre um móvel baixo. Há um boneco de rato amarelo em cima de uma cômoda azul, uma escrivaninha com um globo sob a janela de cortinas azuis e um tapete azul com ondas brancas. Ao lado do guarda-roupa, uma almofada lilás grande e arredondada tem dois olhos de pontinho e um sorriso largo.
+meowth-3 = Na cama junto à janela, você dorme de bruços, abraçando o travesseiro.
+meowth-4 = O Pokémon felino senta no tapete aos pés da cama e olha para você.
+meowth-5 = Você acorda de susto e pula da cama.
+z-ring-1 = O senhor de manto amarelo estende o punho na sua direção.
+z-ring-2 = Você ergue o braço para olhar. No pulso há uma pulseira branca e grossa, salpicada de cinza como pedra, com uma parte quadrada em relevo marcada por pontos escuros.
+amulet-1 = O amuleto agora pende da parte de baixo da sua mochila. É um triângulo dourado e achatado, com a ponta para cima e incrustações rosas, vermelhas e roxas. Há uma pequena borla marrom em cada canto de baixo e contas coloridas no cordão acima.

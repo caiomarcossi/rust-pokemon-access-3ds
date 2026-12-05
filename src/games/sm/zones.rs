@@ -27,7 +27,7 @@
 //! ```text
 //! 0  steps    0x3c, a story's step-on events: +0x24 u32 a work and +0x28 u32 a value (Route 1's
 //!             twelve share work 0x4131 at values 0x11 to 0x19, one a step of the story), +0x38
-//!             u32 its shape; the field arms those of the story's step now (`field`)
+//!             u32 its shape; not read (`field`)
 //! 1  people   0x78 a record: +0x24 u32 the flag that hides it, which the new game's script
 //!             sets (spike 291; spike 115 took it for a script), +0x34 u32 the model it is
 //!             drawn as (0x77, 0x04, 0x21 in the bedroom, as RAM has them), +0x38 u32 what it
@@ -36,9 +36,10 @@
 //! 2  warps    0x58: +0x30 u32 the number of the warp it comes out at, +0x34 u16 its zone,
 //!             +0x36 u16 the zone it comes out in, +0x38 u32 its type (`WARP_*`), +0x3c f32 x,
 //!             y, z where a player coming in through it is put, +0x54 u32 its shape
-//! 3  things   0x3c, read by facing them: +0x24 u32 script, +0x28 u32 1 on 95 of them (as many
-//!             as Sun has Zygarde Cells), +0x30 u32 the case of the zone's script it runs,
-//!             +0x34 u32 its kind where the script is 0 (`SIGNS`), +0x38 u32 its shape
+//! 3  things   0x3c, read by facing them: +0x24 u32 script, +0x28 u32 1 on 100 of them, the
+//!             95 Zygarde Cells among them (`ZYGARDE`), +0x30 u32 the case it runs, of the
+//!             zone's script or a global one's (`NO_CASE`), +0x34 u32 its kind where the
+//!             script is 0 (`SIGNS`), +0x38 u32 its shape
 //! 7  trainers 0x54: +0x30 u32 the model it is drawn as, +0x34 u32 `TRAINER_FLAGS` plus its
 //!             number in the trainer table (Route 1's Lass Madison is 1001), +0x3c to +0x48
 //!             four offsets, two of them to boxes of 80 and 40 by 150 around it
@@ -93,7 +94,6 @@ pub const EVENTS: &str = "a/0/8/2";
 /// Files an area has in `EVENTS`, its events first.
 pub const AREA_FILES: i64 = 11;
 pub const ED: &[u8] = b"ED";
-pub const STEPS: i64 = 0;
 pub const PEOPLE: i64 = 1;
 pub const WARPS: i64 = 2;
 pub const THINGS: i64 = 3;
@@ -116,10 +116,6 @@ pub const THING_SCRIPT: i64 = 0x24;
 pub const THING_CODE: i64 = 0x30;
 pub const THING_KIND: i64 = 0x34;
 pub const THING_SHAPE: i64 = 0x38;
-pub const STEP_WORK: i64 = 0x24;
-/// A step's work and the value it is armed at, read as gen6's triggers' are and not checked: the
-/// field's own actor says which are armed (`field.ARMED`).
-pub const STEP_VALUE: i64 = 0x28;
 pub const TRAINER_MODEL: i64 = 0x30;
 pub const TRAINER_FLAG: i64 = 0x34;
 /// A trainer's flag less its number in the trainer table (`a/1/0/5`): every one of the game's 180
@@ -154,11 +150,26 @@ pub const WARP_OUT: i64 = 9;
 /// two in Aether Paradise, and nowhere else, 19 in Sun and 21 in Ultra Sun; facing Route 1's and
 /// pressing A opened the Box (spike 318).
 pub const PC: i64 = 0x08;
-/// The kinds of the things that are signs (script 0). Route 1 has three of 0x12, three of 0x15
-/// and one of 0x0e, and story text file 21, the game's signs, has seven for Route 1: "Route 1",
-/// "Pokémon Research Lab" and "Ten Carat Hill", three "Trainer Tips", and "↓ Iki Town". Which
-/// line a sign shows is chosen by its zone's script, so the words are not read.
-pub const SIGNS: [i64; 3] = [0x0E, 0x12, 0x15];
+/// The kinds of the things that are signs (script 0), each showing a line of story text file 21,
+/// the game's signs: 0x0e a route's (18 in Sun, "Route 1"), 0x10 a direction sign (16, "↓ Iki
+/// Town"), 0x11 a town's (7, "Iki Town"), 0x12 a building's or a place's (38, "Pokémon Research
+/// Lab"), 0x14 an Island Challenge Marker (4) and 0x15 a board of tips (33, "Trainer Tips"). Every
+/// one of them but the Battle Tree's board finds its line in file 21; things of two other kinds
+/// find one too, by chance, and are not signs: Malie Library's shelves (kind 6) and Po Town's
+/// password boards (0x27), whose words are their zones' own (a census of Sun's 795 things,
+/// 2026-11-28). Before it, 0x10, 0x11 and 0x14 were objects, said "object" in play.
+pub const SIGNS: [i64; 6] = [0x0E, 0x10, 0x11, 0x12, 0x14, 0x15];
+/// A thing's case (`THING_CODE`) where facing it runs nothing: no zone's script and no global
+/// script has a case 0, and `main`'s switch sends a case it lacks to one native that is not the
+/// message window. 263 of Sun's 795 things, none with words: the ten round the top of Iki Town and
+/// five more on their places, which P led to one after another with nothing said in play
+/// (2026-11-28). Not listed.
+pub const NO_CASE: i64 = 0;
+/// The cases of global script file 33 (`a/0/9/2`) that Zygarde's Cores and Cells run: 5700 to
+/// 5704 one a Core, in five places, and 5705 all 95 Cells, as many as Sun has. The game shows none
+/// until the player has the Zygarde Cube, far into the story, and Route 1's were listed as objects
+/// in play: not listed. Ultra Sun's not checked.
+pub const ZYGARDE: std::ops::Range<i64> = 5700..5706;
 /// How an item lies (`ITEM_LIES`) when it is a ball on the ground: 232 of them, the Potions and
 /// Poké Balls.
 pub const ITEM_BALL: i64 = 2;
@@ -214,7 +225,6 @@ pub struct Area {
     pub people: Vec<Vec<Record>>,
     pub items: Vec<Vec<Record>>,
     pub trainers: Vec<Vec<Record>>,
-    pub steps: Vec<Vec<Record>>,
 }
 
 /// Sun's zones as its ROM has them: their place names, and every area's records.
@@ -325,8 +335,8 @@ impl SunZones {
         Ok(self.zone_kind(zone)? == Some(OUTDOORS))
     }
 
-    /// The record of `section` (`WARPS`, `THINGS`, `PEOPLE`, `ITEMS`, `TRAINERS` or `STEPS`)
-    /// this area places at (x, z), or None: a person who has walked is not.
+    /// The record of `section` (`WARPS`, `THINGS`, `PEOPLE`, `ITEMS` or `TRAINERS`) this area
+    /// places at (x, z), or None: a person who has walked is not.
     pub fn record(&self, area: i64, section: i64, x: f64, z: f64) -> Result<Option<Record>> {
         let lists: &[Vec<Record>] = match self.areas.get(&area) {
             None => &[],
@@ -336,7 +346,6 @@ impl SunZones {
                 PEOPLE => &found.people,
                 ITEMS => &found.items,
                 TRAINERS => &found.trainers,
-                STEPS => &found.steps,
                 _ => return Err(Error::key(section.to_string())),
             },
         };
@@ -391,7 +400,6 @@ pub(crate) fn area(data: &[u8]) -> Result<Area> {
         people: section(PEOPLE, PERSON_RECORD, person)?,
         items: section(ITEMS, ITEM_RECORD, item)?,
         trainers: section(TRAINERS, TRAINER_RECORD, trainer)?,
-        steps: section(STEPS, THING_RECORD, step)?,
     })
 }
 
@@ -533,20 +541,6 @@ fn warp(part: &[u8], at: i64, _zone: Option<i64>) -> Result<Record> {
         zone: Some(u16(part, at + WARP_ZONE)?),
         leads_to: Some(u16(part, at + WARP_TO)?),
         kind: u32(part, at + WARP_TYPE)?,
-        number: u32(part, at + NUMBER)?,
-        ..Default::default()
-    })
-}
-
-fn step(part: &[u8], at: i64, zone: Option<i64>) -> Result<Record> {
-    let (x, z) = place(part, at)?;
-    Ok(Record {
-        x,
-        z,
-        shape: shape(part, u32(part, at + THING_SHAPE)?)?,
-        zone,
-        script: u32(part, at + STEP_WORK)?,
-        code: u32(part, at + STEP_VALUE)?,
         number: u32(part, at + NUMBER)?,
         ..Default::default()
     })

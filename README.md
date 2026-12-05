@@ -36,8 +36,10 @@ the Game Boy games. Nothing here is taken from its code.
   many buildings' doors are called by the game's own words.
 - **Ultra Sun and Ultra Moon**: read as Sun and Moon are, and checked so far in the opening, up
   to your first Pokémon on Route 1 and its Pokémon Center: dialogue with who is speaking,
-  choices, menus, the Bag, the party, a wild battle, a Poké Mart's buy list, and the map's doors,
-  things and people, with pathfinding.
+  choices, menus, the Bag and the Pokémon you choose there to give or use an item, the party, the
+  PC Box, a wild battle and its Bag, catching a Pokémon and its
+  Pokédex entry, a Poké Mart's buy list, and the map's doors, things and people, with
+  pathfinding.
 
 ## What it says
 
@@ -103,7 +105,8 @@ the Game Boy games. Nothing here is taken from its code.
   the Trainer Passport's photos in Sun and Moon, described in pa3ds's own words.
 - **Scenes without words**, described unless the `descriptions` setting is turned off: many in
   Omega Ruby and Alpha Sapphire, the story's in X and Y, the opening's in Sun and Ultra Sun, and
-  the rescue on Mahalo Trail's bridge in Sun, so far. Pokémon-Amie's Tile Puzzle says which of your Pokémon stand where in each picture it
+  in Sun Kukui's call, Meowth waking you, the rescue on Mahalo Trail's bridge, the Z-Ring and
+  the island challenge amulet, so far. Pokémon-Amie's Tile Puzzle says which of your Pokémon stand where in each picture it
   draws, and where the picture is set.
 - **Footsteps** where Omega Ruby, Alpha Sapphire, X and Y play none, as on streets, floors and in
   caves: the game's own step sound, as loud as the game and Azahar would play it.
@@ -114,7 +117,8 @@ not read.
 ## What you need
 
 - Windows.
-- Azahar, installed or portable.
+- Azahar 2127.0 or later, installed or portable. With an older release pa3ds says so as your
+  game starts: "This Azahar is version 2126.2. pa3ds needs Azahar 2127.0 or later."
 - Your own Pokémon game, dumped from your own 3DS, as a **decrypted** ROM (`.3ds` or `.cci`). An
   encrypted one still plays and is still read, but pa3ds is missing the names it reads from the
   ROM: places, buildings, your rival, and the people and Pokémon on the map. ROMs are not
@@ -151,7 +155,8 @@ installed the usual way.
 Started by double-clicking or from a shortcut, pa3ds opens a window, Pokémon Access 3DS, which
 is only a menu bar: press Alt for its menus. **Mod** has Settings, Check for updates and Exit,
 **Azahar** downloads Azahar's latest portable zip or its installer, and **Help** opens a page of
-this manual in your browser, or reports an issue on GitHub. Settings opens the mod settings
+this manual in your browser, copies a link that always downloads the newest pa3ds, to pass on to
+someone, or reports an issue on GitHub. Settings opens the mod settings
 ([Settings](manual/settings.md)). It hides the window while Azahar is open, so it is not in
 Alt+Tab; `hide_window` keeps it in sight. While another window is in front of Azahar, pa3ds says
 nothing of the game, but still answers its keys.

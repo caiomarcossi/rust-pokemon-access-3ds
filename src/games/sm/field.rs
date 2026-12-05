@@ -1,8 +1,9 @@
 //! Sun's field: where the player is, and what is on the map worth walking to (spike 113).
 //!
-//! Sun has no zone file in the memory pa3ds may read, no pool of models at a fixed stride and no
+//! Sun has no zone file in the memory pa3ds reads, no pool of models at a fixed stride and no
 //! chunks of cells: the field is objects, each a small allocation (ADR-0035), and the ROM's event
-//! data (`zones`). Everything here is read to the byte, and only inside a block the last sweep read.
+//! data (`zones`). Everything here is read to the byte, and only where Sun keeps its objects
+//! (`heaps.readable`).
 //!
 //! ```text
 //! Field::MoveModel::FieldMoveModelManager  (heap 3)
@@ -15,29 +16,25 @@
 //!            before
 //! Field::Fieldmap::State  (heap 32)
 //!     +0x14 -> the field, which has no class of its own, in a block of 0x1a0 of heap 0x21,
-//!              whose own blocks a walk passes over (`heaps.UNREAD`):
-//!         +0x78 -> the area loaded, which has none either: +0x00 u32 its number in the ROM's
-//!                  event data, 21 for the player's house (+0x04 in the Ultra games, 29)
+//!              whose own blocks a walk passes over (`heaps.UNREAD`); the GameManager's +0x2c
+//!              too (spike 325):
+//!         +0x78 -> the area loaded, which has none either: +0x00 u16 its number in the ROM's
+//!                  event data, 21 for the player's house (+0x04 in the Ultra games, 29), the
+//!                  two bytes after it never written (the decompile)
 //!         +0x7c u16 the zone the player is in: 0x1d in the living room, 0x1a in the bedroom;
 //!               +0x7e is 1 on Route 1's second zone and 0 elsewhere so far, not known
-//! Field::FieldBgEventActor, FieldMapJumpActor, FieldItemActor, FieldPosEventActor  (heap 0x45)
+//! Field::FieldBgEventActor, FieldMapJumpActor, FieldItemActor  (heap 0x45)
 //!     +0x14 f32 x, +0x18 y, +0x1c z: where the record it was built from places it, the
 //!     record's own floats; +0x20 -> the record, in the area's event data, a block of 8 KB
 //!     that is not read: the ROM has the same file (`zones`)
-//! Field::FieldPosEventActor, one a step of the zone's events (`zones.STEPS`)
-//!     +0x10 u32 1 while the story's step is the one it starts, 0 while it is not: of Route 1's
-//!           twelve one was 1, at (492, 410), and walking at it started Lillie's scene at the
-//!           Tauros; once it ended that one was 0 and the next, at (447, 432) by the Tauros, 1,
-//!           and walking at that one the Tauros turned the player back (spike 317, Ultra Sun,
-//!           driven live)
 //! ```
 //!
 //! What each is comes from its record: a warp's type says a door from the mat out or the path into
 //! the next area, a thing's kind a signpost from anything else, and an item actor is a ball still
-//! on the ground, the ones picked up having none. A step armed starts a scene walked onto: where
-//! the story goes next, or a way the story keeps shut, as the Tauros's. Each is listed as a scene
-//! spot, so P can walk to it, and, as a trigger, P steps round it on the way to anything else
-//! (`Ground.of`).
+//! on the ground, the ones picked up having none. The story's steps, each a `FieldPosEventActor`
+//! that starts a scene walked onto, are not read: the game shows nothing where one is, so they are
+//! neither listed nor walked round (2026-11-29; what they hold is in findings/sun-field.md, spike
+//! 317).
 //!
 //! x is east and z south, as in ORAS: the bedroom's TV is north of the player and the globe on the
 //! desk east of it, as the screenshots have them. Sun has no grid: people and the player stand
@@ -52,8 +49,7 @@
 //! measured. Walls are the ROM's meshes (`walls`).
 //!
 //! Bound by:
-//! - ADR-0035: a pointer is followed only into a small block the last walk found, and no further
-//!   than its end.
+//! - ADR-0035: every read is to the byte; a pointer out of Sun's memory is not followed.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -73,10 +69,11 @@ use crate::core::rtti::ClassNames;
 use crate::games::common::field::ground::{Ground, Of};
 use crate::games::common::field::pad::quarter;
 use crate::games::common::field::things::{
-    FURNITURE_SOURCE, Field, Interactable, TRIGGER_SOURCE, WARP_SOURCE, place_source,
+    FURNITURE_SOURCE, Field, Interactable, WARP_SOURCE, place_source,
 };
 use crate::games::sm::camera::{self, turned, turned_box, unturned};
-use crate::games::sm::heaps::{self, Blocks};
+use crate::games::sm::heaps;
+use crate::games::sm::walls::STEP as WALK_UP;
 use crate::games::sm::walls::{AreaWalls, Block, SunWalls};
 use crate::games::sm::zones::{self as sm_zones, Record, SunZones};
 use crate::games::sm::{SUN_LAYOUT, VersionLayout};
@@ -93,27 +90,26 @@ pub const ITEM: &str = "N5Field14FieldItemActorE";
 pub const PC: &str = "PC";
 /// An item's actor where nothing lies, listed as gen 6 lists what the Dowsing Machine finds.
 pub const HIDDEN_ITEM: &str = "hidden item";
-pub const STEP: &str = "N5Field18FieldPosEventActorE";
-/// 1 while a step's scene is armed, and while an item's ball is still on the ground: picking one
-/// up set it 0 and left the actor where it was until the zone was next loaded, listed (a Potion
-/// on Route 1, 2026-11-26, sun-field.md).
+/// A byte, 1 while an item's ball is still on the ground: picking one up set it 0 and left the actor
+/// where it was until the zone was next loaded, listed (a Potion on Route 1, 2026-11-26,
+/// sun-field.md). The three bytes after it are never written (the decompile).
 pub const ARMED: i64 = 0x10;
 /// A pointer an item's actor holds while its zone is loaded, picked up or not: leaving the zone
 /// cleared it with +0x10, and a ball picked up kept it (2026-11-26).
 pub const ITEM_LIVE: i64 = 0x08;
 /// The actors listed. An item actor is built for each ball in the zone's records: seven on Route
 /// 1's second zone in sun_4.ctm, each at its record's place to the bit, those picked up unarmed.
-pub const ACTORS: [&str; 4] = [THING, WARP, ITEM, STEP];
+pub const ACTORS: [&str; 3] = [THING, WARP, ITEM];
 pub const PROP: &str = "11StaticActor";
 pub const BOX: &str = "8BoxShape";
 /// The collision's objects for what stands still on the field: a prop's body, a box or a
 /// cylinder, round a place. The floor and the walls are the ROM's (`walls`); a flower pot, a
 /// pillar or a tree is one of these, and wider than the record its thing is read by (sun_5.ctm).
 pub const CYLINDER: &str = "13CylinderShape";
-/// A map block loaded: +0x04 its x and +0x08 its z in the area's block table, +0x24 the variant
-/// it is in (`walls`). Both of Mahalo Trail's blocks were in variant 2 with the Plank Bridge broken,
-/// and the blocks of a Pokémon Center and of Ultra Sun's zone 3, (5, 6) and (6, 5) to (8, 5), in 0
-/// (spike 317).
+/// A map block loaded: +0x04 its x and +0x08 its z in the area's block table, +0x24 u16 the
+/// variant it is in (`walls`), the two bytes after it never written (the decompile). Both of Mahalo
+/// Trail's blocks were in variant 2 with the Plank Bridge broken, and the blocks of a Pokémon Center
+/// and of Ultra Sun's zone 3, (5, 6) and (6, 5) to (8, 5), in 0 (spike 317).
 pub const TERRAIN: &str = "N5Field7Terrain12TerrainBlockE";
 pub const TERRAIN_X: i64 = 0x04;
 pub const TERRAIN_Z: i64 = 0x08;
@@ -121,13 +117,12 @@ pub const TERRAIN_VARIANT: i64 = 0x24;
 pub const TERRAIN_HEAD: i64 = 0x28;
 /// What a sweep looks for. The models are reached from their manager, whose list says which is
 /// the player's.
-pub const CLASSES: [&str; 9] = [
+pub const CLASSES: [&str; 8] = [
     MANAGER,
     STATE,
     THING,
     WARP,
     ITEM,
-    STEP,
     PROP,
     camera::CLASS,
     TERRAIN,
@@ -155,14 +150,27 @@ pub const MANAGER_FIRST: i64 = 0x10;
 pub const MODEL_NODE: i64 = 0x20;
 pub const MODEL_CODE: i64 = 0x6C;
 /// Sun's +0x308, the Ultra games' +0x310 (`sm.VersionLayout`): 1 while the model is drawn, 0
-/// while it stands on the field unseen, its model not loaded (+0x30c 0xffff). The living room held
-/// five such, one in the player's own cell, and the porch outside four, and P led the player to
-/// them (sun_4.ctm, spike 117, 2026-09-26).
+/// while its model is not loaded (+0x30c 0xffff): unseen, as the living room's five were, one in the
+/// player's own cell, and P led the player to them (sun_4.ctm, spike 117, 2026-09-26); or far from
+/// the player, or a Pokémon Center's nurse as the game loads in it, each standing in their range to be
+/// talked to from (`_drawn`).
 pub const MODEL_SHOWN: i64 = SUN_LAYOUT.model_shown;
 /// Sun's +0x3a4, the Ultra games' +0x3b0: where a model stands now, x, y and z. Its +0x30 is
 /// where the save put it: in sun_1.ctm it stayed zero while +0x3a4 walked from (2411, 2418) to
 /// (2126, 1978), and the field's own copy at its +0x104 followed a frame ahead.
 pub const MODEL_PLACE: i64 = SUN_LAYOUT.model_place;
+/// -> what holds a move model's drawable node, at its +4 (`HOLDER_NODE`), as the decompile's
+/// `FieldMoveModel::RemoveParentNode` reaches it: the same in the Ultra games, whose models move
+/// only from +0x2f4 on.
+pub const MODEL_DRAWN: i64 = 0xF8;
+pub const HOLDER_SIZE: i64 = 8;
+pub const HOLDER_NODE: i64 = 0x04;
+/// A drawable node's u32, nonzero while it is drawn, as gfl2's `DrawableNode::SetVisible` writes
+/// it. A model loaded and standing but not drawn has 0: the three Spearow on the Plank Bridge once
+/// Tapu Koko had scattered them, the three starters on Iki Town's stage before Hala sent them out,
+/// Hala's three Poké Balls, and Hau in Kukui's lab before he walked in, all listed as people
+/// (spike 321, sun_mahalo_trail, sun_getting_starter, sun_kukui_research_lab).
+pub const NODE_VISIBLE: i64 = 0xB4;
 pub const PLACE_SIZE: i64 = 12;
 pub const STATE_FIELD: i64 = 0x14;
 pub const FIELD_AREA: i64 = 0x78;
@@ -172,6 +180,7 @@ pub const FIELD_HEAD: i64 = 0x80;
 /// What gfl2 puts before an object in its block: the field is 0x20 into its block's body.
 pub const OBJECT: i64 = 0x20;
 pub const ACTOR_X: i64 = 0x14;
+pub const ACTOR_Y: i64 = 0x18;
 pub const ACTOR_Z: i64 = 0x1C;
 pub const ACTOR_HEAD: i64 = 0x20;
 /// The collision's group the prop is in, zero while it is in none: the people's bodies and the
@@ -209,6 +218,9 @@ pub const ITEM_SOURCE: i64 = 4 << 32;
 /// World units a model may stand from a trainer's record and be them: a trainer turns where they
 /// stand and does not walk, and a cell is the width of the player.
 pub const TRAINER_REACH: f64 = 50.0;
+/// World units an unloaded model may stand from the record that places it, three cells: it is not
+/// loaded, so it has not walked.
+pub const PLACED_REACH: f64 = 150.0;
 /// More zones than Sun has (295): a zone past it is not a zone, and the field is not up.
 pub const ZONES: i64 = 0x400;
 pub const AREAS: i64 = 0x400;
@@ -255,16 +267,11 @@ type Key = (String, String, i64, Option<i64>);
 /// A model's head and where it stands, (x, z).
 type Standing = (Vec<u8>, (f64, f64));
 
-/// Where the blocks that may be read are, and the collection they were taken from.
-#[derive(Default)]
-struct Bounds {
-    /// The collection `blocks` was last taken from, to tell it is not the one `walked` gives now
-    /// (`blocks() is not source`).
-    source: Option<Rc<Vec<(i64, i64)>>>,
-    /// The small blocks the last sweep read, sorted: nothing is read outside one.
-    blocks: Vec<(i64, i64)>,
-    starts: Vec<i64>,
-}
+/// `fieldmap: Callable[[], int]`: the field as the GameManager holds it, 0 while there is none.
+pub type Fieldmap = Rc<dyn Fn() -> Result<i64>>;
+
+/// `held: Callable[[], bool]`: whether an event of the game's holds the player.
+pub type Held = Rc<dyn Fn() -> Result<bool>>;
 
 /// What the sweeps found.
 #[derive(Default)]
@@ -290,13 +297,13 @@ struct Kept {
 pub struct SunFieldReader {
     memory: Rc<dyn Memory>,
     names: Rc<ClassNames>,
+    fieldmap: Option<Fieldmap>,
+    held: Option<Held>,
     zones: Option<Rc<SunZones>>,
     walls: Option<Rc<dyn Walls>>,
-    walked: Option<Blocks>,
     /// Python looks for `read_each` on the memory it is given and uses it where it has one, as
     /// `ExactCache` does and `RpcMemory` does not; here it is given on its own.
     read_each: Option<ReadEach>,
-    bounds: RefCell<Bounds>,
     tracked: RefCell<Tracked>,
     kept: RefCell<Kept>,
     /// Where the props in no collision group stand, as `shapes` last read them.
@@ -307,8 +314,8 @@ pub struct SunFieldReader {
     /// The area and the player's place when last read, to tell a model not yet placed in
     /// an area just loaded (`r#where`).
     stood: Cell<Option<(i64, (f64, f64))>>,
-    /// The quarters the camera looked from north as the player's place was last read: every
-    /// cell said is turned by it (`camera`).
+    /// The quarters the camera looked from north at the last poll: every cell said is turned
+    /// by it (`camera`).
     turn: Cell<i64>,
     /// Whether a camera's angle has been read: until then no quarter is held, and the first is
     /// the nearest (`quarter`).
@@ -316,7 +323,12 @@ pub struct SunFieldReader {
     visit: Cell<Option<(i64, i64)>>,
     /// The area the player was last polled in, whose walls have been asked for.
     area: Cell<Option<i64>>,
+    /// Whether the last listing left out a model whose drawable node was not set yet
+    /// (`_drawn`).
+    unsure: Cell<bool>,
     hidden: bool,
+    /// What the shipped table calls a thing by the shared script it runs (`_thing`).
+    furniture: IndexMap<i64, String>,
     shown: i64,
     place: i64,
     area_number: i64,
@@ -325,19 +337,16 @@ pub struct SunFieldReader {
 }
 
 impl SunFieldReader {
-    /// `SunFieldReader(memory, names)`: no `zones`, `blocks`, `walls` or `read_each`, and Sun's
-    /// layout.
+    /// `SunFieldReader(memory, names)`: no `zones`, `walls` or `read_each`, and Sun's layout.
     pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>) -> Self {
-        SunFieldReader::with(memory, names, None, None, None, None, SUN_LAYOUT)
+        SunFieldReader::with(memory, names, None, None, None, SUN_LAYOUT)
     }
 
     /// `memory` should read exactly what it is asked for (`heaps`); `zones` is the ROM's,
-    /// without which exits lead nowhere named and things are a cell wide. `blocks` says every
-    /// small block that may be read, (start, end): the heaps' last walk's and those allocated
-    /// since (`heaps.SmallBlocks`); without it, only the blocks a
-    /// sweep read may be read, and a sweep between whole sweeps, as there was then, read only
-    /// those near what was found before: the field and the area loaded were not among them, and
-    /// the keys said "no map" standing in the bedroom (sun_3.ctm, 2026-09-26).
+    /// without which exits lead nowhere named and things are a cell wide. `fieldmap` gives the
+    /// field as the GameManager holds it, 0 while there is none (`anchors.SunAnchors.fieldmap`),
+    /// tried before the states a sweep found; `held` whether an event of the game's holds the
+    /// player (`anchors.SunAnchors.held`).
     ///
     /// `read_each` is `memory`'s own where it has one (see the field). Hidden items off
     /// (`with_hidden` says otherwise).
@@ -345,14 +354,11 @@ impl SunFieldReader {
         memory: Rc<dyn Memory>,
         names: Rc<ClassNames>,
         zones: Option<Rc<SunZones>>,
-        blocks: Option<Blocks>,
         walls: Option<Rc<dyn Walls>>,
         read_each: Option<ReadEach>,
         layout: VersionLayout,
     ) -> Self {
-        SunFieldReader::with_hidden(
-            memory, names, zones, blocks, walls, read_each, layout, HIDDEN_OFF,
-        )
+        SunFieldReader::with_hidden(memory, names, zones, walls, read_each, layout, HIDDEN_OFF)
     }
 
     /// `with`, and `hidden_items` the setting `[pa3ds.extras] hidden_items`.
@@ -361,11 +367,39 @@ impl SunFieldReader {
         memory: Rc<dyn Memory>,
         names: Rc<ClassNames>,
         zones: Option<Rc<SunZones>>,
-        blocks: Option<Blocks>,
         walls: Option<Rc<dyn Walls>>,
         read_each: Option<ReadEach>,
         layout: VersionLayout,
         hidden_items: &str,
+    ) -> Self {
+        SunFieldReader::with_furniture(
+            memory,
+            names,
+            zones,
+            walls,
+            read_each,
+            layout,
+            hidden_items,
+            IndexMap::new(),
+            None,
+            None,
+        )
+    }
+
+    /// `with_hidden`, and `furniture` the shipped table's names for a thing by the shared script
+    /// it runs, `fieldmap`, and `held`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_furniture(
+        memory: Rc<dyn Memory>,
+        names: Rc<ClassNames>,
+        zones: Option<Rc<SunZones>>,
+        walls: Option<Rc<dyn Walls>>,
+        read_each: Option<ReadEach>,
+        layout: VersionLayout,
+        hidden_items: &str,
+        furniture: IndexMap<i64, String>,
+        fieldmap: Option<Fieldmap>,
+        held: Option<Held>,
     ) -> Self {
         // A move model's fields from +0x2f4 on are where its version keeps them
         // (`sm.VersionLayout`).
@@ -374,17 +408,18 @@ impl SunFieldReader {
             // An Extra (ADR-0017): Sun has no Dowsing Machine and no sea floor, so its hidden items
             // are listed only where every one is asked for.
             hidden: hidden_items == HIDDEN_ALL,
+            furniture,
             shown,
             place,
             area_number: layout.area_number,
             head: place + PLACE_SIZE,
             memory,
             names,
+            fieldmap,
+            held,
             zones,
             walls,
-            walked: blocks,
             read_each,
-            bounds: RefCell::new(Bounds::default()),
             tracked: RefCell::new(Tracked::default()),
             kept: RefCell::new(Kept::default()),
             loose: RefCell::new(Vec::new()),
@@ -394,32 +429,14 @@ impl SunFieldReader {
             angled: Cell::new(false),
             visit: Cell::new(None),
             area: Cell::new(None),
+            unsure: Cell::new(false),
         }
     }
 
-    /// Take in what a sweep found, and the blocks that may be read. A sweep of the blocks just
-    /// allocated says what is new and nothing of what is gone, so what it found is added to what
-    /// is known; every object is checked for its class before it is read.
+    /// Take in what a sweep found. A sweep of the blocks just allocated says what is new and
+    /// nothing of what is gone, so what it found is added to what is known; every object is
+    /// checked for its class before it is read.
     pub fn track(&self, found: &Found) {
-        {
-            let mut bounds = self.bounds.borrow_mut();
-            if let Some(walked) = &self.walked {
-                let source = walked();
-                let mut blocks = source.to_vec();
-                blocks.sort();
-                bounds.source = Some(source);
-                bounds.blocks = blocks;
-            } else if !found.partial {
-                let mut blocks: Vec<(i64, i64)> = found
-                    .pages
-                    .iter()
-                    .map(|(&start, data)| (start, start + data.len() as i64))
-                    .collect();
-                blocks.sort();
-                bounds.blocks = blocks;
-            }
-            bounds.starts = bounds.blocks.iter().map(|&(start, _end)| start).collect();
-        }
         let mut tracked = self.tracked.borrow_mut();
         let Tracked {
             managers,
@@ -462,11 +479,22 @@ impl SunFieldReader {
         self.visit.get()
     }
 
+    /// Whether the last listing left out a model it could not yet tell drawn or hidden: list
+    /// again soon.
+    pub fn unsure(&self) -> bool {
+        self.unsure.get()
+    }
+
     /// The player's zone and cell, or None while the field is not up.
     pub fn poll(&self) -> Result<Option<Field>> {
         let Some((zone, area, player, (x, z))) = self.r#where()? else {
             return Ok(None);
         };
+        // Turned here alone: the ground and the listing are given a cell this poll turned. Turned
+        // again as they read the field, with the camera swinging round as Hau ran up on Route 1,
+        // they were turned otherwise than the player's cell, and a way found from it said
+        // "831 north" after 224 s (us_meeting_hau).
+        self.turn.set(self.quarter(self.turn.get())?);
         // A warp is a new area, or the player's model built again: Route 1's two zones are one
         // area, and walking from one to the other left the way home as though through a door
         // (sun_6.ctm, 2026-09-26).
@@ -477,7 +505,33 @@ impl SunFieldReader {
             self.area.set(Some(area));
             walls.prefetch(area);
         }
-        Ok(Some(Field::new(zone, turned(cell(x, z)?, self.turn.get()))))
+        // A key waits out the models the last listing could not yet tell drawn or hidden, as it
+        // waits for gen 6's to be set up (`Field.settling`).
+        let at = turned(cell(x, z)?, self.turn.get());
+        Ok(Some(Field {
+            height: self.height(player)?,
+            climb: Some(WALK_UP as f64),
+            settling: self.unsure.get(),
+            ..Field::new(zone, at)
+        }))
+    }
+
+    /// Whether an event of the game's holds the player (`guide.FieldSource.held`).
+    pub fn held(&self) -> Result<bool> {
+        match &self.held {
+            Some(held) => held(),
+            None => Ok(false),
+        }
+    }
+
+    /// How high a model stands, its y, or None where it is not a number.
+    fn height(&self, model: i64) -> Result<Option<f64>> {
+        let standing = self.standing(model)?;
+        let height = match &standing {
+            None => None,
+            Some(standing) => Some(f32(&standing.0, self.place + 4)?),
+        };
+        Ok(height.filter(|height| height.is_finite()))
     }
 
     /// Where the player can walk in the area loaded, out of the ROM's meshes (`walls`), with
@@ -496,16 +550,7 @@ impl SunFieldReader {
         let standing = unturned(r#where.cell, turn);
         // The player's height says which of a cell's floors they are on: a deck over the ground,
         // the top of the hill outside the house or the path below it (spike 120).
-        let model = self.standing(found.2)?;
-        let mut height = match &model {
-            None => None,
-            Some(model) => Some(f32(&model.0, self.place + 4)?),
-        };
-        if let Some(value) = height
-            && !value.is_finite()
-        {
-            height = None;
-        }
+        let height = self.height(found.2)?;
         let chunks = walls.chunks(None, 0, Some(standing), turn, height)?;
         let ground = Ground::of(
             r#where,
@@ -515,7 +560,7 @@ impl SunFieldReader {
             },
         )?;
         let drawn: Vec<(f64, f64)> = self
-            .drawn(found.2)?
+            .drawn(found.2, found.1, found.0)?
             .into_iter()
             .map(|(_model, _head, place)| place)
             .collect();
@@ -724,7 +769,7 @@ impl SunFieldReader {
         let Some((_zone, area, player, _at)) = self.r#where()? else {
             return Ok(r#where.clone());
         };
-        let mut items = self.people(player, area)?;
+        let mut items = self.people(player, area, r#where.zone)?;
         items.extend(self.things(area, r#where.zone)?);
         Ok(Field {
             interactables: items,
@@ -828,7 +873,6 @@ impl SunFieldReader {
             return Ok(None);
         }
         self.stood.set(Some((area, place)));
-        self.turn.set(self.quarter(self.turn.get())?);
         Ok(Some((zone_area.0, area, player, place)))
     }
 
@@ -873,25 +917,33 @@ impl SunFieldReader {
             if let Some(head) = head {
                 variants.insert(
                     (u32(&head, TERRAIN_X)?, u32(&head, TERRAIN_Z)?),
-                    u32(&head, TERRAIN_VARIANT)?,
+                    u16(&head, TERRAIN_VARIANT)?,
                 );
             }
         }
         Ok(variants)
     }
 
-    /// The zone and the area loaded, through the first state that leads to a field.
+    /// The zone and the area loaded: the field the GameManager holds, else the first state a
+    /// sweep found that leads to one. A map loaded in the field's own run, as Kukui walks the
+    /// player on towards Iki Town, builds another state, and until a sweep found it the keys
+    /// said "no map" for 13 s (us_getting_starter).
     fn zone(&self) -> Result<Option<(i64, i64)>> {
+        let mut fields: Vec<i64> = match &self.fieldmap {
+            None => Vec::new(),
+            Some(fieldmap) => vec![fieldmap()?],
+        };
         let states = self.tracked.borrow().states.clone();
         for state in states {
             if self.class(state)?.as_deref() != Some(STATE) {
                 continue;
             }
-            let link = self.read(state + STATE_FIELD, 4)?;
-            let head = match link {
-                None => None,
-                Some(link) => self.field(u32(&link, 0)?)?,
-            };
+            if let Some(link) = self.read(state + STATE_FIELD, 4)? {
+                fields.push(u32(&link, 0)?);
+            }
+        }
+        for field in fields {
+            let head = if field != 0 { self.field(field)? } else { None };
             let Some(head) = head else {
                 continue;
             };
@@ -904,37 +956,19 @@ impl SunFieldReader {
             };
             if zone < ZONES
                 && let Some(area) = area
-                && u32(&area, 0)? < AREAS
+                && u16(&area, 0)? < AREAS
             {
-                return Ok(Some((zone, u32(&area, 0)?)));
+                return Ok(Some((zone, u16(&area, 0)?)));
             }
         }
         Ok(None)
     }
 
-    /// The field's head, read inside the block its own header says it is in.
-    ///
-    /// The field is in heap 0x21, whose own blocks a walk no longer reads, so its block is not
-    /// among the walk's. Its pointer is a live state's, and its block's header is 0x30 before
-    /// it: read to the byte, a 'UD' header of a small block that holds the head is the block
-    /// the walk would have found (sun_4.ctm, 2026-09-26).
+    /// The field's head. It is in heap 0x21, whose own blocks a walk does not read; until
+    /// 2026-11-29 it was read only where its block's header, 0x30 before it, said 'UD' and a
+    /// small block that held the head (sun_4.ctm, 2026-09-26).
     fn field(&self, at: i64) -> Result<Option<Vec<u8>>> {
-        if let Some(head) = self.read(at, FIELD_HEAD)? {
-            return Ok(Some(head));
-        }
-        let header = at - OBJECT - heaps::BLOCK_HEADER;
-        if at == 0 || header < 0 {
-            return Ok(None);
-        }
-        let data = self.memory.read(header, heaps::BLOCK_HEADER)?;
-        let size = u32(&data, heaps::BLOCK_SIZE)?;
-        // `size > SMALL or size < OBJECT + FIELD_HEAD`, as a range for clippy.
-        if u16(&data, 0)? != heaps::USED_BLOCK
-            || !(OBJECT + FIELD_HEAD..=heaps::SMALL).contains(&size)
-        {
-            return Ok(None);
-        }
-        Ok(Some(self.memory.read(at, FIELD_HEAD)?))
+        self.read(at, FIELD_HEAD)
     }
 
     fn player(&self) -> Result<Option<i64>> {
@@ -957,14 +991,14 @@ impl SunFieldReader {
     /// Every model standing on the field but the player's: its model code names it, and a
     /// trainer is the trainer record of the area it stands on, drawn as the same model, which
     /// names that one alone (`Interactable.own`).
-    fn people(&self, player: i64, area: i64) -> Result<Vec<Interactable>> {
+    fn people(&self, player: i64, area: i64, zone: i64) -> Result<Vec<Interactable>> {
         let found = self.zones.as_ref().and_then(|zones| zones.areas.get(&area));
         let trainers: Vec<&Record> = match found {
             None => Vec::new(),
             Some(found) => found.trainers.iter().flatten().collect(),
         };
         let mut out: Vec<Interactable> = Vec::new();
-        let drawn = self.drawn(player)?;
+        let drawn = self.drawn(player, area, zone)?;
         let places: Vec<(f64, f64)> = drawn.iter().map(|(_model, _head, place)| *place).collect();
         let shapes = self.shapes(&places)?;
         for (model, head, (x, z)) in drawn {
@@ -977,11 +1011,13 @@ impl SunFieldReader {
                     && record.zone.is_some()
                     && py::hypot(record.x - x, record.z - z) <= TRAINER_REACH
             });
+            let height = f32(&head, self.place + 4)?;
             let at = turned(cell(x, z)?, self.turn.get());
             out.push(Interactable {
                 code,
                 source: model,
                 move_model: true,
+                height: height.is_finite().then_some(height),
                 record: record.and_then(|record| record.zone.map(|zone| (zone, record.number))),
                 talked_from: self.talked_from(x, z, &shapes)?,
                 ..Interactable::new("people", "person", at)
@@ -990,8 +1026,15 @@ impl SunFieldReader {
         Ok(out)
     }
 
-    /// Every model drawn on the field but the player's: its address, head and place.
-    fn drawn(&self, player: i64) -> Result<Vec<(i64, Vec<u8>, (f64, f64))>> {
+    /// Every model on the field but the player's that the game shows or would: its address,
+    /// head and place. A model whose drawable node is not set yet is left out, and the field is
+    /// `unsure`. Read only in the blocks the last walk found, as until 2026-11-29, every node of
+    /// an area just loaded was in blocks not yet swept, and counted as drawn, the starters on
+    /// Iki Town's stage, Hau in the lab before he comes in and Rowlet, Cosmog and the other
+    /// starters back from the Pokédex were listed as people (sun_getting_starter,
+    /// sun_kukui_research_lab).
+    fn drawn(&self, player: i64, area: i64, zone: i64) -> Result<Vec<(i64, Vec<u8>, (f64, f64))>> {
+        self.unsure.set(false);
         let managers = self.tracked.borrow().managers.clone();
         let mut out: Vec<(i64, Vec<u8>, (f64, f64))> = Vec::new();
         for manager in managers {
@@ -1003,20 +1046,131 @@ impl SunFieldReader {
                 starts.push(u32(&slots, at)?);
             }
             self.fetch(&starts, self.head)?;
+            let mut standing: Vec<(i64, Vec<u8>, (f64, f64))> = Vec::new();
             for at in (MANAGER_FIRST..MANAGER_SLOTS).step_by(4) {
                 let model = u32(&slots, at)?;
                 if model == player || self.class(model)?.as_deref() != Some(MODEL) {
                     continue;
                 }
-                if let Some((head, place)) = self.standing(model)?
-                    && u32(&head, self.shown)? != 0
-                {
-                    out.push((model, head, place));
+                if let Some((head, place)) = self.standing(model)? {
+                    standing.push((model, head, place));
+                }
+            }
+            let mut holders: Vec<i64> = Vec::new();
+            for (_model, head, _place) in &standing {
+                holders.push(u32(head, MODEL_DRAWN)?);
+            }
+            self.fetch(&holders, HOLDER_SIZE)?;
+            // The Python hands `_fetch` a generator, read only where the memory has `read_each`:
+            // without it the holders are not read here.
+            if self.read_each.is_some() {
+                let mut nodes: Vec<i64> = Vec::new();
+                for &at in &holders {
+                    if let Some(holder) = self.read(at, HOLDER_SIZE)? {
+                        nodes.push(u32(&holder, HOLDER_NODE)?);
+                    }
+                }
+                self.fetch(&nodes, NODE_VISIBLE + 4)?;
+            }
+            let mut seen: Vec<(i64, Vec<u8>, (f64, f64), Option<bool>)> = Vec::new();
+            for (model, head, place) in standing {
+                let visible = self.visible(&head)?;
+                seen.push((model, head, place, visible));
+            }
+            let mut loaded: Vec<&(i64, Vec<u8>, (f64, f64), Option<bool>)> = Vec::new();
+            for one in &seen {
+                if u32(&one.1, self.shown)? != 0 {
+                    loaded.push(one);
+                }
+            }
+            self.unsure
+                .set(loaded.iter().any(|(_, _, _, visible)| visible.is_none()));
+            for (model, head, place, visible) in loaded {
+                if *visible == Some(true) {
+                    out.push((*model, head.clone(), *place));
+                }
+            }
+            // Sun loads a person's model only near the player, and the nurse of a Pokémon Center
+            // the game loads in not at all till the player walks in again: someone set visible
+            // whose model is not loaded stands there all the same where the area places a person
+            // or trainer drawn as them (`_persons_placed`) and gives them a range to be talked to
+            // from (us_pokemon_center_pathfinding_glitch). The living room's unseen models have no
+            // range (spike 117), and the starters it places for a scene nothing to say ("Rowlet 20
+            // east 23 south" in the living room, sun_kukui_research_lab).
+            let mut unloaded: Vec<(i64, Vec<u8>, (f64, f64))> = Vec::new();
+            for (model, head, place, visible) in &seen {
+                if *visible == Some(true) && u32(head, self.shown)? == 0 {
+                    unloaded.push((*model, head.clone(), *place));
+                }
+            }
+            let placed = if unloaded.is_empty() {
+                Vec::new()
+            } else {
+                self.persons_placed(area, zone)?
+            };
+            if !placed.is_empty() {
+                let places: Vec<(f64, f64)> =
+                    out.iter().map(|(_model, _head, place)| *place).collect();
+                let shapes = self.shapes(&places)?;
+                for (model, head, (x, z)) in unloaded {
+                    let code = u32(&head, MODEL_CODE)?;
+                    if placed.iter().any(|&(placed_code, px, pz)| {
+                        placed_code == code && py::hypot(px - x, pz - z) <= PLACED_REACH
+                    }) && !self.talked_from(x, z, &shapes)?.is_empty()
+                    {
+                        out.push((model, head, (x, z)));
+                    }
                 }
             }
             return Ok(out);
         }
         Ok(out)
+    }
+
+    /// Each person with something to say and each trainer the area's records place in `zone`,
+    /// or outdoors in any of its outdoor zones: the model drawn as, and where. The three
+    /// starters the living room's records stand beyond its walls for a scene run nothing when
+    /// talked to (script 0); a Pokémon Center's nurse runs case 5030.
+    fn persons_placed(&self, area: i64, zone: i64) -> Result<Vec<(i64, f64, f64)>> {
+        let Some(zones) = &self.zones else {
+            return Ok(Vec::new());
+        };
+        let Some(found) = zones.areas.get(&area) else {
+            return Ok(Vec::new());
+        };
+        let outdoors = zones.outdoors(zone)?;
+        let people = found
+            .people
+            .iter()
+            .flatten()
+            .filter(|record| record.script != 0);
+        let trainers = found.trainers.iter().flatten();
+        let mut out: Vec<(i64, f64, f64)> = Vec::new();
+        for record in people.chain(trainers) {
+            let placed = record.zone == Some(zone)
+                || (outdoors
+                    && match record.zone {
+                        Some(at) => zones.outdoors(at)?,
+                        None => false,
+                    });
+            if placed {
+                out.push((record.code, record.x, record.z));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether a move model's drawable node is set visible, or None where it is not set yet.
+    fn visible(&self, head: &[u8]) -> Result<Option<bool>> {
+        let holder = self.read(u32(head, MODEL_DRAWN)?, HOLDER_SIZE)?;
+        let node = match holder {
+            None => None,
+            Some(holder) => self.read(u32(&holder, HOLDER_NODE)?, NODE_VISIBLE + 4)?,
+        };
+        Ok(match node {
+            None => None,
+            Some(node) => Some(u32(&node, NODE_VISIBLE)? != 0),
+        })
     }
 
     /// A model's head and where it stands, (x, z), or None for a free slot or a place that
@@ -1042,9 +1196,11 @@ impl SunFieldReader {
 
     /// The things, exits and item balls the field has built actors for, where their records
     /// put them in the world and as wide as the ROM's shapes say. Two things at one place are
-    /// one thing: Iki Town has five of its things twice over, one for each of two scripts.
+    /// one thing: Iki Town has five of its things twice over, one for each of two scripts. One
+    /// over another is two: the stairs' foot and top in Kukui's lab stand on one place, 248
+    /// apart, and upstairs the foot's "stairs up" was the one listed.
     fn placed(&self, area: i64, zone: i64) -> Result<Vec<Interactable>> {
-        let mut said: HashSet<(String, (i64, i64))> = HashSet::new();
+        let mut said: HashSet<(String, (i64, i64), i64)> = HashSet::new();
         self.kept.borrow_mut().taken = HashSet::new();
         let starts: Vec<i64> = self.tracked.borrow().actors.keys().copied().collect();
         self.fetch(&starts, ACTOR_HEAD)?;
@@ -1064,27 +1220,28 @@ impl SunFieldReader {
             let Some(head) = self.read(actor, ACTOR_HEAD)? else {
                 continue;
             };
-            if name == STEP && u32(&head, ARMED)? != 1 {
-                continue;
-            }
             // A zone left tears its balls down, +0x08 cleared with +0x10: neither listed nor taken,
             // so the balls kept from it stay (sun_route_1_zone_line).
             if name == ITEM && u32(&head, ITEM_LIVE)? == 0 {
                 continue;
             }
-            let taken = name == ITEM && u32(&head, ARMED)? != 1;
-            let (x, z) = (f32(&head, ACTOR_X)?, f32(&head, ACTOR_Z)?);
-            if !(x.is_finite() && z.is_finite()) || said.contains(&(name.clone(), cell(x, z)?)) {
+            let taken = name == ITEM && head[ARMED as usize] != 1;
+            let (x, y, z) = (
+                f32(&head, ACTOR_X)?,
+                f32(&head, ACTOR_Y)?,
+                f32(&head, ACTOR_Z)?,
+            );
+            if !(x.is_finite() && y.is_finite() && z.is_finite())
+                || said.contains(&(name.clone(), cell(x, z)?, py::round(y)?))
+            {
                 continue;
             }
-            said.insert((name.clone(), cell(x, z)?));
             let record = match &self.zones {
                 None => None,
                 Some(zones) => {
                     let section = match name.as_str() {
                         WARP => sm_zones::WARPS,
                         ITEM => sm_zones::ITEMS,
-                        STEP => sm_zones::STEPS,
                         _ => sm_zones::THINGS,
                     };
                     zones.record(area, section, x, z)?
@@ -1096,12 +1253,26 @@ impl SunFieldReader {
             if self.zones.is_some() && record.is_none() {
                 continue;
             }
-            match made(&name, x, z, record.as_ref(), zone, self.hidden)? {
-                Some(item) if taken => {
-                    self.kept.borrow_mut().taken.insert(item.key());
-                }
-                Some(item) => out.push(item),
-                None => {}
+            let Some(item) = made(
+                &name,
+                x,
+                z,
+                record.as_ref(),
+                zone,
+                self.hidden,
+                Some(y),
+                &self.furniture,
+            )?
+            else {
+                continue;
+            };
+            // Only what is listed takes its cell: in Heahea City a thing that runs nothing stands
+            // on the cell of one that does, and comes first (`zones.NO_CASE`).
+            said.insert((name.clone(), cell(x, z)?, py::round(y)?));
+            if taken {
+                self.kept.borrow_mut().taken.insert(item.key());
+            } else {
+                out.push(item);
             }
         }
         Ok(out)
@@ -1142,9 +1313,17 @@ impl SunFieldReader {
                     {
                         continue;
                     }
-                    said.insert((actor, at));
-                    if let Some(item) = made(actor, record.x, record.z, Some(record), zone, false)?
-                    {
+                    if let Some(item) = made(
+                        actor,
+                        record.x,
+                        record.z,
+                        Some(record),
+                        zone,
+                        false,
+                        None,
+                        &self.furniture,
+                    )? {
+                        said.insert((actor, at));
                         out.push(item);
                     }
                 }
@@ -1153,9 +1332,9 @@ impl SunFieldReader {
         Ok(out)
     }
 
-    /// The class `address` was built as, read only if its vtable is inside a block read.
+    /// The class `address` was built as, read only where Sun keeps its objects.
     fn class(&self, address: i64) -> Result<Option<String>> {
-        if self.inside(address, 4) {
+        if heaps::readable(address, 4) {
             self.names.of_object(address)
         } else {
             Ok(None)
@@ -1170,7 +1349,7 @@ impl SunFieldReader {
         if let Some(read_each) = &self.read_each {
             let reads: Vec<(i64, i64)> = starts
                 .iter()
-                .filter(|&&start| self.inside(start, size))
+                .filter(|&&start| heaps::readable(start, size))
                 .map(|&start| (start, size))
                 .collect();
             read_each(&reads)?;
@@ -1178,36 +1357,14 @@ impl SunFieldReader {
         Ok(())
     }
 
-    /// These bytes, or None where they are not all inside one block the last sweep read.
+    /// These bytes, or None where they are not all where Sun keeps its objects: a pointer not
+    /// set yet, or one out of memory since freed.
     fn read(&self, address: i64, size: i64) -> Result<Option<Vec<u8>>> {
-        if self.inside(address, size) {
+        if heaps::readable(address, size) {
             Ok(Some(self.memory.read(address, size)?))
         } else {
             Ok(None)
         }
-    }
-
-    fn inside(&self, address: i64, size: i64) -> bool {
-        // The heaps' watch takes a block out of bounds the look a larger one is taken over it,
-        // with no sweep to follow (`heaps.SmallBlocks`).
-        let mut bounds = self.bounds.borrow_mut();
-        if let Some(walked) = &self.walked {
-            let current = walked();
-            let changed = match &bounds.source {
-                Some(source) => !Rc::ptr_eq(&current, source),
-                None => true,
-            };
-            if changed {
-                let source = walked();
-                let mut blocks = source.to_vec();
-                blocks.sort();
-                bounds.starts = blocks.iter().map(|&(start, _end)| start).collect();
-                bounds.blocks = blocks;
-                bounds.source = Some(source);
-            }
-        }
-        let at = bounds.starts.partition_point(|&start| start <= address) as i64 - 1;
-        at >= 0 && address + size <= bounds.blocks[at as usize].1
     }
 }
 
@@ -1231,6 +1388,7 @@ pub(crate) fn group_exits(mut items: Vec<Interactable>) -> Vec<Interactable> {
                 && items[other].category == "exits"
                 && items[index].zone == items[other].zone
                 && items[index].home == items[other].home
+                && items[index].height == items[other].height
                 && items[index].kind == items[other].kind
                 && items[index].code == items[other].code
                 && beside(&items[index], &items[other]);
@@ -1263,8 +1421,11 @@ fn tuple_less(a: (f64, i64), b: (f64, i64)) -> bool {
 }
 
 /// What an actor, or a record without one, of the class `name` is, in the world's cells: an
-/// exit, a thing, an item ball or the story's step, as wide as its record's shape, keyed by its
-/// cell. A hidden item only where `hidden` asks for them, None otherwise.
+/// exit, a thing or an item ball, as wide as its record's shape, keyed by its
+/// cell. A hidden item only where `hidden` asks for them, None otherwise, and None for a thing
+/// that runs no case or is Zygarde's (`zones.NO_CASE`, `zones.ZYGARDE`). `height` is the
+/// actor's y, and None for a record alone.
+#[allow(clippy::too_many_arguments)]
 fn made(
     name: &str,
     x: f64,
@@ -1272,6 +1433,8 @@ fn made(
     record: Option<&Record>,
     zone: i64,
     hidden: bool,
+    height: Option<f64>,
+    furniture: &IndexMap<i64, String>,
 ) -> Result<Option<Interactable>> {
     let at = cell(x, z)?;
     let (first, size) = reach(at, record)?;
@@ -1291,6 +1454,7 @@ fn made(
             code: record.map_or(0, |record| record.kind),
             source: place_of(WARP_SOURCE, x, z)?,
             home: Some(home),
+            height,
             ..Interactable::new("exits", exit(record), first)
         }));
     }
@@ -1309,6 +1473,7 @@ fn made(
                 code: record.code,
                 source: place_of(ITEM_SOURCE, x, z)?,
                 home: Some(home),
+                height,
                 ..Interactable::new("items", HIDDEN_ITEM, first)
             }));
         }
@@ -1317,24 +1482,24 @@ fn made(
             code: record.map_or(0, |record| record.code),
             source: place_of(ITEM_SOURCE, x, z)?,
             home: Some(home),
+            height,
             ..Interactable::new("items", "item ball", first)
         }));
     }
-    if name == STEP {
-        return Ok(Some(Interactable {
-            size,
-            code: record.map_or(0, |record| record.number),
-            source: place_of(TRIGGER_SOURCE, x, z)?,
-            home: Some(home),
-            ..Interactable::new("signs", "scene spot", first)
-        }));
+    // A thing facing which runs nothing, or a Zygarde Cell the game does not show yet, is not
+    // worth walking to.
+    if let Some(record) = record
+        && (record.code == sm_zones::NO_CASE || sm_zones::ZYGARDE.contains(&record.code))
+    {
+        return Ok(None);
     }
     Ok(Some(Interactable {
         size,
         code: record.map_or(0, |record| record.script),
         source: place_of(FURNITURE_SOURCE, x, z)?,
         home: Some(home),
-        ..Interactable::new("signs", thing(record), first)
+        height,
+        ..Interactable::new("signs", &thing(record, furniture), first)
     }))
 }
 
@@ -1355,22 +1520,28 @@ fn exit(record: Option<&Record>) -> &'static str {
     }
 }
 
-/// A signpost as a sign, a Pokémon Center's PC as the PC, anything else read by facing it as
-/// an object, as ORAS says them.
-fn thing(record: Option<&Record>) -> &'static str {
+/// A signpost as a sign, a Pokémon Center's PC as the PC, a thing running one of the game's
+/// shared scripts as the shipped table calls it (`names.FURNITURE`), every house's TV one of
+/// them, and anything else read by facing it as an object, as ORAS says them.
+pub(crate) fn thing(record: Option<&Record>, furniture: &IndexMap<i64, String>) -> String {
     if let Some(record) = record
         && record.script == 0
         && sm_zones::SIGNS.contains(&record.kind)
     {
-        return "sign";
+        return "sign".to_string();
     }
     if let Some(record) = record
         && record.script == 0
         && record.kind == sm_zones::PC
     {
-        return PC;
+        return PC.to_string();
     }
-    "object"
+    if let Some(record) = record
+        && let Some(said) = furniture.get(&record.code)
+    {
+        return said.clone();
+    }
+    "object".to_string()
 }
 
 /// A little-endian f32 each four bytes of what `struct.unpack_from` took, as the floats they are.
