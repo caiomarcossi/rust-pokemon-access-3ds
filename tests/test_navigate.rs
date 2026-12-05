@@ -8,11 +8,11 @@ use std::sync::Arc;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::core::config::Navigation;
-use crate::core::keyfile;
 use crate::core::keys::{SHIFT_DOWN, SHIFT_UP, key_name};
 use crate::core::names::Names;
 use crate::core::pathfind::{self, Cell, Leg, nearest};
 use crate::core::speech::{Backend, Category, Speech, default_interrupts};
+use crate::core::{azahar, keyfile};
 use crate::games::common::field::chunk::{ANY_FLOOR, BLOCKED, CHUNK, Chunk, Floor, KIND_SHIFT};
 use crate::games::common::field::climb::Walls;
 use crate::games::common::field::grind::GrindRails;
@@ -1694,6 +1694,107 @@ fn test_p_goes_to_whatever_the_navigation_keys_are_on() {
         said(&rig.backend),
         ["person, 1 of 1, 10 east 5 south", "10 east, 4 south"]
     );
+}
+
+/// Sun's Iki Town has a scene spot over the whole stair up to Mahalo Trail, and P went
+/// west into a dead end, "then can't continue"; it now goes north first, up the stair.
+#[test]
+fn test_a_scene_spot_over_the_only_way_is_crossed_and_one_with_a_way_round_is_not() {
+    let mut wall: Vec<Cell> = (80..120).filter(|&x| x != 90).map(|x| (x, 175)).collect();
+    wall.extend(
+        [80, 119]
+            .into_iter()
+            .flat_map(|x| (160..200).map(move |z| (x, z))),
+    );
+    wall.extend((80..120).flat_map(|x| [160, 199].into_iter().map(move |z| (x, z))));
+    let door = Interactable {
+        zone: Some(0xDF),
+        source: place_source(WARP_SOURCE, 0).unwrap(),
+        ..Interactable::new("exits", "door", (90, 170))
+    };
+    let spot = Interactable {
+        source: place_source(TRIGGER_SOURCE, 0).unwrap(),
+        ..Interactable::new("signs", "scene spot", (90, 175))
+    };
+    let field = || Field {
+        interactables: vec![door.clone(), spot.clone()],
+        ..Field::new(0x6, (90, 180))
+    };
+    let mut rig = navigator(Want {
+        exits: true,
+        blocked: wall,
+        ..on(field())
+    });
+    rig.press(PATHFIND);
+    assert_eq!(said(&rig.backend), ["10 north"]);
+    let mut rig = navigator(Want {
+        exits: true,
+        ..on(field())
+    });
+    rig.press(PATHFIND);
+    let spoken = said(&rig.backend);
+    assert!(!spoken[0].contains("can't continue") && spoken[0] != "10 north");
+}
+
+/// On Route 1 Kukui's scene spot lay under the player after it turned them back, and P to
+/// Iki Town said "no path to path" until they stepped off it.
+#[test]
+fn test_a_scene_spot_under_the_player_is_walked_off() {
+    let door = Interactable {
+        zone: Some(0xDF),
+        source: place_source(WARP_SOURCE, 0).unwrap(),
+        ..Interactable::new("exits", "door", (90, 170))
+    };
+    let spot = Interactable {
+        size: (5, 5),
+        source: place_source(TRIGGER_SOURCE, 0).unwrap(),
+        ..Interactable::new("signs", "scene spot", (88, 178))
+    };
+    let mut rig = navigator(Want {
+        exits: true,
+        ..on(Field {
+            interactables: vec![door, spot],
+            ..Field::new(0x6, (90, 180))
+        })
+    });
+    rig.press(PATHFIND);
+    assert_eq!(said(&rig.backend), ["10 north"]);
+}
+
+/// Sun's lottery clerk in Festival Plaza stands in her stall, walled in, and P said "no
+/// path"; the game speaks to her from where the range it gives her reaches over the counter,
+/// and P now leads there and no further (spike 318).
+#[test]
+fn test_someone_walled_in_is_walked_to_where_their_talk_range_reaches() {
+    let stall: Vec<Cell> = (97..104)
+        .flat_map(|x| (176..183).map(move |z| (x, z)))
+        .filter(|&cell| cell != (100, 179))
+        .collect();
+    let clerk = Interactable {
+        source: 0x08D1E9A8,
+        move_model: true,
+        talked_from: vec![((100, 183), pathfind::NORTH), ((96, 179), pathfind::EAST)],
+        ..Interactable::new("people", "person", (100, 179))
+    };
+    let field = |clerk: Interactable| Field {
+        interactables: vec![clerk],
+        ..Field::new(0x6, (100, 188))
+    };
+    let mut rig = navigator(Want {
+        blocked: stall.clone(),
+        ..on(field(clerk.clone()))
+    });
+    rig.press(PATHFIND);
+    assert_eq!(said(&rig.backend), ["5 north"]);
+    let mut rig = navigator(Want {
+        blocked: stall,
+        ..on(field(Interactable {
+            talked_from: Vec::new(),
+            ..clerk
+        }))
+    });
+    rig.press(PATHFIND);
+    assert!(said(&rig.backend).last().unwrap().starts_with("no path"));
 }
 
 #[test]
@@ -5737,7 +5838,9 @@ fn bound(mode: &str, key: &str) -> &'static str {
 fn test_berry_pickers_number_row_is_taken_only_while_it_runs() {
     let digits: HashSet<String> = "1234567890".chars().map(|c| c.to_string()).collect();
     assert!(bound_keys(&DEFAULT_BINDINGS).is_disjoint(&digits));
-    assert_eq!(context_keys(&DEFAULT_CONTEXTS, Some(BERRY_PICKER)), digits);
+    let mut taken = digits.clone();
+    taken.insert("c".to_string());
+    assert_eq!(context_keys(&DEFAULT_CONTEXTS, Some(BERRY_PICKER)), taken);
     assert_eq!(
         "17890"
             .chars()
@@ -5838,7 +5941,7 @@ fn test_no_key_of_the_default_bindings_is_a_button_the_player_presses() {
     let config = include_str!("fake_qt_config.ini")
         .replace("\r\n", "\n")
         .replace('\r', "\n");
-    let taken = keyfile::taken(&DEFAULT_BINDINGS, &keyfile::emulator_keys(&config).unwrap());
+    let taken = keyfile::taken(&DEFAULT_BINDINGS, &azahar::emulator_keys(&config).unwrap());
     let controls: HashSet<String> = taken.into_iter().map(|(control, _, _)| control).collect();
     assert_eq!(
         controls,

@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::test_app::ENVIRONMENT;
 use crate::core::config::{self, General, Navigation, Table, Ui, Value};
-use crate::core::keyfile;
 use crate::core::toml as toml_text;
 use crate::core::words::own;
+use crate::core::{azahar, keyfile};
 use crate::py;
 
 /// pytest's `tmp_path`: a folder of this test's own, gone when the test is.
@@ -154,6 +154,110 @@ fn test_the_first_run_writes_every_default_and_reads_them_back() {
     );
 }
 
+/// The file a new player's first run writes, in English. A setting gained, or its words changed,
+/// changes it: `config.render()` writes it again.
+const AS_WRITTEN: &str = include_str!("config_as_written.toml");
+
+/// Every table in its place, each setting at its default with its words, and read back as the
+/// defaults, nothing added or taken out of the file.
+#[test]
+fn test_a_new_player_s_file_is_written_whole_and_read_back_unchanged() {
+    let tmp_path = TmpPath::new();
+    let home = tmp_path.join("home");
+    prepare(&home, &tmp_path.join("none.ini"), false);
+    let path = home.join("config.toml");
+    let written = AS_WRITTEN.replace("\r\n", "\n").replace('\r', "\n");
+    assert_eq!(read_text(&path), written);
+    let again = prepare(&home, &tmp_path.join("none.ini"), false);
+    assert_eq!(read_text(&path), written);
+    assert_eq!(again.tables, config::Tables::default());
+    let path = py::path_str(&path);
+    assert!(!again.notes.iter().any(|note| note.contains(&path)));
+}
+
+/// A setting of each table read into that table, and one of the wrong kind in each noted in
+/// the order they have always come, `[pa3ds.extras]` before `[pa3ds.training]` though the file
+/// has them the other way round.
+#[test]
+fn test_each_table_is_read_into_its_own_place_and_noted_in_its_turn() {
+    let tmp_path = TmpPath::new();
+    let home = tmp_path.join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        "[pa3ds]\nkeys = false\npoll_rate = \"x\"\n\n[pa3ds.ui]\npauses = true\ninterrupt = 1\n\n\
+         [pa3ds.audio]\nticks = 0.5\ntones = \"x\"\n\n[pa3ds.navigation]\nshow_y = true\n\
+         positions = 1\n\n[pa3ds.touch]\nwrap = false\nnext_row = 1\n\n[pa3ds.amie]\n\
+         fidgets = true\nberry_first = 1\n\n[pa3ds.training]\nblock_lead = 0.3\nshot_cue = 1\n\n\
+         [pa3ds.extras]\nconditions = true\nbase_stats = 1\n",
+    )
+    .unwrap();
+    let settings = prepare(&home, &tmp_path.join("none.ini"), false);
+    assert_eq!(
+        settings.tables,
+        config::Tables {
+            general: General {
+                keys: false,
+                ..General::default()
+            },
+            ui: Ui {
+                pauses: true,
+                ..Ui::default()
+            },
+            audio: config::Audio {
+                ticks: 0.5,
+                ..config::Audio::default()
+            },
+            navigation: Navigation {
+                show_y: true,
+                ..Navigation::default()
+            },
+            touch: config::Touch {
+                wrap: false,
+                ..config::Touch::default()
+            },
+            amie: config::Amie {
+                fidgets: true,
+                ..config::Amie::default()
+            },
+            extras: config::Extras {
+                conditions: true,
+                ..config::Extras::default()
+            },
+            training: config::Training {
+                block_lead: 0.3,
+                ..config::Training::default()
+            },
+        }
+    );
+    let noted: Vec<&str> = settings
+        .notes
+        .iter()
+        .filter(|note| note.ends_with("is not a setting it can take"))
+        .map(|note| {
+            note.split_once(": ")
+                .expect("a note names its file")
+                .1
+                .split(" =")
+                .next()
+                .unwrap_or("")
+        })
+        .collect();
+    assert_eq!(
+        noted,
+        [
+            "[pa3ds] poll_rate",
+            "[pa3ds.ui] interrupt",
+            "[pa3ds.audio] tones",
+            "[pa3ds.navigation] positions",
+            "[pa3ds.touch] next_row",
+            "[pa3ds.amie] berry_first",
+            "[pa3ds.extras] base_stats",
+            "[pa3ds.training] shot_cue",
+        ]
+    );
+}
+
 /// The RPC server above all: Azahar ships it off, and without it pa3ds hears nothing.
 #[test]
 fn test_a_fresh_azahar_gets_pa3ds_s_settings_with_their_flags_off() {
@@ -170,6 +274,145 @@ fn test_a_fresh_azahar_gets_pa3ds_s_settings_with_their_flags_off() {
     );
     assert_eq!(settings.said, "Azahar settings applied");
     assert_eq!(prepare(&tmp_path.join("home"), &ini, false).said, "");
+}
+
+/// This machine's C-stick in `fake_qt_config.ini`, its keys and its scale left to fill in.
+const C_STICK: &str = "code$0{}$1engine$0keyboard:maptype$0guid+port,code$0{}$1engine$0keyboard:\
+                       maptype$0guid+port,code$0{}$1engine$0keyboard:maptype$0guid+port,code$0{}$1\
+                       engine$0keyboard:maptype$0guid+port,down:code$075$1engine$0keyboard,engine:\
+                       analog_from_button,left:code$074$1engine$0keyboard,modifier:code$068$1engine\
+                       $0keyboard,modifier_scale:{},right:code$076$1engine$0keyboard,up:code$0{}$1\
+                       engine$0keyboard";
+
+/// `C_STICK.format(*filled)`.
+fn c_stick(filled: [&str; 6]) -> String {
+    let mut out = C_STICK.to_string();
+    for each in filled {
+        out = out.replacen("{}", each, 1);
+    }
+    out
+}
+
+/// What a start writes into Azahar's `qt-config.ini`, the settings file's `[azahar]` and then
+/// the keys file's, into a fresh Azahar's settings and this machine's whole `[Controls]`: these
+/// lines and no other, each value with its `\default` flag off, CRLF kept.
+#[test]
+fn test_a_start_writes_into_azahar_s_file_these_lines_alone() {
+    let tmp_path = TmpPath::new();
+    let controls = include_str!("fake_qt_config.ini")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let before = emulator_text() + &py::splitlines(&controls).join("\r\n") + "\r\n";
+    let ini = tmp_path.join("qt-config.ini");
+    fs::write(&ini, &before).unwrap();
+    let home = tmp_path.join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(
+        home.join("keys.toml"),
+        "[azahar]\nstart = \"y\"\n\n[azahar.c_stick]\nup = \"w\"\nmodifier_scale = 0.25\n",
+    )
+    .unwrap();
+    let settings = prepare(&home, &ini, false);
+    let defaults: keyfile::Bindings = [(
+        "list".to_string(),
+        [("k".to_string(), "item read".to_string())]
+            .into_iter()
+            .collect(),
+    )]
+    .into_iter()
+    .collect();
+    let keys = keyfile::prepare(
+        &defaults,
+        Some(&home),
+        Some(&settings.emulator),
+        true,
+        false,
+        None,
+    )
+    .unwrap();
+    let after = read(&ini);
+    assert!(!after.replace("\r\n", "").contains('\n'));
+    let was: Vec<&str> = before.split("\r\n").collect();
+    let now: Vec<&str> = after.split("\r\n").collect();
+    assert_eq!(was.len(), now.len());
+    let changed: Vec<(String, String)> = was
+        .iter()
+        .zip(&now)
+        .filter(|(was, now)| was != now)
+        .map(|(was, now)| (was.to_string(), now.to_string()))
+        .collect();
+    let expected: Vec<(String, String)> = [
+        (
+            "enable_rpc_server\\default=true",
+            "enable_rpc_server\\default=false",
+        ),
+        ("enable_rpc_server=false", "enable_rpc_server=true"),
+        ("log_filter\\default=true", "log_filter\\default=false"),
+        (
+            "log_filter=*:Info",
+            "log_filter=\"*:Info RPC_Server:Error\"",
+        ),
+        ("graphics_api\\default=true", "graphics_api\\default=false"),
+        ("graphics_api=1", "graphics_api=2"),
+        (
+            "async_shader_compilation\\default=true",
+            "async_shader_compilation\\default=false",
+        ),
+        (
+            "async_shader_compilation=false",
+            "async_shader_compilation=true",
+        ),
+        (
+            "shaders_accurate_mul\\default=true",
+            "shaders_accurate_mul\\default=false",
+        ),
+        ("shaders_accurate_mul=true", "shaders_accurate_mul=false"),
+        ("use_vsync\\default=true", "use_vsync\\default=false"),
+        ("use_vsync=true", "use_vsync=false"),
+        (
+            "profiles\\1\\button_start\\default=true",
+            "profiles\\1\\button_start\\default=false",
+        ),
+        (
+            "profiles\\1\\button_start=\"code:77,engine:keyboard\"",
+            "profiles\\1\\button_start=\"code:89,engine:keyboard\"",
+        ),
+        (
+            &format!(
+                "profiles\\1\\c_stick=\"{}\"",
+                c_stick(["73", "74", "75", "76", "0.500000", "73"])
+            ),
+            &format!(
+                "profiles\\1\\c_stick=\"{}\"",
+                c_stick(["74", "75", "76", "87", "0.250000", "87"])
+            ),
+        ),
+        (
+            "profiles\\1\\use_touchpad\\default=true",
+            "profiles\\1\\use_touchpad\\default=false",
+        ),
+        (
+            "profiles\\1\\use_touchpad=false",
+            "profiles\\1\\use_touchpad=true",
+        ),
+        (
+            "profiles\\1\\controller_touch_device\\default=true",
+            "profiles\\1\\controller_touch_device\\default=false",
+        ),
+        (
+            "profiles\\1\\controller_touch_device=",
+            "profiles\\1\\controller_touch_device=\
+             \"engine:cemuhookudp,max_x:320,max_y:240,min_x:0,min_y:0\"",
+        ),
+    ]
+    .iter()
+    .map(|(was, now)| (was.to_string(), now.to_string()))
+    .collect();
+    assert_eq!(changed, expected);
+    assert_eq!(
+        (settings.said.as_str(), keys.said.as_str()),
+        ("Azahar settings applied", "keys applied to Azahar")
+    );
 }
 
 #[test]
@@ -409,7 +652,7 @@ fn test_the_tables_go_in_pa3ds_s_order_azahar_last() {
         .collect();
     let expected: Vec<String> = [""]
         .into_iter()
-        .chain(config::TABLES)
+        .chain(config::TABLES.map(|(name, _)| name))
         .chain(["azahar"])
         .map(String::from)
         .collect();
@@ -457,6 +700,30 @@ fn test_azahar_s_settings_go_only_where_azahar_has_none_and_pa3ds_ships_none() {
         settings.notes
     );
     assert!(read(&ini).contains("region_value=1"));
+}
+
+/// `fill` would add an `[azahar]` declaring that table twice, so the file is left as it was,
+/// readable; and `tidy` takes out no dotted key's line, so it is not said to have gone.
+#[test]
+fn test_a_dotted_key_leaves_the_file_as_it_was() {
+    let tmp_path = TmpPath::new();
+    let home = tmp_path.join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("config.toml"), "azahar.made_up = 1\n").unwrap();
+    let ini = tmp_path.join("qt-config.ini");
+    fs::write(&ini, emulator_text()).unwrap();
+    for _start in 0..2 {
+        let settings = config::prepare(Some(&home), Some(&ini), true, false).unwrap();
+        let notes = &settings.notes;
+        assert!(!notes.iter().any(|note| note.contains("could not be read")));
+        assert!(notes.iter().any(|note| note.contains("left as it was")));
+        assert!(
+            !notes
+                .iter()
+                .any(|note| note.contains("Azahar has no setting"))
+        );
+    }
+    assert_eq!(read_text(&home.join("config.toml")), "azahar.made_up = 1\n");
 }
 
 #[test]
@@ -684,19 +951,19 @@ fn test_a_portable_azahar_beside_pa3ds_is_found_over_an_old_appdata_config() {
     // SAFETY: every test that touches the environment holds `ENVIRONMENT`.
     unsafe { std::env::set_var("APPDATA", tmp_path.join("appdata")) };
     let home = tmp_path.join("home");
-    keyfile::LOOKED_IN.with(|looked_in| {
+    azahar::LOOKED_IN.with(|looked_in| {
         *looked_in.borrow_mut() = Some([None, Some(tmp_path.join("Azahar"))]);
     });
     let found = config::prepare(Some(&home), None, true, false).unwrap();
     let running = azahar(&tmp_path.join("elsewhere"));
-    keyfile::LOOKED_IN.with(|looked_in| {
+    azahar::LOOKED_IN.with(|looked_in| {
         *looked_in.borrow_mut() = Some([
             Some(tmp_path.join("elsewhere")),
             Some(tmp_path.join("Azahar")),
         ]);
     });
     let found_running = config::prepare(Some(&home), None, true, false).unwrap();
-    keyfile::LOOKED_IN.with(|looked_in| *looked_in.borrow_mut() = None);
+    azahar::LOOKED_IN.with(|looked_in| *looked_in.borrow_mut() = None);
     // SAFETY: as above.
     unsafe {
         match appdata {
@@ -830,7 +1097,7 @@ fn test_a_folder_is_not_kept_in_a_file_that_will_not_parse() {
 /// pa3ds's own words (docs/plans/pa3ds-window.md): a message missing is said as its id.
 #[test]
 fn test_every_setting_has_a_name_and_says_what_it_does_in_english() {
-    for table in config::TABLES {
+    for (table, _) in config::TABLES {
         for (name, _) in config::defaults(table) {
             let message = config::message(&format!("{table}.{name}"));
             assert_ne!(own(&message, &[]), message);

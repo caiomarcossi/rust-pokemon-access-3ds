@@ -13,7 +13,8 @@ use crate::games::common::layout::{Layouts, MAX_DEPTH};
 use crate::games::common::layout_file::{LayoutFile, LayoutFiles};
 use crate::games::common::lyt;
 use crate::games::common::pictures::{EMPTY, words_in};
-use crate::games::common::screen::{Pictures, ScreenText, distinct, in_rows};
+use crate::games::common::screen::{Pictures, ScreenText};
+use crate::games::common::screen_order::{distinct, in_rows};
 use crate::games::common::slots::Occupant;
 use crate::py::{self, Result};
 
@@ -43,11 +44,14 @@ pub struct CursorItem {
     /// A pane of the list of rows it is one of, where its cursor knows it (`MenuCursors`), or 0:
     /// the details kept from moves along one list are not another's.
     pub rows: i64,
+    /// A keyboard's key (`KeyCursors`): its words are all it is, a digit as much as a letter,
+    /// never a count of something the screen names elsewhere.
+    pub key: bool,
 }
 
 impl CursorItem {
-    /// `CursorItem(cursor, pieces, opened)`: `quiet` and `rows` left to their defaults, False
-    /// and 0.
+    /// `CursorItem(cursor, pieces, opened)`: `quiet`, `rows` and `key` left to their defaults,
+    /// False, 0 and False.
     pub fn new(cursor: i64, pieces: Vec<ScreenText>, opened: bool) -> Self {
         CursorItem {
             cursor,
@@ -55,6 +59,7 @@ impl CursorItem {
             opened,
             quiet: false,
             rows: 0,
+            key: false,
         }
     }
 }
@@ -74,6 +79,9 @@ pub struct CursorPoll {
     /// The TextBoxes of the rows drawn like those an app menu's cursor is over
     /// (`MenuCursors.rows`): its list's, which are its to say.
     pub rows: HashSet<i64>,
+    /// A cursor's source has moved and no cursor has said its item since (`Gen6Profile`): the
+    /// PC Box turns its summary to the Pokémon as the byte moves, before its pointer sets off.
+    pub chased: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -92,6 +100,8 @@ pub struct Spot {
     pub y: f64,
     pub anchor: i64,
     pub root: i64,
+    /// Its button had words of its own on screen as it was found (`PictureCursors`).
+    pub worded: bool,
 }
 
 /// What the Python keeps as `where: object`: where a cursor was when it last said an item, a place
@@ -119,6 +129,12 @@ pub struct Panes {
     pub pictures: Option<Pictures>,
     /// Who is in a PC Box's slot, said while a Pokémon is carried (`slots`), or None.
     pub occupant: Option<Occupant>,
+    /// Whether the screen shows no summary of the slot under its pointer, each slot said
+    /// with who is in it (`slots.slot`'s `named`): a trade's.
+    pub named: Rc<dyn Fn() -> bool>,
+    /// The slot the PC Box's pointer is on or gliding to, as the game counts its grid's
+    /// (`slots.nth`), or None where the game does not say or is not read.
+    pub slot: Option<Slot>,
     /// Whether Sun's cursor pane and its boxes' pointers are read: ORAS and X have none.
     pub cursor_panes: bool,
     /// (root, group) -> the words of the group's first picture's texture, once known.
@@ -127,6 +143,9 @@ pub struct Panes {
     cursor_textures: RefCell<IndexMap<(i64, i64), bool>>,
 }
 
+/// `Callable[[], int | None]`: the slot the PC Box's pointer is going to (`Panes.slot`).
+pub type Slot = Rc<dyn Fn() -> Result<Option<i64>>>;
+
 impl Panes {
     pub fn new(
         layouts: Rc<Layouts>,
@@ -134,12 +153,16 @@ impl Panes {
         pictures: Option<Pictures>,
         cursor_panes: bool,
         occupant: Option<Occupant>,
+        slot: Option<Slot>,
+        named: Rc<dyn Fn() -> bool>,
     ) -> Self {
         Panes {
             layouts,
             files,
             pictures,
             occupant,
+            named,
+            slot,
             cursor_panes,
             picture_words: RefCell::new(IndexMap::new()),
             cursor_textures: RefCell::new(IndexMap::new()),
@@ -212,7 +235,7 @@ impl Panes {
 
     /// The first texture a picture pane's layout file gives it, or None.
     pub fn texture(&self, pane: i64, file: &LayoutFile) -> Result<Option<String>> {
-        let name = self.pane_name(pane)?;
+        let name = self.layouts.pane_name(pane)?;
         Ok(file
             .textures
             .get(&name)
@@ -334,7 +357,7 @@ impl Panes {
                     .insert((root, pane), drawn);
                 return Ok(drawn);
             };
-            let name = self.pane_name(pane)?;
+            let name = self.layouts.pane_name(pane)?;
             let textures = match file.textures.get(&name) {
                 Some(textures) if !textures.is_empty() => Some(textures),
                 _ => file
@@ -385,13 +408,6 @@ impl Panes {
     pub fn parent(&self, pane: i64) -> Result<i64> {
         u32(&self.layouts.pane(pane)?, lyt::PARENT)
     }
-
-    /// A pane's name as its layout file gives it: the bytes up to the first NUL, decoded as ASCII.
-    pub fn pane_name(&self, pane: i64) -> Result<String> {
-        let raw = self.layouts.name(pane)?;
-        let end = raw.iter().position(|&byte| byte == 0).unwrap_or(raw.len());
-        Ok(py::decode_ascii(&raw[..end]))
-    }
 }
 
 /// What each cursor was over and has said, by the cursor.
@@ -400,15 +416,76 @@ impl Panes {
 #[derive(Default)]
 pub struct Said {
     /// Cursor -> the pieces under it at the last poll, for cursors on screen.
-    pub under: RefCell<IndexMap<i64, Vec<ScreenText>>>,
+    under: RefCell<IndexMap<i64, Vec<ScreenText>>>,
     /// Cursor -> the words last reported and where they were, for cursors on screen.
-    pub said: RefCell<IndexMap<i64, Words>>,
+    said: RefCell<IndexMap<i64, Words>>,
     /// Cursor -> the words under it and where, at the last poll, for those said once they
     /// read the same twice.
-    pub steady: RefCell<IndexMap<i64, Words>>,
+    steady: RefCell<IndexMap<i64, Words>>,
 }
 
 impl Said {
+    /// Has the cursor said what it is over, or been restarted, since it came on screen?
+    /// (Python's `cursor in said`.)
+    pub fn contains(&self, cursor: i64) -> bool {
+        self.said.borrow().contains_key(&cursor)
+    }
+
+    /// The words the cursor last said and where they were, or None.
+    pub fn last(&self, cursor: i64) -> Option<Words> {
+        self.said.borrow().get(&cursor).cloned()
+    }
+
+    /// The pieces under the cursor at the last poll; none for a cursor not read.
+    pub fn under(&self, cursor: i64) -> Vec<ScreenText> {
+        self.under
+            .borrow()
+            .get(&cursor)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The pieces under each cursor on screen (`CursorPoll.under`).
+    pub fn under_each(&self) -> Vec<Vec<ScreenText>> {
+        self.under.borrow().values().cloned().collect()
+    }
+
+    /// The layouts, by their roots, of what every cursor but these is over. A set only tested.
+    pub fn claimed_roots(&self, besides: &dyn Fn(i64) -> bool) -> HashSet<i64> {
+        self.under
+            .borrow()
+            .iter()
+            .filter(|(cursor, _)| !besides(**cursor))
+            .flat_map(|(_, pieces)| pieces.iter().map(|piece| piece.root))
+            .collect()
+    }
+
+    /// Take what the cursor is over without saying it: an item still being laid out.
+    pub fn note(&self, cursor: i64, inside: Vec<ScreenText>) {
+        self.under.borrow_mut().insert(cursor, inside);
+    }
+
+    /// Forget what the cursor said, so that it says what it is over again, as a cursor that
+    /// moved there rather than one that opened.
+    pub fn restart(&self, cursor: i64) {
+        self.said
+            .borrow_mut()
+            .insert(cursor, (Vec::new(), Where::Nothing));
+    }
+
+    /// Forget what the cursor read at the last poll, so that it waits for two polls reading
+    /// the same again (`report_steady`).
+    pub fn unsteady(&self, cursor: i64) {
+        self.steady.borrow_mut().shift_remove(&cursor);
+    }
+
+    /// A cursor still on screen over nothing it may say: what it is over and its steady read
+    /// are forgotten, what it said kept.
+    pub fn over_nothing(&self, cursor: i64) {
+        self.under.borrow_mut().shift_remove(&cursor);
+        self.steady.borrow_mut().shift_remove(&cursor);
+    }
+
     /// Report what the cursor is over, whenever the words or the place they are in changed.
     ///
     /// The place matters as much as the words. A party screen with five empty slots gives every
@@ -423,10 +500,12 @@ impl Said {
         r#where: Where,
         quiet: bool,
     ) {
-        self.report_in(cursor, inside, items, r#where, quiet, 0);
+        self.report_in(cursor, inside, items, r#where, quiet, 0, false);
     }
 
-    /// `report(..., rows=rows)`: the item one of the list of rows `rows` is a pane of.
+    /// `report(..., rows=rows, key=key)`: the item one of the list of rows `rows` is a pane of,
+    /// or a keyboard's key.
+    #[allow(clippy::too_many_arguments)]
     pub fn report_in(
         &self,
         cursor: i64,
@@ -435,6 +514,7 @@ impl Said {
         r#where: Where,
         quiet: bool,
         rows: i64,
+        key: bool,
     ) {
         self.under.borrow_mut().insert(cursor, inside.clone());
         if inside.is_empty() {
@@ -452,6 +532,7 @@ impl Said {
                 opened: !held.contains_key(&cursor),
                 quiet,
                 rows,
+                key,
             });
             held.insert(cursor, said);
         }

@@ -3,7 +3,6 @@
 //! tapped. The item is the button whose touch area holds that place, in whatever layout came on that
 //! screen last; where another cursor claims that layout, the pointer says nothing.
 
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use indexmap::{IndexMap, IndexSet};
@@ -11,7 +10,8 @@ use indexmap::{IndexMap, IndexSet};
 use crate::games::common::cursors::shared::{CursorItem, MARKER_SIZE, Panes, Said, Where, on};
 use crate::games::common::layout::Layouts;
 use crate::games::common::lyt;
-use crate::games::common::screen::{ScreenText, distinct, in_rows};
+use crate::games::common::screen::ScreenText;
+use crate::games::common::screen_order::{distinct, in_rows};
 use crate::py::{PySet, Result};
 
 /// The hand that shows a tap in the battle the player watches.
@@ -57,26 +57,20 @@ impl Pointers {
             .collect();
         for pointer in gone {
             self.pointed.shift_remove(&pointer);
-            self.said.steady.borrow_mut().shift_remove(&pointer);
+            self.said.unsteady(pointer);
             self.said.forget(pointer);
         }
         if pointers.is_empty() {
             return Ok(());
         }
-        let claimed: HashSet<i64> = self
+        let claimed = self
             .said
-            .under
-            .borrow()
-            .iter()
-            .filter(|(cursor, _pieces)| !pointers.contains_key(*cursor))
-            .flat_map(|(_cursor, pieces)| pieces.iter().map(|piece| piece.root))
-            .collect();
+            .claimed_roots(&|cursor| pointers.contains_key(&cursor));
         for (&pointer, &(x, y, top)) in &pointers {
             self.pointed.insert(pointer);
             let found = self.touched(x, y, top)?;
             let Some((root, button)) = found.filter(|found| !claimed.contains(&found.0)) else {
-                self.said.under.borrow_mut().shift_remove(&pointer);
-                self.said.steady.borrow_mut().shift_remove(&pointer);
+                self.said.over_nothing(pointer);
                 continue;
             };
             let mut under: Vec<ScreenText> = Vec::new();

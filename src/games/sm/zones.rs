@@ -25,6 +25,9 @@
 //! a part is: a warp's +0x34 does, so a zone with no warp (33 of 295) is in no area here.
 //!
 //! ```text
+//! 0  steps    0x3c, a story's step-on events: +0x24 u32 a work and +0x28 u32 a value (Route 1's
+//!             twelve share work 0x4131 at values 0x11 to 0x19, one a step of the story), +0x38
+//!             u32 its shape; the field arms those of the story's step now (`field`)
 //! 1  people   0x78 a record: +0x24 u32 the flag that hides it, which the new game's script
 //!             sets (spike 291; spike 115 took it for a script), +0x34 u32 the model it is
 //!             drawn as (0x77, 0x04, 0x21 in the bedroom, as RAM has them), +0x38 u32 what it
@@ -54,11 +57,14 @@
 //! Only the words and numbers the game itself holds are read; what they mean on the field is
 //! `field`'s.
 
+use std::collections::HashSet;
+
 use indexmap::IndexMap;
 
 use crate::core::binary::{self, u16, u32};
 use crate::core::rom::{Rom, lz11};
 use crate::games::common::garc::{garc_files, garc_spans};
+use crate::games::sm::layout_of;
 use crate::games::sm::text::SunText;
 use crate::py::{self, Error, Kind, Result};
 
@@ -68,19 +74,26 @@ pub const ROW_PLACE: i64 = 0x1C;
 pub const ROW_KIND: i64 = 0x3A;
 /// System text file 67: "Route 1", "Iki Town", "Hau'oli City".
 pub const PLACE_NAMES: i64 = 67;
-/// Ultra Sun's system text file holding the place names; provisionally also Ultra Moon's.
-pub const ULTRA_PLACE_NAMES: i64 = 72;
+/// System text file 24 line 9, "FESTIVAL PLAZA", the X menu's: the place names have no line for
+/// Festival Plaza, whose two zones the zone table gives Route 1's place, line 6, the Center it is
+/// entered from (spike 317; Sun's 0x119 and 0x11a, Ultra Sun's 0x13e and 0x13f,
+/// `VersionLayout.plaza`).
+pub const PLAZA: (i64, i64) = (24, 9);
 /// A zone's kind (`ROW_KIND`): a room, a cave or trail or ruin, and a route or town or sea.
 pub const INDOORS: i64 = 0;
 /// A zone's kind (`ROW_KIND`): a room, a cave or trail or ruin, and a route or town or sea.
 pub const ENCLOSED: i64 = 2;
 /// A zone's kind (`ROW_KIND`): a room, a cave or trail or ruin, and a route or town or sea.
 pub const OUTDOORS: i64 = 3;
+/// The kind in its row's u16: the Ultra games set 0x08 on 155 of their 380 zones, the player's
+/// bedroom's among them, and keep Sun's kinds below it (spike 317).
+pub const KIND_BITS: i64 = 0x07;
 
 pub const EVENTS: &str = "a/0/8/2";
 /// Files an area has in `EVENTS`, its events first.
 pub const AREA_FILES: i64 = 11;
 pub const ED: &[u8] = b"ED";
+pub const STEPS: i64 = 0;
 pub const PEOPLE: i64 = 1;
 pub const WARPS: i64 = 2;
 pub const THINGS: i64 = 3;
@@ -103,6 +116,10 @@ pub const THING_SCRIPT: i64 = 0x24;
 pub const THING_CODE: i64 = 0x30;
 pub const THING_KIND: i64 = 0x34;
 pub const THING_SHAPE: i64 = 0x38;
+pub const STEP_WORK: i64 = 0x24;
+/// A step's work and the value it is armed at, read as gen6's triggers' are and not checked: the
+/// field's own actor says which are armed (`field.ARMED`).
+pub const STEP_VALUE: i64 = 0x28;
 pub const TRAINER_MODEL: i64 = 0x30;
 pub const TRAINER_FLAG: i64 = 0x34;
 /// A trainer's flag less its number in the trainer table (`a/1/0/5`): every one of the game's 180
@@ -133,6 +150,10 @@ pub const WARP_OPENING: i64 = 8;
 /// A line: the mat out of a building, back through the door that led in.
 pub const WARP_OUT: i64 = 9;
 
+/// The kind of a Pokémon Center's PC (script 0): one in each of Sun's 17 places with a Center,
+/// two in Aether Paradise, and nowhere else, 19 in Sun and 21 in Ultra Sun; facing Route 1's and
+/// pressing A opened the Box (spike 318).
+pub const PC: i64 = 0x08;
 /// The kinds of the things that are signs (script 0). Route 1 has three of 0x12, three of 0x15
 /// and one of 0x0e, and story text file 21, the game's signs, has seven for Route 1: "Route 1",
 /// "Pokémon Research Lab" and "Ten Carat Hill", three "Trainer Tips", and "↓ Iki Town". Which
@@ -193,6 +214,7 @@ pub struct Area {
     pub people: Vec<Vec<Record>>,
     pub items: Vec<Vec<Record>>,
     pub trainers: Vec<Vec<Record>>,
+    pub steps: Vec<Vec<Record>>,
 }
 
 /// Sun's zones as its ROM has them: their place names, and every area's records.
@@ -201,6 +223,8 @@ pub struct SunZones {
     pub rows: Vec<u8>,
     pub places: SunText,
     pub areas: IndexMap<i64, Area>,
+    /// The zones named by `PLAZA` (`VersionLayout.plaza`).
+    pub plaza: HashSet<i64>,
 }
 
 impl SunZones {
@@ -228,20 +252,7 @@ impl SunZones {
                     .copy_from_slice(&(kind as u16).to_le_bytes());
             }
         }
-        let place_file = if ultra {
-            ULTRA_PLACE_NAMES
-        } else {
-            PLACE_NAMES
-        };
-        let mut places = SunText::load(rom, language, &[place_file])?;
-        if place_file != PLACE_NAMES {
-            // Keep the reader's logical place-name slot independent of its physical ROM file.
-            let lines = places
-                .files
-                .shift_remove(&place_file)
-                .expect("requested text file was loaded");
-            places.files.insert(PLACE_NAMES, lines);
-        }
+        let places = SunText::load(rom, language, &[PLACE_NAMES, PLAZA.0])?;
         // Each area's first file alone, a few KB: the whole archive is 332 MB, and reading it
         // all held 660 MB at every start.
         let (start, spans) = garc_spans(rom, EVENTS)?;
@@ -279,6 +290,7 @@ impl SunZones {
             rows,
             places,
             areas,
+            plaza: layout_of(rom.title_id).plaza.iter().copied().collect(),
         })
     }
 
@@ -293,6 +305,9 @@ impl SunZones {
 
     /// What the game calls where the zone is: "Route 1" for the player's house.
     pub fn place(&self, zone: i64) -> Result<Option<String>> {
+        if self.plaza.contains(&zone) {
+            return Ok(self.places.line(PLAZA.0, PLAZA.1));
+        }
         Ok(match self.place_index(zone)? {
             None => None,
             Some(index) => self.places.line(PLACE_NAMES, index),
@@ -302,15 +317,16 @@ impl SunZones {
     /// `INDOORS`, `ENCLOSED`, `OUTDOORS` or another the table holds, or None for a zone it
     /// does not have.
     pub fn zone_kind(&self, zone: i64) -> Result<Option<i64>> {
-        self.row(zone, ROW_KIND)
+        let kind = self.row(zone, ROW_KIND)?;
+        Ok(kind.map(|kind| kind & KIND_BITS))
     }
 
     pub fn outdoors(&self, zone: i64) -> Result<bool> {
         Ok(self.zone_kind(zone)? == Some(OUTDOORS))
     }
 
-    /// The record of `section` (`WARPS`, `THINGS`, `PEOPLE`, `ITEMS` or `TRAINERS`) this area
-    /// places at (x, z), or None: a person who has walked is not.
+    /// The record of `section` (`WARPS`, `THINGS`, `PEOPLE`, `ITEMS`, `TRAINERS` or `STEPS`)
+    /// this area places at (x, z), or None: a person who has walked is not.
     pub fn record(&self, area: i64, section: i64, x: f64, z: f64) -> Result<Option<Record>> {
         let lists: &[Vec<Record>] = match self.areas.get(&area) {
             None => &[],
@@ -320,6 +336,7 @@ impl SunZones {
                 PEOPLE => &found.people,
                 ITEMS => &found.items,
                 TRAINERS => &found.trainers,
+                STEPS => &found.steps,
                 _ => return Err(Error::key(section.to_string())),
             },
         };
@@ -374,6 +391,7 @@ pub(crate) fn area(data: &[u8]) -> Result<Area> {
         people: section(PEOPLE, PERSON_RECORD, person)?,
         items: section(ITEMS, ITEM_RECORD, item)?,
         trainers: section(TRAINERS, TRAINER_RECORD, trainer)?,
+        steps: section(STEPS, THING_RECORD, step)?,
     })
 }
 
@@ -515,6 +533,20 @@ fn warp(part: &[u8], at: i64, _zone: Option<i64>) -> Result<Record> {
         zone: Some(u16(part, at + WARP_ZONE)?),
         leads_to: Some(u16(part, at + WARP_TO)?),
         kind: u32(part, at + WARP_TYPE)?,
+        number: u32(part, at + NUMBER)?,
+        ..Default::default()
+    })
+}
+
+fn step(part: &[u8], at: i64, zone: Option<i64>) -> Result<Record> {
+    let (x, z) = place(part, at)?;
+    Ok(Record {
+        x,
+        z,
+        shape: shape(part, u32(part, at + THING_SHAPE)?)?,
+        zone,
+        script: u32(part, at + STEP_WORK)?,
+        code: u32(part, at + STEP_VALUE)?,
         number: u32(part, at + NUMBER)?,
         ..Default::default()
     })

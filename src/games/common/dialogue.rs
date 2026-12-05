@@ -191,6 +191,9 @@ pub struct DialogueReader {
     names: Rc<ClassNames>,
     layouts: Option<Rc<Layouts>>,
     shapes: Shapes,
+    /// Whether a message typed again from the start, its window never closed, is said again
+    /// now: not on a screen that retypes its text only to show it typing.
+    says_retyped: Rc<dyn Fn() -> bool>,
     // A window's progress is held apart from the reader while it is polled, which changes the
     // reader's other fields: the `Rc` is the Python's one object in the dict.
     progress: IndexMap<i64, Rc<RefCell<Progress>>>,
@@ -215,18 +218,31 @@ impl DialogueReader {
         DialogueReader::with_shapes(memory, names, layouts, ORAS_SHAPES)
     }
 
-    /// `DialogueReader(memory, names, layouts, shapes)`.
+    /// `DialogueReader(memory, names, layouts, shapes)`, with Python's default `says_retyped`,
+    /// always True.
     pub fn with_shapes(
         memory: Rc<dyn Memory>,
         names: Rc<ClassNames>,
         layouts: Option<Rc<Layouts>>,
         shapes: Shapes,
     ) -> Self {
+        DialogueReader::with(memory, names, layouts, shapes, Rc::new(|| true))
+    }
+
+    /// `DialogueReader(memory, names, layouts, shapes, says_retyped)`.
+    pub fn with(
+        memory: Rc<dyn Memory>,
+        names: Rc<ClassNames>,
+        layouts: Option<Rc<Layouts>>,
+        shapes: Shapes,
+        says_retyped: Rc<dyn Fn() -> bool>,
+    ) -> Self {
         DialogueReader {
             memory,
             names,
             layouts,
             shapes,
+            says_retyped,
             progress: IndexMap::new(),
             active: Vec::new(),
             started: false,
@@ -308,6 +324,8 @@ impl DialogueReader {
     ///
     /// They are layout TextBoxes like any other, so the screen text reader would see every
     /// character typed into them; it leaves these to this reader, which says them a page at a time.
+    /// Not the lines a screen writes into a window showing nothing of its own, which are the
+    /// screen's.
     ///
     /// Python returns a `set`, iterated by the reader of screen text; `PySet` iterates it as
     /// Python does.
@@ -389,13 +407,34 @@ impl DialogueReader {
             (progress.message, progress.buffer, progress.said) = (Some(message), buffer, -1);
         }
 
-        let written: Vec<Line> = typed
+        let screens: Vec<bool> = typed
             .iter()
-            .filter(|(tag, line)| {
+            .map(|(tag, line)| {
                 *tag != 0 && *tag != own && !line.is_empty() && !in_message(&progress.pages, line)
             })
-            .map(|(_, line)| line.clone())
             .collect();
+        let written: Vec<Line> = typed
+            .iter()
+            .zip(&screens)
+            .filter(|(_, screen)| **screen)
+            .map(|((_, line), _)| line.clone())
+            .collect();
+        if !typed.iter().any(|(tag, _)| *tag == own) {
+            // A window showing nothing of its own leaves what its screen writes into its lines to
+            // the screen text reader, which hears it come and go: X's fitting room asks "Do you
+            // want to quit without changing clothes?" in its message window's one line, under a
+            // tag processor of the app's, the window's own message empty, and neither reader
+            // said it (x_dendemille_fitting_room). Its own message typed under another's tag
+            // stays this reader's: Y's capture asks "Give a nickname to the caught Yveltal?" so,
+            // and both readers said it (y_legend_wakening_boss).
+            let kept: Vec<i64> = boxes
+                .iter()
+                .zip(&screens)
+                .filter(|(_, screen)| !**screen)
+                .map(|(r#box, _)| *r#box)
+                .collect();
+            self.lines.insert(address, kept);
+        }
         if !written.is_empty() {
             let still_own = typed.iter().any(|(tag, _)| *tag == own);
             return written_text(address, progress, written, still_own);
@@ -455,10 +494,13 @@ impl DialogueReader {
         // demonstration in a box that never leaves; the cost of it was that reading a signpost
         // twice was sometimes silent, because a box that closes and reopens inside a poll is never
         // caught off screen. Silence is the worse fault: with nothing said, there is no telling
-        // pa3ds having hung from the NPC having finished. The options screen repeating its
-        // description is tolerable because nothing interrupts by default, so it follows the value
-        // rather than cutting it off.
-        if own_typing && restarted(&progress.pages, &progress.typed, &lines, progress.said) {
+        // pa3ds having hung from the NPC having finished. The options screen is left out instead,
+        // by `says_retyped`: its retyping began the tick TEXT SPEED's value turned, and the value
+        // cut it off under `interrupt`, while the speed it shows is not heard.
+        if own_typing
+            && (self.says_retyped)()
+            && restarted(&progress.pages, &progress.typed, &lines, progress.said)
+        {
             progress.said = -1;
             progress.join = false;
             progress.why = "again, typed from the start".to_string();

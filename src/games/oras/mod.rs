@@ -1,8 +1,10 @@
 //! Pokémon Omega Ruby and Alpha Sapphire: read by the gen 6 profile and readers (`games.gen6`),
 //! with what ORAS keeps where X does not here — where its ROM keeps each kind of file, and who its
 //! story's people are — and what ORAS alone has: on its field (`field`) the DexNav's hidden
-//! Pokémon, Secret Bases, berry spots, soaring and more, and among its screens (`screens`) its
-//! contests.
+//! Pokémon, Secret Bases, berry spots, soaring and more, among its screens (`screens`) its
+//! contests, and its subscreen, the PokéNav Plus, its AreaNav's views and Pokémon Distribution and
+//! its DexNav's icons (`subscreen`). What gen 6 asks of all but its field, its `Own` answers
+//! (`own`).
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -11,35 +13,34 @@ use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 
-use crate::core::keyfile::data_path;
+use crate::core::folders::data_path;
 use crate::core::memory::Memory;
 use crate::core::pathfind::SOUTH;
 use crate::games::common::field::ground::{CUT, ROCK_SMASH, STRENGTH};
 use crate::games::common::pictures;
 use crate::games::gen6::anchors::Chain;
 use crate::games::gen6::apps::FIELD;
-use crate::games::gen6::field::features::{
-    DoorReader, Feature, HiddenReader, IceReader, SecretBaseReader,
-};
+use crate::games::gen6::field::features::Feature;
 use crate::games::gen6::field::landform::{Belts, Landform, gen6};
-use crate::games::gen6::field::reader::{FLAG, PC_TILE};
+use crate::games::gen6::field::reader::PC_TILE;
 use crate::games::gen6::field::{mapblock, mmodel};
-use crate::games::gen6::game::{Data, FurnitureKind, Game};
+use crate::games::gen6::game::{CursorShapes, Data, FurnitureKind, Game};
 use crate::games::gen6::rom::archives::{BOY, GIRL, GameText};
 use crate::games::gen6::rom::layout::{RomLayout, TownFacilities};
-use crate::games::gen6::screens::{buttons, distribution, townmap};
-use crate::games::gen6::subscreen::{amie, berry_picker, super_training};
+use crate::games::gen6::screens::{bag, boxes, buttons, pokedex, rows, summary, townmap};
+use crate::games::gen6::subscreen::{amie, berry_picker, pss_profile, super_training};
 use crate::games::oras::field::ash::{self, AshPiles};
 use crate::games::oras::field::berries::BerrySpots;
 use crate::games::oras::field::doors::RotatingDoors;
 use crate::games::oras::field::hidden::DexNav;
-use crate::games::oras::field::ice::IceFloors;
-use crate::games::oras::field::secret_base::{self, SecretBases, zones as secret_bases_zones};
+use crate::games::oras::field::ice::ThinIce;
+use crate::games::oras::field::secret_base::{
+    self, FLAG, SecretBaseFloor, SecretBases, zones as secret_bases_zones,
+};
 use crate::games::oras::field::sky;
-use crate::games::oras::field::sky::Soaring;
-use crate::games::oras::memories::Memories;
-use crate::games::oras::screens::conditions::Conditions;
-use crate::games::oras::screens::contest::Standings;
+use crate::games::oras::own::Oras;
+use crate::games::oras::screens::contest;
+use crate::games::oras::subscreen::{areanav, distribution};
 
 /// ORAS's own words, for what the game does not say itself (ADR-0040): its scenes' timing, and a
 /// folder a language of the names, picture words, scene descriptions and words only ORAS says.
@@ -327,6 +328,9 @@ pub fn zukan_labels() -> (i64, IndexMap<i64, String>) {
             .collect(),
     )
 }
+/// Search and sort's labels, SORT, NAME, TYPE, COLOR, SHAPE, ENCOUNTERS and APPEARANCE, each at
+/// its row's left, said with the field the cursor is on (`pokedex.labelled`).
+pub const ZUKAN_SEARCH: (i64, [i64; 7]) = (3, [32, 33, 34, 35, 36, 102, 105]);
 /// The DexNav's titles and buttons, no label of what follows: Nearby, Found, Last seen and Hidden
 /// Pokémon, SEARCH, Pokédex. "Found Pokémon: Search Level" and "Pokédex: SEARCH" were said under
 /// `pauses` (spike 195).
@@ -359,6 +363,8 @@ pub fn bag_pockets() -> &'static (i64, IndexMap<&'static str, i64>) {
 pub fn bag_plain() -> (i64, [i64; 5]) {
     (bag_pockets().0, [0, 1, 2, 3, 4])
 }
+/// Pictures of the game's that its text names in no word: search by shape's silhouettes.
+pub const WORDED: [&str; 14] = pokedex::SHAPES;
 /// The AreaNav's map, `map_lower`, which the Pokédex's habitat draws too: its archive opens
 /// with its panes' names, and an AreaNav row keeps its zone's touch area among them at +0x04
 /// (spike 152: Route 101 is `m`, Route 102 `1p`).
@@ -405,27 +411,36 @@ pub const POKEMON_MODELS: (&str, i64) = ("a/0/2/1", 0x1BE);
 pub const MODELS: (Option<i64>, i64) = (None, POKEMON_MODELS.1);
 /// STATUS, PHYSICAL, SPECIAL: the summary's words, in the category icons' order (spike 147).
 pub const MOVE_CATEGORIES: (i64, i64) = (150, 17);
-/// Coolness, Beauty, Cuteness, Cleverness, Toughness: the contest's own text, in its move icons'
-/// order, `contest_icon_00` to `contest_icon_04` (spike 196: Hold Back's is 00, Iron Defense's 04).
-pub const CONTEST_CATEGORIES: (i64, i64) = (141, 121);
+/// A move's contest category, drawn as an icon alone on a contest's move list and the summary's
+/// conditions page, by its texture, 00 coolness to 04 toughness, and the line of the contest's text
+/// naming it (`contest.CATEGORY_LINES`, spike 196).
+pub fn contest_icons() -> (i64, IndexMap<String, i64>) {
+    (
+        contest::CATEGORY_LINES.0,
+        (0..contest::CATEGORIES)
+            .map(|n| {
+                (
+                    format!("contest_icon_{n:02}"),
+                    contest::CATEGORY_LINES.1 + n,
+                )
+            })
+            .collect(),
+    )
+}
+/// A PSS profile's History, drawn as icons alone, by the PSS's names for its apps.
+pub fn history_icons() -> (i64, IndexMap<String, i64>) {
+    (
+        70,
+        pss_profile::HISTORY
+            .iter()
+            .map(|&(texture, line)| (texture.to_string(), line))
+            .collect(),
+    )
+}
 /// "Affection", "Fullness" and "Enjoyment", in Pokémon-Amie's text (spike 287).
 pub const AMIE_NUMBERS: (i64, i64) = (111, 14);
-/// "Pokémon:" and "Trainer:", the contest's labels of the entrant its cursor is on (spike 196).
-pub const CONTEST_ENTRANT: (i64, i64) = (141, 138);
-/// The story text naming the contests' computer entrants: 69 trainers, Micah to Wallace, then
-/// their 69 Pokémon in the same order, Poochin to Milotic (spike 196).
-pub const CONTEST_RIVALS: i64 = 445;
-/// "Conditions", in the story text (spike 196): the game's word for the five a Pokémon's star
-/// draws.
-pub const CONTEST_CONDITIONS: (i64, i64) = (446, 83);
 /// PARALYSIS, ASLEEP, FROZEN, BURNED, POISONED, FAINTED, POKÉRUS (spike 147).
 pub const CONDITIONS: (i64, i64) = (123, 50);
-/// A Secret Base's decorations by number, as the save numbers them: Small Desk 0, Small Chair 10,
-/// the Welcome Mats 0x13 to 0x17, Your Location 0xad (spike 154).
-pub const DECORATION_NAMES: i64 = 56;
-/// What a Secret Base is called on entering it: "'s Base" after its owner's name, "Team 's Base"
-/// round its team's (or_secret_base_qr, "Team Tarin's Base"). Files 52 and 53 hold the two too.
-pub const BASE_NAMES: i64 = 88;
 /// The Poké Puffs' names, a line a kind: Sweet Poké Puff 0 to Spice 4, then the Frosted, Fancy and
 /// Deluxe five, and the Supreme six, Wish 20 to Winter 25 (spike 228, or_pokemon-me).
 pub const PUFF_NAMES: i64 = 81;
@@ -515,17 +530,12 @@ pub fn rom() -> &'static RomLayout {
         forms: Some((FORM_NAMES.0, FORM_NAMES.1.to_string())),
         pokemon_models: Some((POKEMON_MODELS.0.to_string(), POKEMON_MODELS.1)),
         categories: Some(MOVE_CATEGORIES),
-        contest_categories: Some(CONTEST_CATEGORIES),
-        contest_entrant: Some(CONTEST_ENTRANT),
-        contest_rivals: Some(CONTEST_RIVALS),
-        contest_conditions: Some(CONTEST_CONDITIONS),
         conditions: Some(CONDITIONS),
         map_panes: Some((MAP_PANES.0.to_string(), MAP_PANES.1, MAP_PANES.2)),
-        decorations: Some(DECORATION_NAMES),
-        base_names: Some(BASE_NAMES),
         bike: Some(MACH_BIKE),
         acro: Some(ACRO_BIKE),
         items: Some(ITEM_NAMES),
+        pockets: Some((bag_pockets().0, 0)),
         puffs: Some(PUFF_NAMES),
         goods: Some(GOODS_NAMES),
         amie_numbers: Some(AMIE_NUMBERS),
@@ -552,6 +562,7 @@ pub fn rom() -> &'static RomLayout {
             )
         })
         .collect(),
+        texture_words: vec![contest_icons(), history_icons()],
         entrances: ENTRANCES.into_iter().collect(),
         caught: CAUGHT_IMAGES
             .iter()
@@ -562,6 +573,7 @@ pub fn rom() -> &'static RomLayout {
             (DEXNAV_PLAIN.0, DEXNAV_PLAIN.1.to_vec()),
             (bag_plain().0, bag_plain().1.to_vec()),
         ],
+        search_labels: vec![(ZUKAN_SEARCH.0, ZUKAN_SEARCH.1.to_vec())],
         ..RomLayout::new(
             "ORAS",
             text_archives(),
@@ -918,29 +930,19 @@ pub fn furniture() -> &'static IndexMap<(i64, i64), FurnitureKind> {
     })
 }
 
-/// `DexNav`, as the factory `Game.hidden` holds.
-fn dex_nav(memory: Rc<dyn Memory>) -> Rc<dyn HiddenReader> {
+/// `lambda memory, _image, _text: DexNav(memory)`, as a factory `Game.features` holds.
+fn dex_nav(memory: Rc<dyn Memory>, _image: &[u8], _text: &GameText) -> Rc<dyn Feature> {
     Rc::new(DexNav::new(memory))
 }
 
-/// `SecretBases`, as the factory `Game.secret_bases` holds.
-fn secret_bases(memory: Rc<dyn Memory>, image: &[u8], text: &GameText) -> Rc<dyn SecretBaseReader> {
+/// `SecretBases`, as a factory `Game.features` holds.
+fn secret_bases(memory: Rc<dyn Memory>, image: &[u8], text: &GameText) -> Rc<dyn Feature> {
     Rc::new(SecretBases::new(memory, image, text))
 }
 
-/// `lambda memory, _text: AshPiles(memory)`, as a factory `Game.features` holds.
-fn ash_piles(memory: Rc<dyn Memory>, _text: &GameText) -> Rc<dyn Feature> {
+/// `lambda memory, _image, _text: AshPiles(memory)`, as a factory `Game.features` holds.
+fn ash_piles(memory: Rc<dyn Memory>, _image: &[u8], _text: &GameText) -> Rc<dyn Feature> {
     Rc::new(AshPiles::new(memory))
-}
-
-/// `RotatingDoors`, as the factory `Game.doors` holds.
-fn rotating_doors(memory: Rc<dyn Memory>) -> Rc<dyn DoorReader> {
-    Rc::new(RotatingDoors::new(memory))
-}
-
-/// `IceFloors`, as the factory `Game.ice` holds.
-fn ice_floors(memory: Rc<dyn Memory>) -> Rc<dyn IceReader> {
-    Rc::new(IceFloors::new(memory))
 }
 
 /// The sprite of the game's invisible blocker, `STOPPER` among the ROM's sprite ids, drawn as
@@ -1001,7 +1003,7 @@ pub const TOWNMAP_WORK: [i64; 2] = [0x20, 0xEC];
 /// the round's, and the balls were said "ball of yarn" and the berries "Razz Berry wanted".
 pub fn anchors() -> IndexMap<String, Vec<Chain>> {
     let [process, work] = TOWNMAP_WORK;
-    let mut townmap: Vec<Chain> = townmap::VIEWS
+    let mut townmap: Vec<Chain> = areanav::VIEWS
         .iter()
         .zip([0xB8, 0xB4, 0xBC, 0xC0, 0xC4])
         .map(|(&(view, _), at)| Chain::new(view, &[process, work, at]))
@@ -1036,7 +1038,6 @@ pub fn anchors() -> IndexMap<String, Vec<Chain>> {
 pub fn game() -> &'static Game {
     static GAME: OnceLock<Game> = OnceLock::new();
     GAME.get_or_init(|| Game {
-        hidden: Some(dex_nav),
         clears: IndexMap::from([
             (BUSH, CUT),
             (CRACKED_BOULDER, ROCK_SMASH),
@@ -1046,10 +1047,7 @@ pub fn game() -> &'static Game {
         barriers: barriers().clone(),
         triggers: triggers().clone(),
         furniture: furniture().clone(),
-        secret_bases: Some(secret_bases),
-        features: vec![BerrySpots::of, ash_piles],
-        doors: Some(rotating_doors),
-        ice: Some(ice_floors),
+        features: vec![BerrySpots::of, ash_piles, secret_bases, dex_nav],
         blockers: HashSet::from(BLOCKERS),
         pickups: HashSet::from([KIRAKIRA, FOSSIL]),
         items_at: IndexMap::from(FOSSILS),
@@ -1058,25 +1056,33 @@ pub fn game() -> &'static Game {
         crossed: HashSet::from(DEWFORD_SWITCHES),
         landforms: [
             gen6(),
-            vec![Arc::new(Belts {
-                ways: belts().clone(),
-            }) as Arc<dyn Landform>],
+            vec![
+                Arc::new(Belts {
+                    ways: belts().clone(),
+                }) as Arc<dyn Landform>,
+                Arc::new(RotatingDoors),
+                Arc::new(ThinIce),
+                Arc::new(SecretBaseFloor),
+            ],
         ]
         .concat(),
         player_looks: PLAYER_LOOKS.collect(),
         stairs: HashSet::from([SOOTOPOLIS_GYM]),
-        apps: vec![Soaring::of],
         warps: warps().clone(),
-        standings: Some(Standings::of),
-        conditions: Some(Conditions::of),
-        memories: Some(Memories::of),
+        own: Oras::of,
         form: Some(mmodel::FORM),
         whole: HashSet::from(SAFARI_ZONE),
         anchors: anchors(),
-        box_mode: Some((0x24, 0x21)),
-        registered: Some(0x0E),
+        cursors: CursorShapes {
+            rows: Some(rows::ORAS),
+            bag: Some(bag::ORAS),
+            summary: Some(summary::ORAS),
+            r#box: Some(boxes::GEN6),
+            map_view: Some(townmap::ORAS),
+        },
         version_flags: Some(VERSION_FLAGS),
         models: Some(MODELS),
+        worded: WORDED.iter().map(|texture| texture.to_string()).collect(),
         ..Game::new(
             "Omega Ruby and Alpha Sapphire",
             [OMEGA_RUBY, ALPHA_SAPPHIRE],
@@ -1091,3 +1097,7 @@ pub mod field;
 pub mod screens;
 
 pub mod memories;
+
+pub mod own;
+
+pub mod subscreen;

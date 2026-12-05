@@ -12,8 +12,9 @@ use indexmap::IndexMap;
 use crate::app::{self, Settings};
 use crate::core::rpc::{DEFAULT_PORT, Rpc, UdpRpc};
 use crate::core::speech::{self, Backend, Category, Speech};
+use crate::core::touch::PORT as TOUCH_PORT;
 use crate::core::words::{self, ENGLISH, Words, own};
-use crate::core::{config, instance, keyfile, window};
+use crate::core::{azahar, config, folders, instance, keyfile, window};
 use crate::games::common::field::keys::{DEFAULT_BINDINGS, DEFAULT_CONTEXTS, EXPLAINED};
 use crate::py::{self, Log, time};
 use crate::ux::folder;
@@ -57,7 +58,8 @@ fn describe(text: &str) {
 struct Args {
     silent: bool,
     seconds: Option<f64>,
-    port: u16,
+    rpc_port: u16,
+    touch_port: i64,
     no_keys: bool,
     rom: Option<PathBuf>,
     no_log: bool,
@@ -65,8 +67,9 @@ struct Args {
 }
 
 fn usage() -> String {
-    "usage: pa3ds [-h] [--silent] [--seconds SECONDS] [--port PORT] [--no-keys] [--rom PATH]\n\
-     \x20            [--no-log | --log-path PATH]"
+    "usage: pa3ds [-h] [--silent] [--seconds SECONDS] [--rpc-port RPC_PORT]\n\
+     \x20            [--touch-port TOUCH_PORT] [--no-keys] [--rom PATH] [--no-log |\n\
+     \x20            --log-path PATH]"
         .to_string()
 }
 
@@ -78,7 +81,11 @@ fn help() -> Result<String, String> {
          \x20 --silent         log what would be said, say nothing\n\
          \x20 --seconds SECONDS\n\
          \x20                  stop after this many seconds\n\
-         \x20 --port PORT      the emulator's RPC port\n\
+         \x20 --rpc-port RPC_PORT\n\
+         \x20                  the emulator's RPC port\n\
+         \x20 --touch-port TOUCH_PORT\n\
+         \x20                  the port touch mode serves taps on, which the emulator's touch\n\
+         \x20                  device asks (its udp_input_port)\n\
          \x20 --no-keys        answer no keys and patch no buttons, whatever the settings say\n\
          \x20 --rom PATH       your decrypted ROM, for the game's own names of places and the\n\
          \x20                  rival; by default pa3ds finds it among the ROMs Azahar has opened\n\
@@ -89,7 +96,7 @@ fn help() -> Result<String, String> {
          before it are kept beside it as pa3ds.1.log (the newest) to pa3ds.{}.log. Everything \
          else is set in {}.",
         usage(),
-        default_log_path()
+        default_log_path(DEFAULT_PORT)
             .map_err(|error| error.to_string())?
             .display(),
         KEPT_LOGS - 1,
@@ -100,7 +107,8 @@ fn help() -> Result<String, String> {
 
 fn parse(argv: &[String]) -> Result<Args, String> {
     let mut args = Args {
-        port: DEFAULT_PORT,
+        rpc_port: DEFAULT_PORT,
+        touch_port: TOUCH_PORT,
         ..Args::default()
     };
     let mut at = 0;
@@ -132,12 +140,17 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                         format!("argument --seconds: invalid float value: '{text}'")
                     })?);
             }
-            "--port" => {
+            "--rpc-port" => {
                 let text = take(&mut at)?;
-                args.port = text
+                args.rpc_port = text
                     .trim()
                     .parse()
-                    .map_err(|_| format!("argument --port: invalid int value: '{text}'"))?;
+                    .map_err(|_| format!("argument --rpc-port: invalid int value: '{text}'"))?;
+            }
+            "--touch-port" => {
+                let text = take(&mut at)?;
+                args.touch_port = py::int_base10(&text)
+                    .map_err(|_| format!("argument --touch-port: invalid int value: '{text}'"))?;
             }
             "--rom" => args.rom = Some(PathBuf::from(take(&mut at)?)),
             "--log-path" => args.log_path = Some(PathBuf::from(take(&mut at)?)),
@@ -202,25 +215,27 @@ pa3ds: error: {message}",
     }
 }
 
-/// `atexit.register(instance.release, home)`: the file naming this pa3ds goes when `run` ends, by
-/// returning, raising or panicking, and not when another pa3ds ends this process.
-struct Release(PathBuf);
+/// `atexit.register(instance.release, home, port)`: the file naming this pa3ds goes when `run`
+/// ends, by returning, raising or panicking, and not when another pa3ds ends this process.
+struct Release(PathBuf, u16);
 
 impl Drop for Release {
     fn drop(&mut self) {
-        instance::release(&self.0);
+        instance::release(&self.0, self.1);
     }
 }
 
 fn run(args: Args, hooks: &Hooks) -> py::Result<()> {
-    // One pa3ds at a time (ADR-0039). Not a silent run, which is an agent's or a developer's: it
-    // would end the player's own pa3ds mid-game. The file naming this one goes when it closes,
-    // and not when another ends it.
+    // Its emulator is the one on its RPC port, where two are open (ADR-0039).
+    window::follow(args.rpc_port);
+    // One pa3ds at a time for each emulator (ADR-0039). Not a silent run, which is an agent's or a
+    // developer's: it would end the player's own pa3ds mid-game. The file naming this one goes
+    // when it closes, and not when another ends it.
     let mut replaced = false;
     let mut _release = None;
     if !args.silent {
-        replaced = instance::replace(&keyfile::home_path()?)?;
-        _release = Some(Release(keyfile::home_path()?));
+        replaced = instance::replace(&folders::home_path()?, args.rpc_port)?;
+        _release = Some(Release(folders::home_path()?, args.rpc_port));
     }
     // A patch of Azahar's config is lost when an open Azahar closes, so none is written while
     // it is open.
@@ -280,7 +295,11 @@ fn run(args: Args, hooks: &Hooks) -> py::Result<()> {
         None
     } else {
         // A pa3ds replaced is the same session to the player, so its log carries on.
-        let path = log_path(args.log_path.as_deref(), !replaced)?;
+        let place = match args.log_path.clone() {
+            Some(place) => place,
+            None => default_log_path(args.rpc_port)?,
+        };
+        let path = log_path(Some(&place), !replaced)?;
         println!("logging to {}", path.display());
         let file = if replaced {
             File::options().append(true).create(true).open(&path)?
@@ -291,7 +310,7 @@ fn run(args: Args, hooks: &Hooks) -> py::Result<()> {
     };
     let started = time::monotonic();
     let deadline = args.seconds.map(|seconds| started + seconds);
-    let rpc: Rc<dyn Rpc> = Rc::new(UdpRpc::connect(args.port)?);
+    let rpc: Rc<dyn Rpc> = Rc::new(UdpRpc::connect(args.rpc_port)?);
 
     let log: Log = {
         let log_file = log_file.clone();
@@ -397,10 +416,11 @@ fn run(args: Args, hooks: &Hooks) -> py::Result<()> {
             tables: settings.tables.clone(),
             keys: bindings,
             contexts,
-            names_home: Some(keyfile::home_path()?),
+            names_home: Some(folders::home_path()?),
             rom: args.rom,
             restarted: replaced,
             emulator: Some(settings.emulator.clone()),
+            touch_port: Some(args.touch_port),
             ..Settings::default()
         },
         &until,
@@ -420,13 +440,13 @@ fn ask_for_azahar(settings: config::Config, notes: &mut Vec<String>) -> py::Resu
     let mut title = own("azahar-folder-ask", &[]);
     loop {
         println!("{title}");
-        let app = keyfile::app_path()?;
+        let app = folders::app_path()?;
         let Some(chosen) = folder::choose(&title, app.parent().unwrap_or(&app), notes) else {
             notes.push("no Azahar folder chosen".to_string());
             return Ok(settings);
         };
         notes.push(format!("Azahar folder chosen: {}", py::path_str(&chosen)));
-        let found = match keyfile::portable(&chosen) {
+        let found = match azahar::portable(&chosen) {
             Ok(found) => found,
             Err(found) => {
                 title = own("azahar-folder-again", &[("problem", &found)]);
@@ -455,9 +475,16 @@ fn ask_for_azahar(settings: config::Config, notes: &mut Vec<String>) -> py::Resu
 }
 
 /// `<pa3ds>/user/logs/pa3ds.log`, among everything else the player owns (ADR-0032), in a folder
-/// of its own so ten runs of it do not bury the keys file and the names.
-pub fn default_log_path() -> py::Result<PathBuf> {
-    Ok(keyfile::home_path()?.join(LOG_FOLDER).join(LOG_NAME))
+/// of its own so ten runs of it do not bury the keys file and the names. `pa3ds.<port>.log` for
+/// a pa3ds reading another emulator than Azahar's own RPC port, which runs beside it
+/// (ADR-0039).
+pub fn default_log_path(port: u16) -> py::Result<PathBuf> {
+    let name = if port == DEFAULT_PORT {
+        LOG_NAME.to_string()
+    } else {
+        format!("pa3ds.{port}.log")
+    };
+    Ok(folders::home_path()?.join(LOG_FOLDER).join(name))
 }
 
 /// Where this run's log goes, with the runs before it moved aside to make room.
@@ -469,7 +496,7 @@ pub fn default_log_path() -> py::Result<PathBuf> {
 /// once. `rotate` off moves nothing, for a run carrying on the log of the pa3ds it replaced.
 pub fn log_path(place: Option<&Path>, rotate: bool) -> py::Result<PathBuf> {
     let mut path = match place {
-        None => default_log_path()?,
+        None => default_log_path(DEFAULT_PORT)?,
         Some(place) => place.to_path_buf(),
     };
     if path.is_dir() {

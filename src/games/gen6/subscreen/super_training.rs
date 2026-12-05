@@ -4,7 +4,7 @@
 //!
 //! The page shows the party as six pictures, each a 40 by 30 button with a touch area, and the game
 //! names none: touch mode said "mapnews icon 02" and "pmn 1pix org" by the address of the image, or
-//! left them out. They are the icons of a `common::resource::PokeIcon` (`screens.distribution`,
+//! left them out. They are the icons of a `common::resource::PokeIcon` (`gen6.pokeicon`,
 //! `subscreen.amie`), in the party's order. The page's object is a class of its module, Game Freak's
 //! "training" (Super Training), `field::subscreen::training::FM_Training`, which holds the party's
 //! `pml::pokepara::PokemonParam`s a record of 0x20 bytes each:
@@ -113,8 +113,9 @@ use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Category;
 use crate::core::words::own;
+use crate::games::common::clocks::NO_TIMER;
 use crate::games::common::field::keys::{
-    ROUND_NUMBERS, ROUND_PLACE, TRAINING_PAGE, TRAINING_ROUND,
+    ROUND_NUMBERS, ROUND_PLACE, TIME, TRAINING_PAGE, TRAINING_ROUND,
 };
 use crate::games::common::layout::Layouts;
 use crate::games::common::pictures::words as picture_words;
@@ -122,7 +123,7 @@ use crate::games::common::screen::ScreenText;
 use crate::games::common::touch::{ImageOf, Target};
 use crate::games::common::{lyt, pokemon};
 use crate::games::gen6::apps::FIELD;
-use crate::games::gen6::screens::distribution as d;
+use crate::games::gen6::pokeicon;
 use crate::games::gen6::subscreen::amie::{METER, PAGE_APPS};
 use crate::games::gen6::subscreen::berry_picker::Touching;
 use crate::py::{self, Error, Kind, Result};
@@ -214,7 +215,7 @@ pub const SHOT_ICON: &str = "shot_icon0";
 /// for one Pokémon. The PlayNav's archive, its five shot icons in it, is loaded
 /// at a new place each time the page comes back, and `LayoutFiles` keeps every texture's name by
 /// its address for good, so another picture drawn where one of them was is named by it.
-pub const SHOT_PANE: &[u8] = b"3v";
+pub const SHOT_PANE: &str = "3v";
 /// That state, from when the Pokémon has finished its bag until it is tapped: the "!" over it.
 pub const FINISHED: i64 = 4;
 /// That state, while the Pokémon rests: said as it is, as a finished bag is.
@@ -417,7 +418,7 @@ impl TrainingPage {
     }
 
     /// The species of the party member whose icon a picture draws, or None.
-    pub fn name(&self, picture: i64, running: Option<&str>) -> Result<Option<String>> {
+    pub fn touched(&self, picture: i64, running: Option<&str>) -> Result<Option<String>> {
         if !PAGE_APPS.contains(&running) || self.pages.is_empty() || self.species.is_empty() {
             return Ok(None);
         }
@@ -483,7 +484,7 @@ impl TrainingPage {
             if u32(&head, 0)? == vtable
                 && icons != 0
                 && param != 0
-                && self.names.of_object(icons)?.as_deref() == Some(d::ICON_CLASS)
+                && self.names.of_object(icons)?.as_deref() == Some(pokeicon::ICON_CLASS)
             {
                 return Ok(Some(PageNow {
                     state: u32(&head, self.icons + STATE)?,
@@ -519,21 +520,21 @@ impl TrainingPage {
     /// where it draws none or a link of the chain is not the class it should be.
     fn slot(&self, icons: i64, image: i64) -> Result<Option<i64>> {
         let (memory, names) = (&self.memory, &self.names);
-        if icons == 0 || names.of_object(icons)?.as_deref() != Some(d::ICON_CLASS) {
+        if icons == 0 || names.of_object(icons)?.as_deref() != Some(pokeicon::ICON_CLASS) {
             return Ok(None);
         }
-        let replace = u32(&memory.read(icons + d::REPLACE, 4)?, 0)?;
-        if replace == 0 || names.of_object(replace)?.as_deref() != Some(d::REPLACE_CLASS) {
+        let replace = u32(&memory.read(icons + pokeicon::REPLACE, 4)?, 0)?;
+        if replace == 0 || names.of_object(replace)?.as_deref() != Some(pokeicon::REPLACE_CLASS) {
             return Ok(None);
         }
-        let head = memory.read(replace + d::TEXTURES, 8)?;
+        let head = memory.read(replace + pokeicon::TEXTURES, 8)?;
         let (listed, count) = (u32(&head, 0)?, u32(&head, 4)?);
-        if listed == 0 || !(0 < count && count <= d::MAX_TEXTURES) {
+        if listed == 0 || !(0 < count && count <= pokeicon::MAX_TEXTURES) {
             return Ok(None);
         }
         let table = memory.read(listed, 4 * count.min(SLOTS))?;
         for i in 0..(table.len() as i64 / 4) {
-            if u32(&memory.read(u32(&table, 4 * i)? + d::IMAGE, 4)?, 0)? == image {
+            if u32(&memory.read(u32(&table, 4 * i)? + pokeicon::IMAGE, 4)?, 0)? == image {
                 return Ok(Some(i));
             }
         }
@@ -1078,6 +1079,15 @@ impl TrainingKeys {
 
     /// The numbers of the screen running, with the line to say.
     pub fn press(&self, action: &str, _running: Option<&str>) -> Result<String> {
+        // `running` only ever asked on the screen its table is for (`context`)
+        if action == TIME {
+            let time = self.round.borrow().time();
+            return Ok(if time.is_empty() {
+                (self.wrong)(&own(NO_TIMER, &[]))
+            } else {
+                time
+            });
+        }
         let said = if action == ROUND_NUMBERS {
             self.round.borrow().numbers()?
         } else if action == ROUND_PLACE {
@@ -1085,7 +1095,6 @@ impl TrainingKeys {
         } else {
             self.numbers()?
         };
-        // `running` only ever asked on the screen its table is for (`context`)
         if said.is_empty() {
             return Ok((self.wrong)(&own(NO_NUMBERS, &[])));
         }
@@ -1137,12 +1146,7 @@ impl TrainingKeys {
                 image.starts_with(SHOT_ICON)
             })?
         {
-            let name = self.layouts.name(pane)?;
-            let end = name
-                .iter()
-                .position(|&byte| byte == 0)
-                .unwrap_or(name.len());
-            if &name[..end] == SHOT_PANE {
+            if self.layouts.pane_name(pane)? == SHOT_PANE {
                 said.push(picture_words(&image));
             }
         }
@@ -1843,21 +1847,12 @@ impl Round {
             .collect())
     }
 
-    /// The score, the clock and the energy meter as last read, "34 of 50, 1:28 left, energy 4
-    /// of 5", or "" before they show; the first regimen draws no meter.
+    /// The score and the energy meter as last read, "34 of 50, energy 4 of 5", or "" before
+    /// they show; the first regimen draws no meter.
     pub fn numbers(&self) -> Result<String> {
         let mut said: Vec<String> = Vec::new();
         if let Some(reading) = self.reading {
             said.push(format!("{} of {}", reading.0, reading.1));
-        }
-        if let Some(left) = self.left {
-            said.push(own(
-                "training-left",
-                &[(
-                    "time",
-                    &format!("{}:{:02}", py::floordiv(left, 60), py::modulo(left, 60)),
-                )],
-            ));
         }
         if let Some(energy) = self.energy {
             let fifths = fifths(py::round(energy * 100.0)?, 100)?;
@@ -1867,6 +1862,20 @@ impl Round {
             ));
         }
         Ok(said.join(", "))
+    }
+
+    /// The clock as last read, "1:28 left", or "" before it shows.
+    pub fn time(&self) -> String {
+        match self.left {
+            None => String::new(),
+            Some(left) => own(
+                "training-left",
+                &[(
+                    "time",
+                    &format!("{}:{:02}", py::floordiv(left, 60), py::modulo(left, 60)),
+                )],
+            ),
+        }
     }
 
     fn say_score(&mut self, score: Option<(i64, i64)>) -> Vec<String> {

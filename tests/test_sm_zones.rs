@@ -1,6 +1,8 @@
 //! Sun's zones out of the ROM: every kind of record of an area's event data, and the zone table's
 //! kind of place, laid out as spike 115 read Route 1 and Iki Town.
 
+use std::collections::HashSet;
+
 use indexmap::IndexMap;
 
 use super::fake_rom::{
@@ -203,6 +205,17 @@ fn route_1() -> SunZones {
         ],
     );
     let to_town = line(18651.75, 14483.25, 18342.25, 14483.25);
+    let step = record(
+        zones::THING_RECORD,
+        0,
+        24623.0,
+        20493.0,
+        0x7738,
+        &[
+            (zones::STEP_WORK, "<I", 0x4131),
+            (zones::STEP_VALUE, "<I", 0x16),
+        ],
+    );
     let data = event_data(&IndexMap::from([
         (
             zones::WARPS,
@@ -242,6 +255,17 @@ fn route_1() -> SunZones {
             vec![part(vec![]), part(vec![(trainer, None, None)])],
         ),
         (
+            zones::STEPS,
+            vec![
+                part(vec![(
+                    step,
+                    Some(r#box(24623.0, 20493.0, 200.0, 200.0)),
+                    Some(zones::THING_SHAPE),
+                )]),
+                part(vec![]),
+            ],
+        ),
+        (
             zones::THINGS,
             vec![
                 part(vec![(
@@ -277,6 +301,7 @@ fn route_1() -> SunZones {
             files: IndexMap::new(),
         },
         areas: IndexMap::from([(AREA, area)]),
+        plaza: Default::default(),
     }
 }
 
@@ -317,6 +342,22 @@ fn test_the_zone_table_says_which_zones_are_outdoors() {
     assert!(!rom.outdoors(0x25).unwrap());
     assert_eq!(rom.zone_kind(0x25).unwrap(), Some(zones::INDOORS));
     assert_eq!(rom.zone_kind(0x400).unwrap(), None);
+}
+
+#[test]
+fn test_the_flag_the_ultra_games_set_beside_a_zone_s_kind_is_not_its_kind() {
+    let mut rows = vec![0u8; (zones::ZONE_ROW * 2) as usize];
+    let at = (zones::ZONE_ROW + zones::ROW_KIND) as usize;
+    rows[at..at + 2].copy_from_slice(&((0x08 | zones::OUTDOORS) as u16).to_le_bytes());
+    let rom = SunZones {
+        rows,
+        places: SunText {
+            files: IndexMap::new(),
+        },
+        areas: IndexMap::new(),
+        plaza: Default::default(),
+    };
+    assert!(rom.outdoors(1).unwrap());
 }
 
 #[test]
@@ -400,6 +441,7 @@ fn test_an_area_built_with_its_warps_and_things_alone_has_no_people() {
                 ..Default::default()
             },
         )]),
+        plaza: Default::default(),
     };
     assert_eq!(
         rom.record(AREA, zones::PEOPLE, 22197.0, 15793.0).unwrap(),
@@ -448,6 +490,7 @@ fn test_the_rom_s_areas_are_read_file_by_file_from_their_events() {
         .map(|_| GarcFile::from(Vec::new()))
         .collect();
     names.push(message_file(&[MessageLine::from("Route 1"), MessageLine::from("Iki Town")]).into());
+    names[zones::PLAZA.0 as usize] = message_file(&[MessageLine::from("FESTIVAL PLAZA")]).into();
     let text = garc_with(&names, 0x0600);
     let english = TEXT_ARCHIVES
         .iter()
@@ -483,15 +526,18 @@ fn test_the_rom_s_areas_are_read_file_by_file_from_their_events() {
     assert_eq!(loaded.place(TOWN).unwrap(), Some("Iki Town".to_string()));
 
     // Ultra's file 67 contains unrelated text. The ROM's title selects its place-name file.
-    let mut ultra_names: Vec<GarcFile> = (0..=zones::ULTRA_PLACE_NAMES)
+    let place_file = crate::games::sm::ULTRA_LAYOUT.system(zones::PLACE_NAMES);
+    let mut ultra_names: Vec<GarcFile> = (0..=place_file)
         .map(|_| GarcFile::from(Vec::new()))
         .collect();
+    ultra_names[zones::PLAZA.0 as usize] =
+        message_file(&[MessageLine::from("FESTIVAL PLAZA")]).into();
     ultra_names[zones::PLACE_NAMES as usize] = message_file(&[
         MessageLine::from("Unrelated text"),
         MessageLine::from("Wrong file"),
     ])
     .into();
-    ultra_names[zones::ULTRA_PLACE_NAMES as usize] = message_file(&[
+    ultra_names[place_file as usize] = message_file(&[
         MessageLine::from("Rota 1"),
         MessageLine::from("Cidade de Iki"),
     ])
@@ -527,4 +573,53 @@ fn test_the_rom_s_areas_are_read_file_by_file_from_their_events() {
         assert!(loaded.outdoors(ROUTE).unwrap());
         assert!(!loaded.outdoors(TOWN).unwrap());
     }
+}
+
+#[test]
+fn test_a_step_keeps_the_work_and_value_it_is_armed_by_and_its_shape() {
+    let step = route_1()
+        .record(AREA, zones::STEPS, 24623.0, 20493.0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (step.script, step.code, step.number, step.zone),
+        (0x4131, 0x16, 0x7738, Some(ROUTE))
+    );
+    assert_eq!(
+        step.shape,
+        Some(Shape {
+            west: 24523.0,
+            north: 20393.0,
+            east: 24723.0,
+            south: 20593.0,
+        })
+    );
+}
+
+#[test]
+fn test_festival_plaza_is_named_by_the_x_menu_s_line_not_its_centre_s_place() {
+    let mut rows = vec![0u8; (zones::ZONE_ROW * 0x120) as usize];
+    for zone in [0x41, 0x119] {
+        let at = (zone * zones::ZONE_ROW + zones::ROW_PLACE) as usize;
+        rows[at..at + 2].copy_from_slice(&6u16.to_le_bytes());
+    }
+    let mut places = vec![String::new(); 10];
+    places[6] = "Route 1".to_string();
+    let mut menu = vec![String::new(); 10];
+    menu[zones::PLAZA.1 as usize] = "FESTIVAL PLAZA".to_string();
+    let rom = SunZones {
+        rows,
+        places: SunText {
+            files: IndexMap::from([(zones::PLACE_NAMES, places), (zones::PLAZA.0, menu)]),
+        },
+        areas: IndexMap::new(),
+        plaza: HashSet::from([0x119]),
+    };
+    assert_eq!(
+        (rom.place(0x41).unwrap(), rom.place(0x119).unwrap()),
+        (
+            Some("Route 1".to_string()),
+            Some("FESTIVAL PLAZA".to_string())
+        )
+    );
 }

@@ -12,18 +12,31 @@
 //!       u32 how many alternates follow the table
 //! +0x14 width x height records of 12 bytes, a row at a time from the north-west:
 //!       +0x00 u16 the block's file in `a/0/8/6`, 0xffff for none; the rest is not read
-//! then the alternates, 12 bytes each: u32 a record, u16 its number, u16 another file
+//! then the **alternates**, 12 bytes each: u16 a block's x and u16 its z, u16 the variant's
+//!       number (1 to 3), u16 the file the block is read from in that variant
 //! ```
 //!
 //! Block (x, z) of the table starts at world x times 4,200 and z times 4,200. The player's bedroom
 //! is block (0, 0) of area 21's table, Route 1 beside the house block (6, 4) of area 0's, and Iki
-//! Town block (4, 3) of area 1's. Which alternate the game loads is not known, so the first file is
-//! read.
+//! Town block (4, 3) of area 1's.
+//!
+//! **Variants** are the story's changes to a block. Sun has alternates in two areas, Ultra Sun in
+//! five: Mahalo Trail (Sun's area 9, Ultra Sun's 14 and 15) has three for each of its two blocks,
+//! and the second closes the Plank Bridge the story breaks (spike 317). Which variant a block is in
+//! is the field's to say (`field.TERRAIN`), and a block in variant 0, or one with no file for its
+//! variant, is read from its first file.
 //!
 //! **Map block** — a file of `a/0/8/6`, a 'BG' pack of eight: 0 the block's model (`gfmodel`), 1 to
 //! 5 empty, 6 the floor mesh, 7 a 'BG' pack of four wall meshes. Wall mesh 0 is every wall, fence
-//! and cliff; 1 runs along the edge of the sea; 2 is short boxes with lids, one of them round a
-//! warp a person stands in the way of; 3 was empty in every block read.
+//! and cliff; 1 runs along the edge of the sea; 2 is short boxes with lids, the story's barriers,
+//! one of them round a warp a person stands in the way of; 3 was empty in every block read.
+//!
+//! A **barrier** (mesh 2) is not a wall: it holds while the story keeps someone standing in it,
+//! and then the player walks through it as through open ground. Route 1's beside the house, from
+//! (584, 336) to (588, 339) with nobody in it, was walked through from north to south in Sun after
+//! Iki Town's festival, and taken as a wall P said there was no way out of the cell before it
+//! (spike 317). So an area keeps each barrier's cells apart (`AreaWalls.barriers`), and the field
+//! closes those of a barrier a person stands in (`field`).
 //!
 //! **Mesh** — `00 05 12 14`, u32 count, then that many triangles of 0x48 bytes: three corners (f32
 //! x, y, z, 1), the normal (f32 x, y, z, 0), u32 the ground's kind (tall grass 31 and the open sea
@@ -47,6 +60,15 @@
 //! two cells side by side hold floors of one pocket that do not join — the way down to the route
 //! runs round by the stairs — one of the two is closed in the chunks P walks: the one whose floor
 //! is further from the player's.
+//!
+//! **Ledges** (spike 318). A ledge is a floor triangle far steeper than a stair (`SLANT`), falling
+//! more than `STEP`, with a wall along its foot facing down: the cell under the face is closed, the
+//! floor above it is a pocket of its own and the floor below another. The player walks off it and
+//! lands a cell past the face, and walking back up stops at its foot: on Route 1 south of the
+//! house, from (572, 404) down to (572, 413), and back up only as far as (575, 408). Each ledge's
+//! cell is laid out as ORAS's are, blocked and of the kind jumped its way, and a player's pockets
+//! take in every pocket their ledges drop into. Route 1's yard by the Advanced Tips sign is walled
+//! all round and jumped into from the west and out of to the south.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -56,7 +78,7 @@ use indexmap::IndexMap;
 use crate::core::binary::{self, u16, u32};
 use crate::core::pathfind::Box;
 use crate::core::rom::Rom;
-use crate::games::common::field::chunk::{BLOCKED, CHUNK, Chunk};
+use crate::games::common::field::chunk::{BLOCKED, CHUNK, Chunk, KIND_SHIFT};
 use crate::games::common::garc::garc_spans;
 use crate::games::sm::camera::{turned, turned_box, unturned};
 use crate::games::sm::zones::{AREA_FILES, EVENTS, pack, pack_with, unpacked};
@@ -74,10 +96,15 @@ pub const BLOCK_TABLE: i64 = 2;
 pub const TABLE: &[u8] = b"TR";
 pub const TABLE_HEAD: i64 = 0x14;
 pub const TABLE_RECORD: i64 = 12;
+pub const TABLE_ALTERNATES: i64 = 0x10;
 pub const NO_FILE: i64 = 0xFFFF;
 pub const PACK: &[u8] = b"BG";
 pub const FLOOR: i64 = 6;
 pub const WALLS: i64 = 7;
+/// The wall mesh of the story's barriers, kept apart from the walls.
+pub const BARRIERS: usize = 2;
+/// Cells within which two of a barrier's triangles touch and are one box.
+pub const TOUCH: f64 = 0.01;
 pub const MESH: &[u8] = b"\x00\x05\x12\x14";
 pub const TRIANGLE: i64 = 0x48;
 pub const KIND: i64 = 0x40;
@@ -100,6 +127,21 @@ pub const HEADROOM: i64 = 100;
 /// World units within which a floor found again under a point is the one already found there:
 /// two triangles meet along their shared side.
 pub const SAME: f64 = 1.0;
+/// How far up a floor triangle's normal points, at most, for it to be a ledge's face: stairs, at
+/// 34 to 36 degrees, point 0.8 up; Route 1's ledges 0.24 to 0.5.
+pub const SLANT: f64 = 0.6;
+
+/// The chunks' kind of a ledge jumped down each way (`chunk.LEDGES`), by the step it drops.
+/// `LEDGE_KINDS`, a dict in the Python, whose lookup of any other step raises a KeyError.
+pub fn ledge_kind(step: Cell) -> Result<i64> {
+    match step {
+        (0, -1) => Ok(0x74),
+        (0, 1) => Ok(0x75),
+        (-1, 0) => Ok(0x73),
+        (1, 0) => Ok(0x72),
+        _ => Err(Error::key(format!("({}, {})", step.0, step.1))),
+    }
+}
 /// Areas kept once loaded: the one the player is in and the last few they came from, since a
 /// door is often walked back through.
 pub const KEEP: i64 = 4;
@@ -123,6 +165,27 @@ pub struct BlockTable {
     pub size: i64,
     /// Each block (x, z) that has one, its file in `MAPS`.
     pub files: IndexMap<Block, i64>,
+    /// A block's file in each variant the table lists for it, by the block and the variant.
+    pub alternates: IndexMap<(Block, i64), i64>,
+}
+
+impl BlockTable {
+    /// Each block's file with the blocks in these variants.
+    pub fn files_in(&self, variants: &IndexMap<Block, i64>) -> IndexMap<Block, i64> {
+        self.files
+            .iter()
+            .map(|(&block, &file)| {
+                let variant = variants.get(&block).copied().unwrap_or(0);
+                (
+                    block,
+                    self.alternates
+                        .get(&(block, variant))
+                        .copied()
+                        .unwrap_or(file),
+                )
+            })
+            .collect()
+    }
 }
 
 /// A map block's floor mesh and its wall meshes.
@@ -205,15 +268,20 @@ pub fn block_table(data: &[u8]) -> Result<BlockTable> {
     let table = entries.remove(0);
     let (width, height, size) = (u32(&table, 0)?, u32(&table, 4)?, u32(&table, 8)?);
     // A product of two u32 and a record's size can pass an i64 where Python's int does not.
+    let after =
+        TABLE_HEAD.saturating_add(width.saturating_mul(height).saturating_mul(TABLE_RECORD));
+    let count = u32(&table, TABLE_ALTERNATES)?;
     if width == 0
         || height == 0
         || size == 0
-        || TABLE_HEAD.saturating_add(width.saturating_mul(height).saturating_mul(TABLE_RECORD))
-            > table.len() as i64
+        || after.saturating_add(count * TABLE_RECORD) > table.len() as i64
     {
         return Err(Error::new(
             Kind::RomError,
-            format!("a block table of {width} by {height} blocks of {size} does not fit"),
+            format!(
+                "a block table of {width} by {height} blocks of {size} and {count} \
+                 alternates does not fit"
+            ),
         ));
     }
     let mut files: IndexMap<Block, i64> = IndexMap::new();
@@ -223,11 +291,24 @@ pub fn block_table(data: &[u8]) -> Result<BlockTable> {
             files.insert((index % width, index / width), file);
         }
     }
+    let mut alternates: IndexMap<(Block, i64), i64> = IndexMap::new();
+    for at in (after..after + count * TABLE_RECORD).step_by(TABLE_RECORD as usize) {
+        let (x, z, number, file) = (
+            u16(&table, at)?,
+            u16(&table, at + 2)?,
+            u16(&table, at + 4)?,
+            u16(&table, at + 6)?,
+        );
+        if file != NO_FILE {
+            alternates.insert(((x, z), number), file);
+        }
+    }
     Ok(BlockTable {
         width,
         height,
         size,
         files,
+        alternates,
     })
 }
 
@@ -317,16 +398,30 @@ pub struct AreaWalls {
     /// The tiles made, by the pockets they leave open (None for all) and the quarter they are
     /// turned by, the last used kept.
     tile_sets: Mutex<TileSets>,
+    /// The cells of each of the story's barriers. Python's are `frozenset`s, only tested and
+    /// gathered into another set.
+    pub barriers: Vec<HashSet<Cell>>,
+    /// Each closed cell a ledge is jumped over, with the cell it is jumped from and the one it
+    /// lands on, a step either side of it.
+    pub ledges: IndexMap<Cell, (Cell, Cell)>,
 }
 
 impl AreaWalls {
     /// `side` cells to a block's side; `cells` each block's cells, a byte each, a row at a
     /// time from the north-west, 1 where open; `floors` the heights of the open cells' floors,
-    /// or None for one floor a cell, every one at the same height.
-    pub fn new(side: i64, cells: IndexMap<Block, Vec<u8>>, floors: Option<Floors>) -> AreaWalls {
+    /// or None for one floor a cell, every one at the same height; `barriers` the cells of each
+    /// of the story's barriers, which `cells` leaves open. No ledges: `with_faces` gives them.
+    pub fn new(
+        side: i64,
+        cells: IndexMap<Block, Vec<u8>>,
+        floors: Option<Floors>,
+        barriers: Vec<HashSet<Cell>>,
+    ) -> AreaWalls {
         let floors = floors.unwrap_or_default();
         let (labels, more, seams) = label(&cells, &floors, side);
         AreaWalls {
+            barriers,
+            ledges: IndexMap::new(),
             floors,
             labels,
             more,
@@ -335,6 +430,87 @@ impl AreaWalls {
             side,
             tile_sets: Mutex::new(Lru::new(TILE_SETS)),
         }
+    }
+
+    /// `AreaWalls(side, cells, floors, barriers, faces, cell)`: `faces` the floor's triangles
+    /// steep enough to be a ledge's face, in world units, `cell` of them to a cell (`ledges`).
+    /// Python's `cell` defaults to 1.0.
+    pub fn with_faces(
+        side: i64,
+        cells: IndexMap<Block, Vec<u8>>,
+        floors: Option<Floors>,
+        barriers: Vec<HashSet<Cell>>,
+        faces: &[Triangle],
+        cell: f64,
+    ) -> Result<AreaWalls> {
+        let mut walls = AreaWalls::new(side, cells, floors, barriers);
+        walls.ledges = walls.ledges_of(faces, cell)?;
+        Ok(walls)
+    }
+
+    /// These pockets and every one their ledges drop into, and theirs in turn: a player who
+    /// can walk to a ledge can be below it.
+    fn below(&self, mut pockets: HashSet<i64>) -> HashSet<i64> {
+        let mut grew = !self.ledges.is_empty();
+        while grew {
+            grew = false;
+            for &(before, after) in self.ledges.values() {
+                let into = self.pocket(after, None);
+                if let Some(into) = into
+                    && !pockets.contains(&into)
+                    && self
+                        .levels(before)
+                        .iter()
+                        .any(|(_level, pocket)| pockets.contains(pocket))
+                {
+                    pockets.insert(into);
+                    grew = true;
+                }
+            }
+        }
+        pockets
+    }
+
+    /// The ledges, a closed cell each (`ledges`). A ledge's face is a floor triangle steeper
+    /// than `SLANT` that falls more than `STEP`, with a wall along its foot: the cell it covers
+    /// is closed, and the cell above it, the way the face looks up, open on a floor higher than
+    /// the cell below it by more than `STEP`. On Route 1 the yard by the Advanced Tips sign is
+    /// walled all round, and jumped into east from (440, 336) and out of it south from (449,
+    /// 344) (spike 318). A face that leaves no closed cell between its two floors is not one.
+    fn ledges_of(&self, faces: &[Triangle], cell: f64) -> Result<IndexMap<Cell, (Cell, Cell)>> {
+        let mut found: IndexMap<Cell, (Cell, Cell)> = IndexMap::new();
+        for face in faces {
+            let (nx, _ny, nz) = face.normal;
+            let (dx, dz) = if nx.abs() > nz.abs() {
+                (if nx > 0.0 { 1 } else { -1 }, 0)
+            } else {
+                (0, if nz > 0.0 { 1 } else { -1 })
+            };
+            let corners = flat(face, cell);
+            let xs = [corners[0].0, corners[1].0, corners[2].0];
+            let zs = [corners[0].1, corners[1].1, corners[2].1];
+            for row in py::floor(least_of(&zs) - REACH)?..py::floor(greatest_of(&zs) + REACH)? + 1 {
+                for column in
+                    py::floor(least_of(&xs) - REACH)?..py::floor(greatest_of(&xs) + REACH)? + 1
+                {
+                    if found.contains_key(&(column, row)) || self.open((column, row)) != Some(false)
+                    {
+                        continue;
+                    }
+                    if distance((column as f64 + 0.5, row as f64 + 0.5), &corners) >= REACH {
+                        continue;
+                    }
+                    let (before, after) = ((column - dx, row - dz), (column + dx, row + dz));
+                    let (above, below) = (self.floors(before), self.floors(after));
+                    if let (Some(top), Some(bottom)) = (above.last(), below.last())
+                        && top.0 - bottom.1 > STEP
+                    {
+                        found.insert((column, row), (before, after));
+                    }
+                }
+            }
+        }
+        Ok(found)
     }
 
     pub fn blocks(&self) -> HashSet<Block> {
@@ -405,7 +581,7 @@ impl AreaWalls {
                     }
                 }
                 if !found.is_empty() {
-                    return found;
+                    return self.below(found);
                 }
             }
         }
@@ -497,12 +673,27 @@ impl AreaWalls {
         // Which cell of a seam is closed changes with the player's height, which changes on
         // every step up a stair, while a whole area holds a few hundred seams at most: they are
         // laid over the tiles kept rather than kept in them.
-        let mut cut: IndexMap<Block, Vec<i64>> = IndexMap::new();
+        let mut cut: IndexMap<Block, Vec<(i64, i64)>> = IndexMap::new();
         for cell in self.cut(keep.as_ref(), standing, height) {
             let (x, z) = turned(cell, turn);
             cut.entry((py::floordiv(x, side), py::floordiv(z, side)))
                 .or_default()
-                .push(py::modulo(z, side) * side + py::modulo(x, side));
+                .push((py::modulo(z, side) * side + py::modulo(x, side), BLOCKED));
+        }
+        // A ledge is a blocked cell of the kind jumped down its way, as ORAS's are: the way
+        // steps from the cell before it to the cell after in one move (`pathfind`).
+        for (&ledge, &(before, after)) in &self.ledges {
+            if let Some(keep) = &keep
+                && !(self.kept(before, keep) && self.kept(after, keep))
+            {
+                continue;
+            }
+            let (x, z) = turned(ledge, turn);
+            let (ax, az) = turned(after, turn);
+            let word = BLOCKED | ledge_kind((ax - x, az - z))? << KIND_SHIFT;
+            cut.entry((py::floordiv(x, side), py::floordiv(z, side)))
+                .or_default()
+                .push((py::modulo(z, side) * side + py::modulo(x, side), word));
         }
         let mut chunks: Vec<Chunk> = Vec::new();
         for tile in tiles {
@@ -511,8 +702,8 @@ impl AreaWalls {
             };
             if let Some(ats) = cut.get(&tile) {
                 let mut words = chunk.words.clone();
-                for &at in ats {
-                    words[at as usize] |= BLOCKED;
+                for &(at, word) in ats {
+                    words[at as usize] |= word;
                 }
                 chunk = Chunk::new(chunk.origin, words);
             }
@@ -675,6 +866,7 @@ pub fn rasterize(
     }
     let mut raster = Raster::new(py::int(side)?, heights);
     let mut meshes: IndexMap<Block, Meshes> = IndexMap::new();
+    let mut barriers: Vec<HashSet<Cell>> = Vec::new();
     for (&block, data) in blocks {
         let data = unpacked(data)?;
         if !data.is_empty() {
@@ -682,6 +874,7 @@ pub fn rasterize(
             raster.add(block);
         }
     }
+    let mut faces: Vec<Triangle> = Vec::new();
     for (floor, walls) in meshes.values() {
         for triangle in floor {
             let [a, b, c] = triangle.corners;
@@ -690,8 +883,16 @@ pub fn rasterize(
                 (b.0 / cell, b.1, b.2 / cell),
                 (c.0 / cell, c.1, c.2 / cell),
             ])?;
+            let ys = [a.1, b.1, c.1];
+            if triangle.normal.1 < SLANT && greatest_of(&ys) - least_of(&ys) > STEP as f64 {
+                faces.push(triangle.clone());
+            }
         }
-        for wall in walls {
+        for (index, wall) in walls.iter().enumerate() {
+            if index == BARRIERS {
+                barriers.extend(boxes(wall, cell)?);
+                continue;
+            }
             for triangle in wall {
                 let ys = [
                     triangle.corners[0].1,
@@ -707,7 +908,72 @@ pub fn rasterize(
         }
     }
     let (cells, floors) = raster.cells()?;
-    Ok(AreaWalls::new(raster.side, cells, Some(floors)))
+    AreaWalls::with_faces(
+        raster.side,
+        cells,
+        Some(floors),
+        barriers,
+        if heights { &faces } else { &[] },
+        cell,
+    )
+}
+
+/// The cells of each box a mesh's triangles make: triangles whose bounds touch are one box,
+/// and a cell is in it where its centre lies within the box's bounds.
+fn boxes(triangles: &[Triangle], cell: f64) -> Result<Vec<HashSet<Cell>>> {
+    let mut bounds: Vec<[f64; 4]> = Vec::new();
+    for triangle in triangles {
+        let xs = triangle.corners.map(|(x, _y, _z)| x / cell);
+        let zs = triangle.corners.map(|(_x, _y, z)| z / cell);
+        let mut new = [
+            least_of(&xs),
+            greatest_of(&xs),
+            least_of(&zs),
+            greatest_of(&zs),
+        ];
+        let touching: Vec<usize> = bounds
+            .iter()
+            .enumerate()
+            .filter(|(_at, r#box)| {
+                new[0] <= r#box[1] + TOUCH
+                    && new[1] >= r#box[0] - TOUCH
+                    && new[2] <= r#box[3] + TOUCH
+                    && new[3] >= r#box[2] - TOUCH
+            })
+            .map(|(at, _box)| at)
+            .collect();
+        for &at in &touching {
+            let r#box = bounds[at];
+            new = [
+                least(new[0], r#box[0]),
+                greatest(new[1], r#box[1]),
+                least(new[2], r#box[2]),
+                greatest(new[3], r#box[3]),
+            ];
+        }
+        // Removed from the last, so the places of those before it hold.
+        for &at in touching.iter().rev() {
+            bounds.remove(at);
+        }
+        bounds.push(new);
+    }
+    let mut out: Vec<HashSet<Cell>> = Vec::new();
+    for [west, east, north, south] in bounds {
+        let mut cells: HashSet<Cell> = HashSet::new();
+        for x in py::floor(west)?..py::ceil(east)? {
+            for z in py::floor(north)?..py::ceil(south)? {
+                if west <= x as f64 + 0.5
+                    && x as f64 + 0.5 <= east
+                    && north <= z as f64 + 0.5
+                    && z as f64 + 0.5 <= south
+                {
+                    cells.insert((x, z));
+                }
+            }
+        }
+        out.push(cells);
+    }
+    Ok(out)
 }
 
 /// Files of one archive of the ROM, by their numbers, in the order asked.
@@ -729,7 +995,7 @@ struct Shared {
     ///
     /// Held while an area is looked up or read: `prefetch` reads on a thread of its own, and a
     /// P pressed meanwhile waits for it rather than reading the area a second time.
-    area: Mutex<Lru<i64, Option<Arc<AreaWalls>>>>,
+    area: Mutex<Lru<(i64, Variants), Option<Arc<AreaWalls>>>>,
     /// Why an area has no walls, for each that failed to read.
     errors: Mutex<IndexMap<i64, String>>,
 }
@@ -804,29 +1070,54 @@ impl SunWalls {
         // A daemon thread: its handle is dropped, not joined. Python prints a traceback to
         // stderr where the thread's call raises; nothing reads this thread's result here.
         std::thread::spawn(move || {
-            let _ = shared.area(area);
+            let _ = shared.area(area, None);
         });
     }
 
-    /// The area's walls, or None where they cannot be read (`errors` says why).
+    /// `area(area)`: every block in its first variant.
     pub fn area(&self, area: i64) -> Result<Option<Arc<AreaWalls>>> {
-        self.shared.area(area)
+        self.area_with(area, None)
+    }
+
+    /// The area's walls with its blocks in these variants, each block not given in its
+    /// first, or None where they cannot be read (`errors` says why).
+    pub fn area_with(
+        &self,
+        area: i64,
+        variants: Option<&IndexMap<Block, i64>>,
+    ) -> Result<Option<Arc<AreaWalls>>> {
+        self.shared.area(area, variants)
     }
 }
 
+/// The blocks in a variant other than 0, sorted: what an area's walls are kept by beside it.
+type Variants = Vec<(Block, i64)>;
+
 impl Shared {
-    fn area(&self, area: i64) -> Result<Option<Arc<AreaWalls>>> {
-        let mut kept = locked(&self.area);
-        if let Some(walls) = kept.get(&area) {
+    fn area(
+        &self,
+        area: i64,
+        variants: Option<&IndexMap<Block, i64>>,
+    ) -> Result<Option<Arc<AreaWalls>>> {
+        let mut kept: Variants = variants
+            .into_iter()
+            .flatten()
+            .filter(|&(_block, &number)| number != 0)
+            .map(|(&block, &number)| (block, number))
+            .collect();
+        kept.sort();
+        let key = (area, kept);
+        let mut held = locked(&self.area);
+        if let Some(walls) = held.get(&key) {
             return Ok(walls.clone());
         }
-        let walls = self.load_or_none(area)?;
-        kept.insert(area, walls.clone());
+        let walls = self.load_or_none(area, &key.1)?;
+        held.insert(key, walls.clone());
         Ok(walls)
     }
 
-    fn load_or_none(&self, area: i64) -> Result<Option<Arc<AreaWalls>>> {
-        match self.load(area) {
+    fn load_or_none(&self, area: i64, variants: &Variants) -> Result<Option<Arc<AreaWalls>>> {
+        match self.load(area, &variants.iter().copied().collect()) {
             Ok(walls) => Ok(Some(Arc::new(walls))),
             Err(error)
                 if error.is(Kind::RomError)
@@ -842,7 +1133,7 @@ impl Shared {
         }
     }
 
-    fn load(&self, area: i64) -> Result<AreaWalls> {
+    fn load(&self, area: i64, variants: &IndexMap<Block, i64>) -> Result<AreaWalls> {
         let mut read = (self.read)(EVENTS, &[area * AREA_FILES + BLOCK_TABLE])?;
         if read.len() != 1 {
             return Err(Error::value(if read.is_empty() {
@@ -853,7 +1144,8 @@ impl Shared {
         }
         let packed = read.remove(0);
         let table = block_table(&unpacked(&packed)?)?;
-        let mut files: Vec<i64> = table.files.values().copied().collect();
+        let chosen = table.files_in(variants);
+        let mut files: Vec<i64> = chosen.values().copied().collect();
         files.sort();
         files.dedup();
         let read = (self.read)(MAPS, &files)?;
@@ -868,8 +1160,7 @@ impl Shared {
             )));
         }
         let data: IndexMap<i64, Vec<u8>> = files.into_iter().zip(read).collect();
-        let blocks: IndexMap<Block, Vec<u8>> = table
-            .files
+        let blocks: IndexMap<Block, Vec<u8>> = chosen
             .iter()
             .map(|(&block, file)| (block, data[file].clone()))
             .collect();

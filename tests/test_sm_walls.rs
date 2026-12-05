@@ -1,7 +1,7 @@
 //! Sun's walls: an area's map blocks read from its block table, their floor and walls turned into
 //! cells, in small fakes laid out as spike 114 read the ROM.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -121,12 +121,17 @@ fn wall_over(
     ]
 }
 
-/// A map block's file: its model, five empty entries, the floor and a pack of four wall
-/// meshes.
+/// `block(floor_, walls_)`: no barriers.
 fn block(floor_: &[Tri], walls_: &[Tri]) -> Vec<u8> {
+    block_with(floor_, walls_, &[])
+}
+
+/// A map block's file: its model, five empty entries, the floor and a pack of four wall
+/// meshes, the third the story's barriers.
+fn block_with(floor_: &[Tri], walls_: &[Tri], barriers: &[Tri]) -> Vec<u8> {
     let wall_meshes = pack(
         walls::PACK,
-        &[mesh(walls_), mesh(&[]), mesh(&[]), mesh(&[])],
+        &[mesh(walls_), mesh(&[]), mesh(barriers), mesh(&[])],
     );
     pack(
         walls::PACK,
@@ -143,10 +148,21 @@ fn block(floor_: &[Tri], walls_: &[Tri]) -> Vec<u8> {
     )
 }
 
-/// An area's block table, a 'TR' pack of one.
+/// `table(width, height, files)`: no alternates.
 fn table(width: i64, height: i64, files: &IndexMap<(i64, i64), i64>) -> Vec<u8> {
+    table_with(width, height, files, &IndexMap::new())
+}
+
+/// An area's block table, a 'TR' pack of one, with its alternates: a block's file in each
+/// variant.
+fn table_with(
+    width: i64,
+    height: i64,
+    files: &IndexMap<(i64, i64), i64>,
+    alternates: &IndexMap<((i64, i64), i64), i64>,
+) -> Vec<u8> {
     let mut body: Vec<u8> = Vec::new();
-    for value in [width, height, SIZE, 0, 0] {
+    for value in [width, height, SIZE, 0, alternates.len() as i64] {
         body.extend((value as u32).to_le_bytes());
     }
     for z in 0..height {
@@ -158,6 +174,12 @@ fn table(width: i64, height: i64, files: &IndexMap<(i64, i64), i64>) -> Vec<u8> 
             body.extend(0u16.to_le_bytes());
             body.extend(0u32.to_le_bytes());
         }
+    }
+    for (&((x, z), number), &file) in alternates {
+        for value in [x, z, number, file] {
+            body.extend((value as u16).to_le_bytes());
+        }
+        body.extend(0xFFFFFFFFu32.to_le_bytes());
     }
     pack(walls::TABLE, &[body])
 }
@@ -320,6 +342,31 @@ fn test_a_wall_on_the_line_between_two_cells_closes_the_one_behind_it() {
         "in front of the wall, which faces south"
     );
     assert_eq!(ground.open((4, 3)), Some(false), "behind it");
+}
+
+/// Route 1's barrier beside the house was walked through once the story had moved on, and
+/// taken as a wall P said there was no way out of the cell before it (spike 317).
+#[test]
+fn test_a_barrier_leaves_its_cells_open_and_is_kept_apart_as_a_box() {
+    let size = SIZE as f64;
+    let r#box = [
+        wall((200.0, 200.0), (300.0, 200.0), NORTH),
+        wall((300.0, 200.0), (300.0, 300.0), EAST),
+        wall((300.0, 300.0), (200.0, 300.0), SOUTH),
+        wall((200.0, 300.0), (200.0, 200.0), WEST),
+    ]
+    .concat();
+    let ground = area(&places(vec![(
+        (0, 0),
+        block_with(&floor(0.0, 0.0, size, size), &[], &r#box),
+    )]));
+
+    assert_eq!(ground.open((5, 5)), Some(true), "inside the box");
+    assert_eq!(ground.open((3, 5)), Some(true), "beside it");
+    assert_eq!(
+        ground.barriers,
+        [HashSet::from([(4, 4), (4, 5), (5, 4), (5, 5)])]
+    );
 }
 
 #[test]
@@ -555,6 +602,85 @@ fn test_a_cliff_with_no_wall_is_walked_round_from_either_side() {
     );
 }
 
+/// A yard 100 above the ground from x 200 to 600 and z 200 to 500, walled west, north and
+/// east, and on its south a ledge: a face falling to the ground by z 517, with a wall along its
+/// foot facing south, as Route 1's yard by the Advanced Tips sign has (spike 318).
+fn yard() -> Vec<u8> {
+    let face = (0.0, 0.17, 0.99);
+    let size = SIZE as f64;
+    block(
+        &[
+            floor(0.0, 0.0, size, 200.0),
+            floor(0.0, 517.0, size, size),
+            floor(0.0, 200.0, 200.0, 517.0),
+            floor(600.0, 200.0, size, 517.0),
+            floor_at(200.0, 200.0, 600.0, 500.0, 1, 100.0),
+            vec![
+                (
+                    (200.0, 100.0, 500.0),
+                    (600.0, 100.0, 500.0),
+                    (200.0, 0.0, 517.0),
+                    face,
+                    5,
+                ),
+                (
+                    (600.0, 100.0, 500.0),
+                    (600.0, 0.0, 517.0),
+                    (200.0, 0.0, 517.0),
+                    face,
+                    5,
+                ),
+            ],
+        ]
+        .concat(),
+        &[
+            wall_over((200.0, 200.0), (600.0, 200.0), SOUTH, -200.0, 600.0),
+            wall_over((200.0, 200.0), (200.0, 517.0), EAST, -200.0, 600.0),
+            wall_over((600.0, 200.0), (600.0, 517.0), WEST, -200.0, 600.0),
+            wall_over((200.0, 517.0), (600.0, 517.0), SOUTH, -200.0, 600.0),
+        ]
+        .concat(),
+    )
+}
+
+#[test]
+fn test_a_ledge_is_jumped_down_and_never_up() {
+    let ground = area(&places(vec![((0, 0), yard())]));
+
+    let way_of = |start: (i64, i64), goal: (i64, i64), height: f64| -> Option<Vec<(i64, i64)>> {
+        let land = ground_of(
+            ground
+                .chunks(None, 0, Some(start), 0, Some(height))
+                .unwrap(),
+        );
+        let found = land
+            .find(
+                start,
+                &IndexMap::from([(goal, None)]),
+                "",
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        found.map(|found| pathfind::cells(&found))
+    };
+
+    let (down, up) = (way_of((6, 6), (6, 14), 100.0), way_of((6, 14), (6, 6), 0.0));
+
+    assert_eq!(ground.ledges[&(6, 10)], ((6, 9), (6, 11)));
+    assert!(
+        ground
+            .reachable((6, 6), Some(100.0))
+            .contains(&ground.pocket((6, 14), None).unwrap())
+    );
+    assert!(
+        down.is_some_and(|down| down[down.len() - 1] == (6, 14)),
+        "jumped down"
+    );
+    assert!(up.is_none(), "no way up into the yard");
+}
+
 /// A ROM's two archives by file number, counting what is read.
 struct Archives {
     files: HashMap<String, HashMap<i64, Vec<u8>>>,
@@ -649,6 +775,48 @@ fn test_only_the_areas_asked_for_last_are_kept() {
         archives.reads().len(),
         before + 2,
         "2 was dropped for 3, 1 was not"
+    );
+}
+
+/// Mahalo Trail's blocks each have three variants, the second the Plank Bridge broken (spike
+/// 317): a block the field says is in one is read from its file, and in 0 from its first.
+#[test]
+fn test_a_block_in_a_variant_is_read_from_that_variant_s_file() {
+    let size = SIZE as f64;
+    let events = HashMap::from([(
+        9 * AREA_FILES + walls::BLOCK_TABLE,
+        table_with(
+            1,
+            1,
+            &IndexMap::from([((0, 0), 7)]),
+            &IndexMap::from([(((0, 0), 2), 8)]),
+        ),
+    )]);
+    let archives = Arc::new(Archives::new(
+        events,
+        HashMap::from([(7, room()), (8, block(&floor(0.0, 0.0, size, size), &[]))]),
+    ));
+    let walls_ = SunWalls::new(reader(&archives), CELL);
+
+    let whole = walls_
+        .area_with(9, Some(&IndexMap::from([((0, 0), 0)])))
+        .unwrap();
+    let broken = walls_
+        .area_with(9, Some(&IndexMap::from([((0, 0), 2)])))
+        .unwrap();
+
+    let (whole, broken) = (whole.expect("walls"), broken.expect("walls"));
+    assert_eq!(
+        (whole.open((2, 12)), broken.open((2, 12))),
+        (Some(false), Some(true))
+    );
+    let maps: Vec<(String, Vec<i64>)> = archives.reads().into_iter().skip(1).step_by(2).collect();
+    assert_eq!(
+        maps,
+        [
+            (walls::MAPS.to_string(), vec![7]),
+            (walls::MAPS.to_string(), vec![8])
+        ]
     );
 }
 

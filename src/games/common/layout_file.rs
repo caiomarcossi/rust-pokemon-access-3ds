@@ -24,10 +24,14 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::core::binary::{u16, u32};
+use crate::core::discovery::{HEAP_SPAN, LINEAR_SPAN, within};
 use crate::core::memory::Memory;
+use crate::core::rtti::ClassNames;
+use crate::games::common::layout::TrackedLayouts;
+use crate::games::common::lyt;
 use crate::py::{self, Error, Kind, Result};
 
 pub const MAGIC: &[u8] = b"CLYT";
@@ -44,6 +48,7 @@ pub const ARCHIVE_SIZE: i64 = 0x0C;
 /// The biggest archive believed; this only rejects a read of something that is not one.
 pub const MAX_ARCHIVE: i64 = 0x400000;
 pub const TEXTURE: &str = ".bclim";
+pub const LAYOUT: &str = ".bclyt";
 pub const DARC_TABLE: i64 = 0x10;
 /// A `darc`'s file table: entries of name offset, data offset and length, the first the root
 /// directory, whose length is the number of entries; the names follow, in UTF-16.
@@ -235,28 +240,22 @@ fn window_materials(section: &[u8]) -> Vec<i64> {
 
 /// The address of every layout file starting in these pages, by its header.
 ///
-/// A layout's work leads to the archive holding its files (spike 64), and the files are found
-/// in the archive by their headers, then matched to layouts by their panes' names.
+/// The runtime finds an archive's files by its file table (`LayoutFiles.add_archive`); spikes
+/// scan swept pages with this (55, C).
 pub fn find(pages: &IndexMap<i64, Vec<u8>>) -> Vec<i64> {
     let mut found: Vec<i64> = Vec::new();
     let mut sorted: Vec<(&i64, &Vec<u8>)> = pages.iter().collect();
     sorted.sort_by_key(|&(page, _)| *page);
     for (&page, data) in sorted {
-        find_in(page, data, &mut found);
-    }
-    found
-}
-
-/// `find`'s walk of one page, which `LayoutFiles.add_archive` makes of its archive alone without
-/// building the one-entry dict (and copying the archive into it) the Python does.
-fn find_in(page: i64, data: &[u8], found: &mut Vec<i64>) {
-    let mut start = 0;
-    while let Some(hit) = find_bytes(data, MAGIC, start) {
-        start = hit + MAGIC.len();
-        if size_of(py::slice(data, hit as i64, hit as i64 + HEADER_SIZE)).is_some() {
-            found.push(page + hit as i64);
+        let mut start = 0;
+        while let Some(hit) = find_bytes(data, MAGIC, start) {
+            start = hit + MAGIC.len();
+            if size_of(py::slice(data, hit as i64, hit as i64 + HEADER_SIZE)).is_some() {
+                found.push(page + hit as i64);
+            }
         }
     }
+    found
 }
 
 /// `data.find(needle, start)`, as an index.
@@ -294,6 +293,58 @@ pub fn darc_entries(data: &[u8]) -> Result<Vec<(String, i64, i64)>> {
     Ok(out)
 }
 
+/// What a reader asks of `LayoutFiles` where Python's tests hand it a stand-in of their own
+/// (`gen6.screens.counts`): the file whose panes are these.
+pub trait FileMatching {
+    fn matching(&self, panes: &[String]) -> Option<Rc<LayoutFile>>;
+}
+
+impl FileMatching for LayoutFiles {
+    fn matching(&self, panes: &[String]) -> Option<Rc<LayoutFile>> {
+        LayoutFiles::matching(self, panes)
+    }
+}
+
+/// The name of the file each layout on screen was built from, by its root, kept while it
+/// stays on screen. A layout's file is known only once its archive has been read, which can be
+/// polls after the layout shows: a miss is asked again.
+pub struct FilesOnScreen {
+    layouts: Rc<dyn TrackedLayouts>,
+    files: Rc<dyn FileMatching>,
+    names: IndexMap<i64, String>,
+}
+
+impl FilesOnScreen {
+    pub fn new(layouts: Rc<dyn TrackedLayouts>, files: Rc<dyn FileMatching>) -> Self {
+        FilesOnScreen {
+            layouts,
+            files,
+            names: IndexMap::new(),
+        }
+    }
+
+    /// Layout root -> its file's name, for these roots on screen whose file is known.
+    ///
+    /// A set Python iterates; what is done for each root reads nothing.
+    pub fn poll(&mut self, roots: impl IntoIterator<Item = i64>) -> &IndexMap<i64, String> {
+        let roots: IndexSet<i64> = roots.into_iter().collect();
+        self.names.retain(|root, _| roots.contains(root));
+        for root in roots {
+            if self.names.contains_key(&root) {
+                continue;
+            }
+            if let Some(found) = self.files.matching(&self.layouts.pane_names(root)) {
+                self.names.insert(root, found.name.clone());
+            }
+        }
+        &self.names
+    }
+
+    pub fn forget(&mut self) {
+        self.names = IndexMap::new();
+    }
+}
+
 /// Layout files found in memory, matched to layouts by the names of their panes.
 ///
 /// A layout builds its panes in the order its file lists them (spike 50), so the names of its
@@ -307,6 +358,9 @@ pub struct LayoutFiles {
     by_names: RefCell<IndexMap<Vec<String>, Vec<Rc<LayoutFile>>>>,
     /// Where each texture file of the archives read starts -> its name (`image_at`).
     images: RefCell<IndexMap<i64, String>>,
+    /// (work, root) of every layout whose files have been looked for (`read_archives`) since
+    /// `look_again`. A set only tested.
+    looked: RefCell<HashSet<(i64, i64)>>,
 }
 
 impl LayoutFiles {
@@ -317,6 +371,7 @@ impl LayoutFiles {
             by_panes: RefCell::new(IndexMap::new()),
             by_names: RefCell::new(IndexMap::new()),
             images: RefCell::new(IndexMap::new()),
+            looked: RefCell::new(HashSet::new()),
         }
     }
 
@@ -332,10 +387,14 @@ impl LayoutFiles {
     /// Read every layout file in the `darc` archive at this address, the first time it is given.
     ///
     /// Each layout's work leads to the archive its files came from (spike 64), which is how its
-    /// files are found without scanning every swept page for them.
+    /// files are found without scanning every swept page for them. Only its file table and its
+    /// layout files are read: its textures, the rest of it, are named by where they start, and
+    /// were 212 MB of the 225 MB that 995 archives held over 30 tapes (spike 299). Every layout
+    /// file a scan of the whole found was in the table.
     ///
     /// ```text
     /// darc  +0x00 "darc"   +0x04 u16 0xFEFF   +0x06 u16 header size, 0x1c   +0x0c u32 size
+    ///       +0x10 u32 where the file table starts   +0x14 u32 its length
     /// ```
     pub fn add_archive(&self, address: i64) -> Result<()> {
         if !self.archives.borrow_mut().insert(address) {
@@ -349,33 +408,38 @@ impl LayoutFiles {
             return Ok(());
         }
         let size = u32(&head, ARCHIVE_SIZE)?;
-        if !(ARCHIVE_HEADER < size && size <= MAX_ARCHIVE) {
+        let (table, length) = (u32(&head, DARC_TABLE)?, u32(&head, DARC_TABLE + 4)?);
+        if !(ARCHIVE_HEADER < size && size <= MAX_ARCHIVE)
+            || table < ARCHIVE_HEADER
+            || !(0 < length && length <= size - table)
+        {
             return Ok(());
         }
-        let data = self.memory.read(address, size)?;
-        let mut named: IndexMap<i64, String> = IndexMap::new();
-        match darc_entries(&data) {
-            Ok(entries) => {
-                for (name, start, _length) in entries {
-                    named.insert(start, name.clone());
-                    if name.ends_with(TEXTURE) {
-                        self.images.borrow_mut().insert(address + start, name);
-                    }
-                }
+        // `head.ljust(table, b"\0")`: the table is past the header, which the check above holds.
+        let mut data = head.clone();
+        data.resize(table as usize, 0);
+        data.extend(self.memory.read(address + table, length)?);
+        let entries = match darc_entries(&data) {
+            Ok(entries) => entries,
+            Err(error) if error.is(Kind::StructError) || error.is(Kind::IndexError) => {
+                return Ok(());
             }
-            Err(error) if error.is(Kind::StructError) || error.is(Kind::IndexError) => {}
             Err(error) => return Err(error),
-        }
-        let mut offsets: Vec<i64> = Vec::new();
-        find_in(0, &data, &mut offsets);
-        for offset in offsets {
-            let length = size_of(py::slice(&data, offset, offset + HEADER_SIZE));
-            let mut parsed = match length {
-                Some(length) => parse(py::slice(&data, offset, offset + length)),
-                None => None,
-            };
-            if let (Some(parsed), Some(name)) = (parsed.as_mut(), named.get(&offset)) {
-                parsed.name = name.clone();
+        };
+        for (name, start, file_size) in entries {
+            if name.ends_with(TEXTURE) {
+                self.images
+                    .borrow_mut()
+                    .insert(address + start, name.clone());
+            }
+            if !name.ends_with(LAYOUT)
+                || !(0 < file_size && file_size <= MAX_FILE.min(size - start))
+            {
+                continue;
+            }
+            let mut parsed = parse(&self.memory.read(address + start, file_size)?);
+            if let Some(parsed) = parsed.as_mut() {
+                parsed.name = name;
             }
             let new = match &parsed {
                 Some(parsed) => !self.by_panes.borrow().contains_key(parsed.panes.as_slice()),
@@ -398,6 +462,56 @@ impl LayoutFiles {
         Ok(())
     }
 
+    /// Find the layout files of every layout of `works`, work -> root, not looked for yet, in
+    /// its own archive.
+    ///
+    /// The resources beside a work's are read too, each known by its accessor's class: a screen
+    /// can draw images from an archive no work points at, as the Pokémon-Amie page draws its
+    /// PLAY, DECORATE and SWITCH (spike 198).
+    pub fn read_archives(&self, works: &IndexMap<i64, i64>, names: &ClassNames) -> Result<()> {
+        // A set only tested.
+        let mut walked: HashSet<i64> = HashSet::new();
+        for (&work, &root) in works {
+            if self.looked.borrow().contains(&(work, root)) {
+                continue;
+            }
+            self.looked.borrow_mut().insert((work, root));
+            let resource = u32(&self.memory.read(work + lyt::WORK_RESOURCE, 4)?, 0)?;
+            if !in_a_heap(resource) || walked.contains(&resource) {
+                continue;
+            }
+            walked.insert(resource);
+            let archive = u32(&self.memory.read(resource + lyt::RESOURCE_ARCHIVE, 4)?, 0)?;
+            if in_a_heap(archive) {
+                self.add_archive(archive)?;
+            }
+            for step in [lyt::RESOURCE_SIZE, -lyt::RESOURCE_SIZE] {
+                for count in 1..lyt::MAX_RESOURCES {
+                    let beside = resource + step * count;
+                    let head = self.memory.read(beside, lyt::RESOURCE_ACCESSOR + 4)?;
+                    let accessor = u32(&head, lyt::RESOURCE_ACCESSOR)?;
+                    if !in_a_heap(accessor)
+                        || names.of_object(accessor)?.as_deref() != Some(lyt::ACCESSOR_CLASS)
+                    {
+                        break;
+                    }
+                    walked.insert(beside);
+                    let archive = u32(&head, lyt::RESOURCE_ARCHIVE)?;
+                    if in_a_heap(archive) {
+                        self.add_archive(archive)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Look for every layout's files again: a screen built again where it was may load its
+    /// archive elsewhere.
+    pub fn look_again(&self) {
+        self.looked.borrow_mut().clear();
+    }
+
     /// The file whose panes have exactly these names in this order, or None.
     ///
     /// A layout can move a pane: the name entry's keyboard carries its cursor from key to key, so
@@ -416,6 +530,11 @@ impl LayoutFiles {
             _ => None,
         }
     }
+}
+
+/// Is this in the heap or the linear heap, where a work's resource and archive have been?
+fn in_a_heap(address: i64) -> bool {
+    within(HEAP_SPAN, address) || within(LINEAR_SPAN, address)
 }
 
 fn name(blob: &[u8], start: i64, limit: i64) -> String {

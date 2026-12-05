@@ -17,18 +17,27 @@
 //!     +0x14 -> the field, which has no class of its own, in a block of 0x1a0 of heap 0x21,
 //!              whose own blocks a walk passes over (`heaps.UNREAD`):
 //!         +0x78 -> the area loaded, which has none either: +0x00 u32 its number in the ROM's
-//!                  event data, 21 for the player's house
+//!                  event data, 21 for the player's house (+0x04 in the Ultra games, 29)
 //!         +0x7c u16 the zone the player is in: 0x1d in the living room, 0x1a in the bedroom;
 //!               +0x7e is 1 on Route 1's second zone and 0 elsewhere so far, not known
-//! Field::FieldBgEventActor, FieldMapJumpActor, FieldItemActor  (heap 0x45)
+//! Field::FieldBgEventActor, FieldMapJumpActor, FieldItemActor, FieldPosEventActor  (heap 0x45)
 //!     +0x14 f32 x, +0x18 y, +0x1c z: where the record it was built from places it, the
 //!     record's own floats; +0x20 -> the record, in the area's event data, a block of 8 KB
 //!     that is not read: the ROM has the same file (`zones`)
+//! Field::FieldPosEventActor, one a step of the zone's events (`zones.STEPS`)
+//!     +0x10 u32 1 while the story's step is the one it starts, 0 while it is not: of Route 1's
+//!           twelve one was 1, at (492, 410), and walking at it started Lillie's scene at the
+//!           Tauros; once it ended that one was 0 and the next, at (447, 432) by the Tauros, 1,
+//!           and walking at that one the Tauros turned the player back (spike 317, Ultra Sun,
+//!           driven live)
 //! ```
 //!
 //! What each is comes from its record: a warp's type says a door from the mat out or the path into
 //! the next area, a thing's kind a signpost from anything else, and an item actor is a ball still
-//! on the ground, the ones picked up having none.
+//! on the ground, the ones picked up having none. A step armed starts a scene walked onto: where
+//! the story goes next, or a way the story keeps shut, as the Tauros's. Each is listed as a scene
+//! spot, so P can walk to it, and, as a trigger, P steps round it on the way to anything else
+//! (`Ground.of`).
 //!
 //! x is east and z south, as in ORAS: the bedroom's TV is north of the player and the globe on the
 //! desk east of it, as the screenshots have them. Sun has no grid: people and the player stand
@@ -55,19 +64,22 @@ use std::sync::Arc;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::core::binary::{self, f32, u16, u32};
+use crate::core::config::{HIDDEN_ALL, HIDDEN_OFF};
 use crate::core::discovery::Found;
 use crate::core::heaps::ReadEach;
 use crate::core::memory::Memory;
+use crate::core::pathfind;
 use crate::core::rtti::ClassNames;
 use crate::games::common::field::ground::{Ground, Of};
 use crate::games::common::field::pad::quarter;
 use crate::games::common::field::things::{
-    FURNITURE_SOURCE, Field, Interactable, WARP_SOURCE, place_source,
+    FURNITURE_SOURCE, Field, Interactable, TRIGGER_SOURCE, WARP_SOURCE, place_source,
 };
 use crate::games::sm::camera::{self, turned, turned_box, unturned};
 use crate::games::sm::heaps::{self, Blocks};
-use crate::games::sm::walls::{AreaWalls, SunWalls};
+use crate::games::sm::walls::{AreaWalls, Block, SunWalls};
 use crate::games::sm::zones::{self as sm_zones, Record, SunZones};
+use crate::games::sm::{SUN_LAYOUT, VersionLayout};
 use crate::py::{self, Result};
 
 pub const MANAGER: &str = "N5Field9MoveModel21FieldMoveModelManagerE";
@@ -77,18 +89,49 @@ pub const STATE: &str = "N5Field8Fieldmap5StateE";
 pub const THING: &str = "N5Field17FieldBgEventActorE";
 pub const WARP: &str = "N5Field17FieldMapJumpActorE";
 pub const ITEM: &str = "N5Field14FieldItemActorE";
-/// The actors listed. An item actor is built for each ball still on the ground: seven on Route 1's
-/// second zone in sun_4.ctm, each at its record's place to the bit.
-pub const ACTORS: [&str; 3] = [THING, WARP, ITEM];
+/// A Pokémon Center's PC, said `kind-PC`: the game never names it where it stands.
+pub const PC: &str = "PC";
+/// An item's actor where nothing lies, listed as gen 6 lists what the Dowsing Machine finds.
+pub const HIDDEN_ITEM: &str = "hidden item";
+pub const STEP: &str = "N5Field18FieldPosEventActorE";
+/// 1 while a step's scene is armed, and while an item's ball is still on the ground: picking one
+/// up set it 0 and left the actor where it was until the zone was next loaded, listed (a Potion
+/// on Route 1, 2026-11-26, sun-field.md).
+pub const ARMED: i64 = 0x10;
+/// A pointer an item's actor holds while its zone is loaded, picked up or not: leaving the zone
+/// cleared it with +0x10, and a ball picked up kept it (2026-11-26).
+pub const ITEM_LIVE: i64 = 0x08;
+/// The actors listed. An item actor is built for each ball in the zone's records: seven on Route
+/// 1's second zone in sun_4.ctm, each at its record's place to the bit, those picked up unarmed.
+pub const ACTORS: [&str; 4] = [THING, WARP, ITEM, STEP];
 pub const PROP: &str = "11StaticActor";
 pub const BOX: &str = "8BoxShape";
 /// The collision's objects for what stands still on the field: a prop's body, a box or a
 /// cylinder, round a place. The floor and the walls are the ROM's (`walls`); a flower pot, a
 /// pillar or a tree is one of these, and wider than the record its thing is read by (sun_5.ctm).
 pub const CYLINDER: &str = "13CylinderShape";
+/// A map block loaded: +0x04 its x and +0x08 its z in the area's block table, +0x24 the variant
+/// it is in (`walls`). Both of Mahalo Trail's blocks were in variant 2 with the Plank Bridge broken,
+/// and the blocks of a Pokémon Center and of Ultra Sun's zone 3, (5, 6) and (6, 5) to (8, 5), in 0
+/// (spike 317).
+pub const TERRAIN: &str = "N5Field7Terrain12TerrainBlockE";
+pub const TERRAIN_X: i64 = 0x04;
+pub const TERRAIN_Z: i64 = 0x08;
+pub const TERRAIN_VARIANT: i64 = 0x24;
+pub const TERRAIN_HEAD: i64 = 0x28;
 /// What a sweep looks for. The models are reached from their manager, whose list says which is
 /// the player's.
-pub const CLASSES: [&str; 7] = [MANAGER, STATE, THING, WARP, ITEM, PROP, camera::CLASS];
+pub const CLASSES: [&str; 9] = [
+    MANAGER,
+    STATE,
+    THING,
+    WARP,
+    ITEM,
+    STEP,
+    PROP,
+    camera::CLASS,
+    TERRAIN,
+];
 /// The heap the move models, their manager and the area loaded are in, beside the dialogue's: the
 /// spike 112 capture read every small block of every heap every 2 s for 100 s of sun_3.ctm, and
 /// nothing went down.
@@ -100,7 +143,7 @@ pub const HEAPS: [i64; 1] = [3];
 ///
 /// A function: Python's `NAMES` is a `Path` made as the module loads.
 pub fn names() -> PathBuf {
-    crate::core::keyfile::data_path()
+    crate::core::folders::data_path()
         .unwrap_or_default()
         .join("sm")
 }
@@ -111,58 +154,21 @@ pub const MANAGER_PLAYER: i64 = 0x0C;
 pub const MANAGER_FIRST: i64 = 0x10;
 pub const MODEL_NODE: i64 = 0x20;
 pub const MODEL_CODE: i64 = 0x6C;
-/// 1 while the model is drawn, 0 while it stands on the field unseen, its model not loaded
-/// (+0x30c 0xffff). The living room held five such, one in the player's own cell, and the porch
-/// outside four, and P led the player to them (sun_4.ctm, spike 117, 2026-09-26).
-pub const MODEL_SHOWN: i64 = 0x308;
-/// Where a model stands now, x, y and z. Its +0x30 is where the save put it: in sun_1.ctm it
-/// stayed zero while +0x3a4 walked from (2411, 2418) to (2126, 1978), and the field's own copy at
-/// its +0x104 followed a frame ahead.
-pub const MODEL_PLACE: i64 = 0x3A4;
+/// Sun's +0x308, the Ultra games' +0x310 (`sm.VersionLayout`): 1 while the model is drawn, 0
+/// while it stands on the field unseen, its model not loaded (+0x30c 0xffff). The living room held
+/// five such, one in the player's own cell, and the porch outside four, and P led the player to
+/// them (sun_4.ctm, spike 117, 2026-09-26).
+pub const MODEL_SHOWN: i64 = SUN_LAYOUT.model_shown;
+/// Sun's +0x3a4, the Ultra games' +0x3b0: where a model stands now, x, y and z. Its +0x30 is
+/// where the save put it: in sun_1.ctm it stayed zero while +0x3a4 walked from (2411, 2418) to
+/// (2126, 1978), and the field's own copy at its +0x104 followed a frame ahead.
+pub const MODEL_PLACE: i64 = SUN_LAYOUT.model_place;
 pub const PLACE_SIZE: i64 = 12;
-/// A model from its start to where it stands, in one read.
-pub const MODEL_HEAD: i64 = MODEL_PLACE + PLACE_SIZE;
 pub const STATE_FIELD: i64 = 0x14;
 pub const FIELD_AREA: i64 = 0x78;
 pub const FIELD_ZONE: i64 = 0x7C;
 pub const FIELD_HEAD: i64 = 0x80;
 
-/// Fields that differ between Sun/Moon and Ultra. Ultra Sun was measured in live memory;
-/// Ultra Moon shares these definitions provisionally until it is measured independently.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FieldLayout {
-    pub model_place: i64,
-    pub field_area: i64,
-    pub area_number: i64,
-}
-
-impl Default for FieldLayout {
-    fn default() -> Self {
-        Self {
-            model_place: MODEL_PLACE,
-            field_area: FIELD_AREA,
-            area_number: 0,
-        }
-    }
-}
-
-impl FieldLayout {
-    pub fn for_title(title: i64) -> Self {
-        if [super::ULTRA_SUN, super::ULTRA_MOON].contains(&title) {
-            Self {
-                model_place: 0x3B0,
-                field_area: FIELD_AREA,
-                area_number: 4,
-            }
-        } else {
-            Self::default()
-        }
-    }
-
-    fn model_head(self) -> i64 {
-        self.model_place + PLACE_SIZE
-    }
-}
 /// What gfl2 puts before an object in its block: the field is 0x20 into its block's body.
 pub const OBJECT: i64 = 0x20;
 pub const ACTOR_X: i64 = 0x14;
@@ -171,7 +177,7 @@ pub const ACTOR_HEAD: i64 = 0x20;
 /// The collision's group the prop is in, zero while it is in none: the people's bodies and the
 /// flower pots are one, the ranges they are talked to from another, warps' lines another
 /// (`prop_cells`). The shapes round two people nobody sees were in none, and the player walked
-/// through one of them (sun_5.ctm).
+/// through one of them (sun_5.ctm): someone whose shapes are in none is not listed (`left`).
 pub const PROP_SCENE: i64 = 0x0C;
 pub const PROP_SHAPE: i64 = 0x28;
 pub const PROP_X: i64 = 0x30;
@@ -215,8 +221,12 @@ pub const CELL: f64 = 50.0;
 pub trait Walls {
     /// Start reading the area's walls, so the first P in it does not wait for them.
     fn prefetch(&self, area: i64);
-    /// The area's walls, or None where they cannot be read.
-    fn area(&self, area: i64) -> Result<Option<Arc<AreaWalls>>>;
+    /// The area's walls with its blocks in these variants, or None where they cannot be read.
+    fn area(
+        &self,
+        area: i64,
+        variants: Option<&IndexMap<Block, i64>>,
+    ) -> Result<Option<Arc<AreaWalls>>>;
 }
 
 impl Walls for SunWalls {
@@ -224,10 +234,17 @@ impl Walls for SunWalls {
         SunWalls::prefetch(self, area)
     }
 
-    fn area(&self, area: i64) -> Result<Option<Arc<AreaWalls>>> {
-        SunWalls::area(self, area)
+    fn area(
+        &self,
+        area: i64,
+        variants: Option<&IndexMap<Block, i64>>,
+    ) -> Result<Option<Arc<AreaWalls>>> {
+        SunWalls::area_with(self, area, variants)
     }
 }
+
+/// A prop's shape: (group, x, z, its class, its data).
+type Shaped = (i64, f64, f64, String, Vec<u8>);
 
 /// (zone, area, the player's model, where it stands).
 type Where = (i64, i64, i64, (f64, f64));
@@ -257,6 +274,7 @@ struct Tracked {
     actors: IndexMap<i64, String>,
     props: Vec<i64>,
     cameras: Vec<i64>,
+    terrains: Vec<i64>,
 }
 
 /// The area's things as last seen, by key, in the world's cells (`things`).
@@ -264,12 +282,13 @@ struct Tracked {
 struct Kept {
     items: IndexMap<Key, Interactable>,
     area: Option<i64>,
+    /// The balls the last listing found picked up, by key (`ARMED`). A set only tested.
+    taken: HashSet<Key>,
 }
 
 /// The player's zone and cell, and the people, things and exits around them.
 pub struct SunFieldReader {
     memory: Rc<dyn Memory>,
-    layout: FieldLayout,
     names: Rc<ClassNames>,
     zones: Option<Rc<SunZones>>,
     walls: Option<Rc<dyn Walls>>,
@@ -280,6 +299,8 @@ pub struct SunFieldReader {
     bounds: RefCell<Bounds>,
     tracked: RefCell<Tracked>,
     kept: RefCell<Kept>,
+    /// Where the props in no collision group stand, as `shapes` last read them.
+    loose: RefCell<Vec<(f64, f64)>>,
     /// The collision's group that holds people's and props' bodies, once a drawn person has
     /// shown which it is: the same object from one area to the next (`prop_cells`).
     bodies: Cell<Option<i64>>,
@@ -289,15 +310,25 @@ pub struct SunFieldReader {
     /// The quarters the camera looked from north as the player's place was last read: every
     /// cell said is turned by it (`camera`).
     turn: Cell<i64>,
+    /// Whether a camera's angle has been read: until then no quarter is held, and the first is
+    /// the nearest (`quarter`).
+    angled: Cell<bool>,
     visit: Cell<Option<(i64, i64)>>,
     /// The area the player was last polled in, whose walls have been asked for.
     area: Cell<Option<i64>>,
+    hidden: bool,
+    shown: i64,
+    place: i64,
+    area_number: i64,
+    /// A model from its start to where it stands, in one read.
+    head: i64,
 }
 
 impl SunFieldReader {
-    /// `SunFieldReader(memory, names)`: no `zones`, `blocks`, `walls` or `read_each`.
+    /// `SunFieldReader(memory, names)`: no `zones`, `blocks`, `walls` or `read_each`, and Sun's
+    /// layout.
     pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>) -> Self {
-        SunFieldReader::with(memory, names, None, None, None, None)
+        SunFieldReader::with(memory, names, None, None, None, None, SUN_LAYOUT)
     }
 
     /// `memory` should read exactly what it is asked for (`heaps`); `zones` is the ROM's,
@@ -308,7 +339,8 @@ impl SunFieldReader {
     /// those near what was found before: the field and the area loaded were not among them, and
     /// the keys said "no map" standing in the bedroom (sun_3.ctm, 2026-09-26).
     ///
-    /// `read_each` is `memory`'s own where it has one (see the field).
+    /// `read_each` is `memory`'s own where it has one (see the field). Hidden items off
+    /// (`with_hidden` says otherwise).
     pub fn with(
         memory: Rc<dyn Memory>,
         names: Rc<ClassNames>,
@@ -316,10 +348,37 @@ impl SunFieldReader {
         blocks: Option<Blocks>,
         walls: Option<Rc<dyn Walls>>,
         read_each: Option<ReadEach>,
+        layout: VersionLayout,
     ) -> Self {
+        SunFieldReader::with_hidden(
+            memory, names, zones, blocks, walls, read_each, layout, HIDDEN_OFF,
+        )
+    }
+
+    /// `with`, and `hidden_items` the setting `[pa3ds.extras] hidden_items`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_hidden(
+        memory: Rc<dyn Memory>,
+        names: Rc<ClassNames>,
+        zones: Option<Rc<SunZones>>,
+        blocks: Option<Blocks>,
+        walls: Option<Rc<dyn Walls>>,
+        read_each: Option<ReadEach>,
+        layout: VersionLayout,
+        hidden_items: &str,
+    ) -> Self {
+        // A move model's fields from +0x2f4 on are where its version keeps them
+        // (`sm.VersionLayout`).
+        let (shown, place) = (layout.model_shown, layout.model_place);
         SunFieldReader {
+            // An Extra (ADR-0017): Sun has no Dowsing Machine and no sea floor, so its hidden items
+            // are listed only where every one is asked for.
+            hidden: hidden_items == HIDDEN_ALL,
+            shown,
+            place,
+            area_number: layout.area_number,
+            head: place + PLACE_SIZE,
             memory,
-            layout: FieldLayout::default(),
             names,
             zones,
             walls,
@@ -328,17 +387,14 @@ impl SunFieldReader {
             bounds: RefCell::new(Bounds::default()),
             tracked: RefCell::new(Tracked::default()),
             kept: RefCell::new(Kept::default()),
+            loose: RefCell::new(Vec::new()),
             bodies: Cell::new(None),
             stood: Cell::new(None),
             turn: Cell::new(0),
+            angled: Cell::new(false),
             visit: Cell::new(None),
             area: Cell::new(None),
         }
-    }
-
-    pub fn with_layout(mut self, layout: FieldLayout) -> Self {
-        self.layout = layout;
-        self
     }
 
     /// Take in what a sweep found, and the blocks that may be read. A sweep of the blocks just
@@ -371,12 +427,14 @@ impl SunFieldReader {
             actors,
             props,
             cameras,
+            terrains,
         } = &mut *tracked;
-        let mut known: [(&str, &mut Vec<i64>); 4] = [
+        let mut known: [(&str, &mut Vec<i64>); 5] = [
             (MANAGER, managers),
             (STATE, states),
             (PROP, props),
             (camera::CLASS, cameras),
+            (TERRAIN, terrains),
         ];
         if !found.partial {
             actors.clear();
@@ -431,7 +489,7 @@ impl SunFieldReader {
         let (Some(found), Some(walls)) = (found, &self.walls) else {
             return Ground::of(r#where, Of::default());
         };
-        let Some(walls) = walls.area(found.1)? else {
+        let Some(walls) = walls.area(found.1, Some(&self.variants()?))? else {
             return Ground::of(r#where, Of::default());
         };
         let turn = self.turn.get();
@@ -441,7 +499,7 @@ impl SunFieldReader {
         let model = self.standing(found.2)?;
         let mut height = match &model {
             None => None,
-            Some(model) => Some(f32(&model.0, self.layout.model_place + 4)?),
+            Some(model) => Some(f32(&model.0, self.place + 4)?),
         };
         if let Some(value) = height
             && !value.is_finite()
@@ -466,8 +524,28 @@ impl SunFieldReader {
             .into_iter()
             .map(|cell| turned(cell, turn))
             .collect();
+        // A story's barrier holds while someone stands in it or beside it, and is open ground
+        // once the story has moved them (`walls.BARRIERS`).
+        let mut people: HashSet<(i64, i64)> = HashSet::new();
+        for &(x, z) in &drawn {
+            let (x, z) = cell(x, z)?;
+            for dx in [-1, 0, 1] {
+                for dz in [-1, 0, 1] {
+                    people.insert((x + dx, z + dz));
+                }
+            }
+        }
+        let held: IndexSet<(i64, i64)> = walls
+            .barriers
+            .iter()
+            .filter(|r#box| !r#box.is_disjoint(&people))
+            .flat_map(|r#box| r#box.iter().copied())
+            .filter(|&cell| cell != standing)
+            .map(|cell| turned(cell, turn))
+            .collect();
         let mut closed = ground.standing.clone();
         closed.extend(props);
+        closed.extend(held);
         Ok(Ground {
             standing: closed,
             reach: REACH,
@@ -491,8 +569,32 @@ impl SunFieldReader {
         standing: (i64, i64),
         drawn: &[(f64, f64)],
     ) -> Result<IndexSet<(i64, i64)>> {
-        // (group, x, z, kind, data)
-        let mut shapes: Vec<(i64, f64, f64, String, Vec<u8>)> = Vec::new();
+        let shapes = self.shapes(drawn)?;
+        let mut closed: IndexSet<(i64, i64)> = IndexSet::new();
+        for (group, x, z, kind, data) in &shapes {
+            if Some(*group) != self.bodies.get() {
+                continue;
+            }
+            let cells = if kind == BOX {
+                box_cells(*x, *z, data)?
+            } else {
+                cylinder_cells(*x, *z, data, CELL / 2.0)?
+            };
+            if let Some(cells) = cells
+                && cells.len() as i64 <= PROP_CELLS
+                && !cells.contains(&standing)
+            {
+                closed.extend(cells);
+            }
+        }
+        Ok(closed)
+    }
+
+    /// Every prop's shape in a group, as (group, x, z, its class, its data), and the bodies'
+    /// group learnt from them where a drawn person stands in one (`prop_cells`).
+    fn shapes(&self, drawn: &[(f64, f64)]) -> Result<Vec<Shaped>> {
+        let mut shapes: Vec<Shaped> = Vec::new();
+        self.loose.borrow_mut().clear();
         let props = self.tracked.borrow().props.clone();
         for prop in props {
             if self.class(prop)?.as_deref() != Some(PROP) {
@@ -503,6 +605,9 @@ impl SunFieldReader {
             };
             let group = u32(&head, PROP_SCENE)?;
             if group == 0 {
+                self.loose
+                    .borrow_mut()
+                    .push((f32(&head, PROP_X)?, f32(&head, PROP_Z)?));
                 continue;
             }
             let shape = u32(&head, PROP_SHAPE)?;
@@ -544,24 +649,73 @@ impl SunFieldReader {
         if let Some(smallest) = smallest {
             self.bodies.set(Some(smallest.1));
         }
-        let mut closed: IndexSet<(i64, i64)> = IndexSet::new();
-        for (group, x, z, kind, data) in &shapes {
-            if Some(*group) != self.bodies.get() {
-                continue;
-            }
-            let cells = if kind == BOX {
-                box_cells(*x, *z, data)?
-            } else {
-                cylinder_cells(*x, *z, data)?
-            };
-            if let Some(cells) = cells
+        Ok(shapes)
+    }
+
+    /// Whether someone drawn at (x, z) has left the field: their shapes, their body and the
+    /// range they are talked to from, are still round them but in no collision group. Kukui
+    /// walks off after his catching lesson as the screen fades; his model stayed drawn where he
+    /// stopped, and the player walked through his cell (sun_10.ctm, 2026-11-26). Someone whose
+    /// shapes no sweep has found yet is still there.
+    fn left(&self, x: f64, z: f64, shapes: &[Shaped]) -> bool {
+        let near = |sx: f64, sz: f64| (sx - x).abs() < SAME_PLACE && (sz - z).abs() < SAME_PLACE;
+        self.loose.borrow().iter().any(|&(sx, sz)| near(sx, sz))
+            && !shapes
+                .iter()
+                .any(|(_group, sx, sz, _kind, _data)| near(*sx, *sz))
+    }
+
+    /// Where someone standing at (x, z) is talked to from: each cell beside the range the
+    /// game gives them, a cylinder round them in a group of its own beside the bodies', with the
+    /// way to face into it. The lottery clerk's in Festival Plaza reaches over her stall's
+    /// counter, and the game spoke to her from (65, 99) facing east, its first cell (66, 99)
+    /// (spike 318). None where no range is known.
+    fn talked_from(
+        &self,
+        x: f64,
+        z: f64,
+        shapes: &[Shaped],
+    ) -> Result<Vec<((i64, i64), &'static str)>> {
+        let Some(bodies) = self.bodies.get() else {
+            return Ok(Vec::new());
+        };
+        let mut ranges: Vec<IndexSet<(i64, i64)>> = Vec::new();
+        for (group, sx, sz, kind, data) in shapes {
+            if *group != bodies
+                && kind == CYLINDER
+                && (sx - x).abs() < SAME_PLACE
+                && (sz - z).abs() < SAME_PLACE
+                && let Some(cells) = cylinder_cells(*sx, *sz, data, 0.0)?
+                && !cells.is_empty()
                 && cells.len() as i64 <= PROP_CELLS
-                && !cells.contains(&standing)
             {
-                closed.extend(cells);
+                ranges.push(cells);
             }
         }
-        Ok(closed)
+        // `max(ranges, key=len)`: the first of the largest.
+        let Some(largest) = ranges.iter().fold(
+            None,
+            |best: Option<&IndexSet<(i64, i64)>>, cells| match best {
+                Some(best) if cells.len() <= best.len() => Some(best),
+                _ => Some(cells),
+            },
+        ) else {
+            return Ok(Vec::new());
+        };
+        let turn = self.turn.get();
+        let talk: HashSet<(i64, i64)> = largest.iter().map(|&cell| turned(cell, turn)).collect();
+        let mut out: Vec<((i64, i64), &'static str)> = Vec::new();
+        for cell in &talk {
+            for (direction, (dx, dz)) in pathfind::STEPS {
+                let beside = (cell.0 - dx, cell.1 - dz);
+                if !talk.contains(&beside) {
+                    out.push((beside, direction));
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        Ok(out)
     }
 
     /// `where` with the people, the things read by facing them and the exits of the field
@@ -602,8 +756,12 @@ impl SunFieldReader {
             .map(|item| (item.category.clone(), item.home))
             .collect();
         let keys: HashSet<Key> = live.iter().map(|item| item.key()).collect();
-        kept.items.retain(|key, item| {
-            keys.contains(key) || !loaded.contains(&(item.category.clone(), item.home))
+        // A ball picked up keeps its actor, unarmed: kept from before, it would stay listed where
+        // it was the last of its zone's balls.
+        let Kept { items, taken, .. } = &mut *kept;
+        items.retain(|key, item| {
+            !taken.contains(key)
+                && (keys.contains(key) || !loaded.contains(&(item.category.clone(), item.home)))
         });
         for item in &live {
             kept.items.insert(item.key(), item.clone());
@@ -688,9 +846,38 @@ impl SunFieldReader {
             if u32(&head, camera::SET)? == 0 {
                 return Ok(current);
             }
-            return quarter(f32(&head, camera::ANGLE)?, Some(current));
+            // The quarter held keeps until the camera looks well past its edge, but none is held
+            // before a first angle: started on Route 1 with the camera 50 degrees west of north,
+            // P said "9 north" and the stick walked the player into the boulders west (spike 317).
+            let held = if self.angled.get() {
+                Some(current)
+            } else {
+                None
+            };
+            self.angled.set(true);
+            return quarter(f32(&head, camera::ANGLE)?, held);
         }
         Ok(0)
+    }
+
+    /// The variant each map block loaded is in, by its place in the area's block table: P
+    /// led across the Plank Bridge the story had broken, its blocks read whole (spike 317).
+    fn variants(&self) -> Result<IndexMap<Block, i64>> {
+        let mut variants: IndexMap<Block, i64> = IndexMap::new();
+        let terrains = self.tracked.borrow().terrains.clone();
+        for block in terrains {
+            if self.class(block)?.as_deref() != Some(TERRAIN) {
+                continue;
+            }
+            let head = self.read(block, TERRAIN_HEAD)?;
+            if let Some(head) = head {
+                variants.insert(
+                    (u32(&head, TERRAIN_X)?, u32(&head, TERRAIN_Z)?),
+                    u32(&head, TERRAIN_VARIANT)?,
+                );
+            }
+        }
+        Ok(variants)
     }
 
     /// The zone and the area loaded, through the first state that leads to a field.
@@ -709,9 +896,9 @@ impl SunFieldReader {
                 continue;
             };
             let zone = u16(&head, FIELD_ZONE)?;
-            let area_link = u32(&head, self.layout.field_area)?;
+            let area_link = u32(&head, FIELD_AREA)?;
             let area = if area_link != 0 {
-                self.read(area_link + self.layout.area_number, 4)?
+                self.read(area_link + self.area_number, 4)?
             } else {
                 None
             };
@@ -777,19 +964,27 @@ impl SunFieldReader {
             Some(found) => found.trainers.iter().flatten().collect(),
         };
         let mut out: Vec<Interactable> = Vec::new();
-        for (model, head, (x, z)) in self.drawn(player)? {
+        let drawn = self.drawn(player)?;
+        let places: Vec<(f64, f64)> = drawn.iter().map(|(_model, _head, place)| *place).collect();
+        let shapes = self.shapes(&places)?;
+        for (model, head, (x, z)) in drawn {
+            if self.left(x, z, &shapes) {
+                continue;
+            }
             let code = u32(&head, MODEL_CODE)?;
             let record = trainers.iter().find(|record| {
                 record.code == code
                     && record.zone.is_some()
                     && py::hypot(record.x - x, record.z - z) <= TRAINER_REACH
             });
+            let at = turned(cell(x, z)?, self.turn.get());
             out.push(Interactable {
                 code,
                 source: model,
                 move_model: true,
                 record: record.and_then(|record| record.zone.map(|zone| (zone, record.number))),
-                ..Interactable::new("people", "person", turned(cell(x, z)?, self.turn.get()))
+                talked_from: self.talked_from(x, z, &shapes)?,
+                ..Interactable::new("people", "person", at)
             });
         }
         Ok(out)
@@ -807,14 +1002,14 @@ impl SunFieldReader {
             for at in (MANAGER_FIRST..MANAGER_SLOTS).step_by(4) {
                 starts.push(u32(&slots, at)?);
             }
-            self.fetch(&starts, self.layout.model_head())?;
+            self.fetch(&starts, self.head)?;
             for at in (MANAGER_FIRST..MANAGER_SLOTS).step_by(4) {
                 let model = u32(&slots, at)?;
                 if model == player || self.class(model)?.as_deref() != Some(MODEL) {
                     continue;
                 }
                 if let Some((head, place)) = self.standing(model)?
-                    && u32(&head, MODEL_SHOWN)? != 0
+                    && u32(&head, self.shown)? != 0
                 {
                     out.push((model, head, place));
                 }
@@ -827,16 +1022,13 @@ impl SunFieldReader {
     /// A model's head and where it stands, (x, z), or None for a free slot or a place that
     /// is not a number.
     fn standing(&self, model: i64) -> Result<Option<Standing>> {
-        let Some(head) = self.read(model, self.layout.model_head())? else {
+        let Some(head) = self.read(model, self.head)? else {
             return Ok(None);
         };
         if u32(&head, MODEL_NODE)? == 0 {
             return Ok(None);
         }
-        let (x, z) = (
-            f32(&head, self.layout.model_place)?,
-            f32(&head, self.layout.model_place + 8)?,
-        );
+        let (x, z) = (f32(&head, self.place)?, f32(&head, self.place + 8)?);
         if !(x.is_finite() && z.is_finite()) {
             return Ok(None);
         }
@@ -853,6 +1045,7 @@ impl SunFieldReader {
     /// one thing: Iki Town has five of its things twice over, one for each of two scripts.
     fn placed(&self, area: i64, zone: i64) -> Result<Vec<Interactable>> {
         let mut said: HashSet<(String, (i64, i64))> = HashSet::new();
+        self.kept.borrow_mut().taken = HashSet::new();
         let starts: Vec<i64> = self.tracked.borrow().actors.keys().copied().collect();
         self.fetch(&starts, ACTOR_HEAD)?;
         let mut actors: Vec<(i64, String)> = self
@@ -871,6 +1064,15 @@ impl SunFieldReader {
             let Some(head) = self.read(actor, ACTOR_HEAD)? else {
                 continue;
             };
+            if name == STEP && u32(&head, ARMED)? != 1 {
+                continue;
+            }
+            // A zone left tears its balls down, +0x08 cleared with +0x10: neither listed nor taken,
+            // so the balls kept from it stay (sun_route_1_zone_line).
+            if name == ITEM && u32(&head, ITEM_LIVE)? == 0 {
+                continue;
+            }
+            let taken = name == ITEM && u32(&head, ARMED)? != 1;
             let (x, z) = (f32(&head, ACTOR_X)?, f32(&head, ACTOR_Z)?);
             if !(x.is_finite() && z.is_finite()) || said.contains(&(name.clone(), cell(x, z)?)) {
                 continue;
@@ -882,6 +1084,7 @@ impl SunFieldReader {
                     let section = match name.as_str() {
                         WARP => sm_zones::WARPS,
                         ITEM => sm_zones::ITEMS,
+                        STEP => sm_zones::STEPS,
                         _ => sm_zones::THINGS,
                     };
                     zones.record(area, section, x, z)?
@@ -893,8 +1096,12 @@ impl SunFieldReader {
             if self.zones.is_some() && record.is_none() {
                 continue;
             }
-            if let Some(item) = made(&name, x, z, record.as_ref(), zone)? {
-                out.push(item);
+            match made(&name, x, z, record.as_ref(), zone, self.hidden)? {
+                Some(item) if taken => {
+                    self.kept.borrow_mut().taken.insert(item.key());
+                }
+                Some(item) => out.push(item),
+                None => {}
             }
         }
         Ok(out)
@@ -936,7 +1143,8 @@ impl SunFieldReader {
                         continue;
                     }
                     said.insert((actor, at));
-                    if let Some(item) = made(actor, record.x, record.z, Some(record), zone)? {
+                    if let Some(item) = made(actor, record.x, record.z, Some(record), zone, false)?
+                    {
                         out.push(item);
                     }
                 }
@@ -1055,14 +1263,15 @@ fn tuple_less(a: (f64, i64), b: (f64, i64)) -> bool {
 }
 
 /// What an actor, or a record without one, of the class `name` is, in the world's cells: an
-/// exit, a thing or an item ball, as wide as its record's shape, keyed by its cell. None for a
-/// hidden item.
+/// exit, a thing, an item ball or the story's step, as wide as its record's shape, keyed by its
+/// cell. A hidden item only where `hidden` asks for them, None otherwise.
 fn made(
     name: &str,
     x: f64,
     z: f64,
     record: Option<&Record>,
     zone: i64,
+    hidden: bool,
 ) -> Result<Option<Interactable>> {
     let at = cell(x, z)?;
     let (first, size) = reach(at, record)?;
@@ -1088,11 +1297,20 @@ fn made(
     if name == ITEM {
         // The field builds an actor for a hidden item too, where nothing is seen: three of the
         // seven beside the house, and P led the player onto one (sun_4.ctm). Hidden items are an
-        // extra the game does not show (parity), so only balls are listed.
+        // extra the game does not show (parity), listed only under the setting.
         if let Some(record) = record
             && record.kind != sm_zones::ITEM_BALL
         {
-            return Ok(None);
+            if !hidden {
+                return Ok(None);
+            }
+            return Ok(Some(Interactable {
+                size,
+                code: record.code,
+                source: place_of(ITEM_SOURCE, x, z)?,
+                home: Some(home),
+                ..Interactable::new("items", HIDDEN_ITEM, first)
+            }));
         }
         return Ok(Some(Interactable {
             size,
@@ -1100,6 +1318,15 @@ fn made(
             source: place_of(ITEM_SOURCE, x, z)?,
             home: Some(home),
             ..Interactable::new("items", "item ball", first)
+        }));
+    }
+    if name == STEP {
+        return Ok(Some(Interactable {
+            size,
+            code: record.map_or(0, |record| record.number),
+            source: place_of(TRIGGER_SOURCE, x, z)?,
+            home: Some(home),
+            ..Interactable::new("signs", "scene spot", first)
         }));
     }
     Ok(Some(Interactable {
@@ -1128,13 +1355,20 @@ fn exit(record: Option<&Record>) -> &'static str {
     }
 }
 
-/// A signpost as a sign, anything else read by facing it as an object, as ORAS says them.
+/// A signpost as a sign, a Pokémon Center's PC as the PC, anything else read by facing it as
+/// an object, as ORAS says them.
 fn thing(record: Option<&Record>) -> &'static str {
     if let Some(record) = record
         && record.script == 0
         && sm_zones::SIGNS.contains(&record.kind)
     {
         return "sign";
+    }
+    if let Some(record) = record
+        && record.script == 0
+        && record.kind == sm_zones::PC
+    {
+        return PC;
     }
     "object"
 }
@@ -1186,14 +1420,19 @@ fn box_cells(x: f64, z: f64, data: &[u8]) -> Result<Option<IndexSet<(i64, i64)>>
     Ok(Some(out))
 }
 
-/// The cells within half a cell of a cylinder shape round (x, z), or None.
-fn cylinder_cells(x: f64, z: f64, data: &[u8]) -> Result<Option<IndexSet<(i64, i64)>>> {
+/// The cells within `margin`, half a cell, of a cylinder shape round (x, z), or None.
+fn cylinder_cells(
+    x: f64,
+    z: f64,
+    data: &[u8],
+    margin: f64,
+) -> Result<Option<IndexSet<(i64, i64)>>> {
     let values = floats(&binary::take::<16>(data, SHAPE_X)?);
     let (ox, _oy, oz, radius) = (values[0], values[1], values[2], values[3]);
     if !(ox.is_finite() && oz.is_finite() && radius.is_finite()) || radius > CELL * 20.0 {
         return Ok(None);
     }
-    let (cx, cz, reach) = (x + ox, z + oz, radius + CELL / 2.0);
+    let (cx, cz, reach) = (x + ox, z + oz, radius + margin);
     let mut out: IndexSet<(i64, i64)> = IndexSet::new();
     let (low, high) = (
         py::floor((cx - reach) / CELL)?,

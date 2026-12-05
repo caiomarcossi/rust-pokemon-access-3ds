@@ -25,21 +25,29 @@ use crate::games::common::cursors::shared::{
 };
 use crate::games::common::layout::Layouts;
 use crate::games::common::lyt;
-use crate::games::common::screen::{ScreenText, distinct, in_rows};
+use crate::games::common::screen::ScreenText;
+use crate::games::common::screen_order::{distinct, in_rows};
 use crate::py::{self, Result};
 
 /// Units a cursor's width or height may differ from the pane it sits on: the Bag's is 157 by 42
 /// on rows of 150 by 30, the Pokéblock Case's 52 by 52 on cells of 50 by 50 (spike 196).
 pub const ON_PANE: f64 = 16.0;
+/// What a menu cursor framing no words is on, from its rectangle, the words of its layout on
+/// screen and the named pictures it frames, or none, said before those pictures: the screen's own
+/// knowledge of a field left blank or shown as a picture.
+pub type Blank = Rc<dyn Fn(&Rect, &[ScreenText], &[ScreenText]) -> Vec<ScreenText>>;
 
 /// The windows that are an app menu's cursor, each read on every poll once found.
 pub struct MenuCursors {
     panes: Rc<Panes>,
+    blank: Option<Blank>,
     layouts: Rc<Layouts>,
     said: Rc<Said>,
     names: Rc<ClassNames>,
     /// The cursors found so far.
     pub windows: Vec<i64>,
+    /// The cursors on screen, as of the last poll.
+    pub shown: Vec<i64>,
     /// The TextBoxes of the rows drawn like the ones the cursors are over, as of the last
     /// poll: the Bag's list writes an item into a row as it scrolls it into view, and "Soft
     /// Sand" was said as new beside the cursor's "Quick Claw" (movie29, spike 196).
@@ -47,13 +55,20 @@ pub struct MenuCursors {
 }
 
 impl MenuCursors {
-    pub fn new(panes: Rc<Panes>, said: Rc<Said>, names: Rc<ClassNames>) -> Self {
+    pub fn new(
+        panes: Rc<Panes>,
+        said: Rc<Said>,
+        names: Rc<ClassNames>,
+        blank: Option<Blank>,
+    ) -> Self {
         MenuCursors {
+            blank,
             layouts: panes.layouts.clone(),
             panes,
             said,
             names,
             windows: Vec::new(),
+            shown: Vec::new(),
             rows: HashSet::new(),
         }
     }
@@ -75,11 +90,13 @@ impl MenuCursors {
     /// Report the item under each menu cursor on screen.
     pub fn poll(&mut self, on_screen: &[ScreenText], items: &mut Vec<CursorItem>) -> Result<()> {
         self.rows = HashSet::new();
+        self.shown = Vec::new();
         for &cursor in &self.windows {
             let Some(rect) = self.rect(cursor)? else {
                 self.said.forget(cursor);
                 continue;
             };
+            self.shown.push(cursor);
             // A cursor built into a layout frames that layout's words: Sun's keyboard keeps a
             // second, parked over the keys of the page drawn in front of it (spike 112).
             let own = self.built_into(cursor)?;
@@ -112,12 +129,19 @@ impl MenuCursors {
                     })
                     .map(|piece| piece.r#box),
             );
+            if let Some(blank) = &self.blank
+                && inside.iter().all(|piece| piece.picture)
+            {
+                // A field with nothing in it, said by what its screen names it: the Pokédex's
+                // search and sort frames TYPE's and SHAPE's values alone, blank until set, and
+                // the cursor on them said nothing (or_pokedex). Words beside it, no row of its.
+                // So with a picture alone: SHAPE set said its shape without its label, "Fins"
+                // (heard in play).
+                inside = [blank(&rect, &theirs, &inside), inside].concat();
+            }
             let at = place_of(&rect)?;
-            let said = self.said.said.borrow().get(&cursor).cloned();
-            let before: HashSet<i64> = match self.said.under.borrow().get(&cursor) {
-                Some(under) => under.iter().map(|p| p.r#box).collect(),
-                None => HashSet::new(),
-            };
+            let said = self.said.last(cursor);
+            let before: HashSet<i64> = self.said.under(cursor).iter().map(|p| p.r#box).collect();
             let now: HashSet<i64> = inside.iter().map(|p| p.r#box).collect();
             if let Some(said) = said
                 && said.1 == at
@@ -133,10 +157,11 @@ impl MenuCursors {
                 // place, the Bag's next item with its description (or_dexnav_chain_linoone), a
                 // row slid under the cursor, and words only leaving, the AreaNav's leader card
                 // with its town's facilities (or_areanav_by_touch).
-                self.said.under.borrow_mut().insert(cursor, inside);
+                self.said.note(cursor, inside);
             } else {
                 let rows = rows.iter().map(|&(_root, row)| row).min().unwrap_or(0);
-                self.said.report_in(cursor, inside, items, at, false, rows);
+                self.said
+                    .report_in(cursor, inside, items, at, false, rows, false);
             }
         }
         Ok(())
@@ -310,6 +335,7 @@ impl MenuCursors {
                         top: rect.top,
                         root,
                         parent: self.panes.parent(pane)?,
+                        panel: shown.as_ref().map_or(0, |shown| shown.panel),
                         picture: true,
                         ..ScreenText::new(pane, words.clone(), false)
                     };

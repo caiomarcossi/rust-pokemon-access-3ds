@@ -8,14 +8,18 @@
 //!
 //! Bound by:
 //! - ADR-0009: touch mode offers targets only in the apps that need a touch (`TOUCHED`, and the
-//!   subscreens' among them), and Shift alone drags only where the subscreens say.
-//! - ADR-0025: the game's sounds play in both ears, but for Head It's cue, toward its Pokémon.
+//!   subscreens' own, `Subscreens.offered`), and Shift alone drags only where the subscreens say.
+//! - ADR-0013: a menu's row read every tick polls the screen at once as it changes, and each tick
+//!   after until the cursor's word is said (`poll_menus`, `rows.CHASE`).
+//! - ADR-0034: a whole sweep waits while a cursor moves, until it is still `STILL`, at most
+//!   `HELD_MOST`, and for a cursor yet to come as its screen opens, at most `HELD_MOST` too
+//!   (`sweep_held`, `Chase.WAIT`).
 //! - ADR-0041: a replay logs touch mode's targets as they change, so a tape holds them, and a tape
 //!   replay P's ways at each listing (`ways`).
-//! - ADR-0042: a part of a place in parts is said walking into it, every time, and an exit or a leg
-//!   into it says it (`part`, `arrive`, `leads_to`, `place_of`).
+//! - ADR-0044: the screen poll asks the cursor sources through `sources.CursorSources` alone, and
+//!   wires none itself (`poll_menus`, `poll_screen`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -24,58 +28,60 @@ use indexmap::{IndexMap, IndexSet};
 use crate::app::most_common;
 use crate::core::binary::u32;
 use crate::core::clips::Clips;
-use crate::core::config::{CUE_AS_SOUND, CUE_OFF, DRAG_TOGGLE, PARTY_BEEPS, PARTY_OFF, Tables};
-use crate::core::discovery::{Discovery, Found, HEAP_SPAN, LINEAR_SPAN, within};
+use crate::core::config::{DRAG_TOGGLE, PARTY_BEEPS, PARTY_OFF, Tables};
+use crate::core::discovery::{Found, LINEAR_SPAN, within};
 use crate::core::keys::shifted;
 use crate::core::memory::{Cache, Memory, phase};
 use crate::core::names::{FURNITURE, GamePlace, GameSprite, Names, TILES};
 use crate::core::pathfind::{COMPASS, walked};
 use crate::core::rtti::{ClassNames, demangle};
 use crate::core::speech::{Category, Speech};
-use crate::core::tones::{Tones, beeps, ticking};
+use crate::core::tones::{Tones, beeps, sine, ticking, triangle};
 use crate::core::touch::TouchScreen;
-use crate::core::words::{current, own};
+use crate::core::words::own;
 use crate::games::common::announce::{Announcements, Speaker};
+use crate::games::common::clocks::Clocks;
+use crate::games::common::cursors::menu::Blank;
 use crate::games::common::cursors::reader::CursorReader;
-use crate::games::common::dialogue::{DialogueReader, Shown};
+use crate::games::common::cursors::shared::{Rect, Slot};
+use crate::games::common::dialogue::{DialogueReader, ORAS_SHAPES, Shown};
 use crate::games::common::field::ground::Ground;
-use crate::games::common::field::guide::{FieldSource, Place};
+use crate::games::common::field::guide::FieldSource;
 use crate::games::common::field::keys::{Bindings, Contexts, DEFAULT_CONTEXTS};
-use crate::games::common::field::navigate::{
-    DoorSign, LeadsTo, Navigator, Options as NavigatorOptions, Part, Sides, Street,
-};
-use crate::games::common::field::things::{
-    FURNITURE_SOURCE, Field, Interactable, MODEL_SOURCE, WARP_SOURCE, bearing, describe,
-    source_kind, source_number,
-};
-use crate::games::common::layout::Layouts;
+use crate::games::common::field::navigate::{Navigator, Options as NavigatorOptions, Sides};
+use crate::games::common::field::things::{Field, Interactable, describe};
+use crate::games::common::layout::{Cached, Layouts};
 use crate::games::common::layout_file::{LayoutFile, LayoutFiles};
-use crate::games::common::pictures::CAUGHT;
 use crate::games::common::pictures::named as named_picture;
+use crate::games::common::pictures::{CAUGHT, UNAVAILABLE};
 use crate::games::common::scenes::{
     Described, GameClock, Lines, Recall, Scenes, Word, load as load_scenes,
     shipped as scenes_shipped,
 };
-use crate::games::common::screen::{Pictures, ScreenPoll, ScreenText, ScreenTextReader};
-use crate::games::common::screen_announce::ScreenAnnouncer;
+use crate::games::common::screen::{Pictures, ScreenText, ScreenTextReader};
+use crate::games::common::screen_announce::{Heard, ScreenAnnouncer};
+use crate::games::common::screen_order::{in_rows, join};
 use crate::games::common::session::{Profile, Ways};
 use crate::games::common::slots::Occupant;
-use crate::games::common::touch::{
-    self, FileOf, HOLDING, Idle, ImageOf, Lists, OnScreen, PictureName, TextOf, TouchMode,
-    TouchTargets,
+use crate::games::common::touch::{self, FileOf, ImageOf, OnScreen, TextOf, TouchMode};
+use crate::games::common::touch_targets::{
+    self, Idle, Lists, PictureName, TouchTargets, drawn_with,
 };
 use crate::games::common::{lyt, msgwin, pokemon, strbuf};
 use crate::games::gen6::anchors::Anchors;
 use crate::games::gen6::apps::{BATTLE, DEMOS, FIELD, MANAGER_CLASS, RunningApp, TUTORIAL};
+use crate::games::gen6::feedback::FeedbackSounds;
 use crate::games::gen6::field::dowsing::Lights;
+use crate::games::gen6::field::features::Sighting;
 use crate::games::gen6::field::footsteps::Footsteps;
+use crate::games::gen6::field::places::PlaceNames;
 use crate::games::gen6::field::reader::{FieldReader, MOVE_MODEL_CLASS};
 use crate::games::gen6::field::speaker::SpeakerReader;
+use crate::games::gen6::field::voice::Voice;
 use crate::games::gen6::field::{camera, mapblock, talk};
-use crate::games::gen6::game::MemoriesReader;
-use crate::games::gen6::game::{ConditionsReader, Game, OpeningReader, OwnApp, StandingsReader};
+use crate::games::gen6::game::Game;
+use crate::games::gen6::own::{Kit, Own, OwnApp};
 use crate::games::gen6::rom::archives::GameText;
-use crate::games::gen6::rom::cries::Crier;
 use crate::games::gen6::rom::textures;
 use crate::games::gen6::rom::textures::Index;
 use crate::games::gen6::screens::battle::{
@@ -84,18 +90,17 @@ use crate::games::gen6::screens::battle::{
 use crate::games::gen6::screens::choices::{
     BOX_DEVICE_MANAGER, ChoiceReader, DEVICE_MANAGER_CLASS,
 };
-use crate::games::gen6::screens::distribution::{Distribution, DistributionReader};
+use crate::games::gen6::screens::claims::{Claims, Owner};
 use crate::games::gen6::screens::habitat::HabitatReader;
 use crate::games::gen6::screens::lists::{CONTROLLER_CLASS, ListReader};
 use crate::games::gen6::screens::mapcursor::MapCursor;
 use crate::games::gen6::screens::partners::Partners;
 use crate::games::gen6::screens::partyicons::PartyIcons;
+use crate::games::gen6::screens::sources::{Chase, CursorSources};
 use crate::games::gen6::screens::{
-    bag_sort, boxes, buttons, distribution, partners, partyicons, registered, summary, townmap,
+    boxes, buttons, claims, partners, partyicons, pokedex, registered, rows, townmap,
 };
-use crate::games::gen6::subscreen::amie;
-use crate::games::gen6::subscreen::head_it::Cue;
-use crate::games::gen6::subscreen::{self, Subscreens};
+use crate::games::gen6::subscreen::{self, Subscreens, pss};
 use crate::games::gen6::{frames, gflheap, mystatus};
 use crate::py::{self, Error, Kind, Log, PySet, Result};
 
@@ -104,18 +109,18 @@ use crate::py::{self, Error, Kind, Log, PySet, Result};
 /// models, the heaps themselves, whose blocks the runtime watches for what they allocate (`app`,
 /// ADR-0034), the camera whose heading the D-pad walks by on Lumiose's rails, the process manager
 /// that says which app is running, and the button managers, touch bars and the field's menu that
-/// say whose buttons take taps (`buttons`), and the AreaNav's navigator, which says whose icon each
-/// picture of its Pokémon Distribution draws, and its views, which say which of its layouts it
-/// draws; the party and the icons the Bag draws it with; the Battle Maison's partner screen,
-/// which says whose portrait each picture draws; and the save's trainer record, which says the
-/// game's language (`mystatus`). The subscreens add what they find their objects by
-/// (`Subscreens.classes`), and a game's own readers theirs (`Gen6Profile.classes`): ORAS's DexNav,
-/// the player's work its hidden Pokémon's record is found through.
+/// say whose buttons take taps (`buttons`); the party and the icons the Bag draws it with; the
+/// Battle Maison's partner screen, which says whose portrait each picture draws; and the save's
+/// trainer record, which says the game's language (`mystatus`). The subscreens add what they find
+/// their objects by (`Subscreens.classes`), and a game's own subscreen and readers theirs
+/// (`Gen6Profile.classes`): ORAS's AreaNav's navigator, which says whose icon each picture of its
+/// Pokémon Distribution draws, and its views, which say which of its layouts it draws; and ORAS's
+/// DexNav, the player's work its hidden Pokémon's record is found through.
 ///
 /// Not TextBoxes or cursor windows: walking each layout's tree finds every one that can be placed on
 /// screen (spike 62). And the linear heap is not swept: the battle builds its layouts there, and its
 /// message window leads to their pool (spike 64).
-pub const HEAP_CLASSES: [&str; 32] = [
+pub const HEAP_CLASSES: [&str; 26] = [
     msgwin::CLASSES[0],
     msgwin::CLASSES[1],
     talk::CLASSES[0],
@@ -130,13 +135,6 @@ pub const HEAP_CLASSES: [&str; 32] = [
     mapblock::CLASS,
     camera::CLASS,
     MANAGER_CLASS,
-    distribution::CLASS,
-    // `*townmap.VIEWS`: the dict's keys, in its order.
-    townmap::VIEWS[0].0,
-    townmap::VIEWS[1].0,
-    townmap::VIEWS[2].0,
-    townmap::VIEWS[3].0,
-    townmap::VIEWS[4].0,
     partners::CLASS,
     pokemon::PARAM_CLASS,
     partyicons::ICON_CLASS,
@@ -153,46 +151,23 @@ pub const HEAP_CLASSES: [&str; 32] = [
 
 /// Without a message window class there is nothing to read: not this game, or not this version.
 pub const REQUIRED: [&str; 2] = msgwin::CLASSES;
+/// Seconds a cursor holds still before the heap's whole sweep, held while it moves, runs. A sweep
+/// reads 13 MB in one tick of 1.0 to 1.3 s with nothing else read, and the Bag's own, 1.5 s after
+/// it starts, came as the player began moving down its list: the first item of Medicine went
+/// without its details (findings/cursors.md, spike 297).
+pub const STILL: f64 = 1.0;
+/// The longest seconds a moving cursor holds the whole sweep off, so what only a sweep finds is
+/// never more than that late.
+pub const HELD_MOST: f64 = 3.0;
 /// The apps touch mode offers targets in (ADR-0009 as amended 2026-10-29): the field, whose
 /// bottom screen is the PokéNav Plus and its DexNav, BuzzNav and PlayNav, or X's own, with
-/// Pokémon-Amie's and Super Training's pages; the subscreens' tutorials; the AreaNav; and the
-/// subscreens' own apps (`subscreen.TOUCHED`), Pokémon-Amie's and Super Training's. Every other
+/// Pokémon-Amie's and Super Training's pages; the subscreens' tutorials; the AreaNav; and beside
+/// them the subscreens' own apps, Pokémon-Amie's and Super Training's, and the PSS's, which the
+/// subscreens say (`Subscreens.offered`). Every other
 /// screen, the Bag, the PC, a battle, is worked with the game's buttons, which do all its touches
 /// do and faster, and touch mode says there is nothing to touch. A
 /// `frozenset` in Python, only ever tested for membership.
-pub const TOUCHED: [&str; 10] = [
-    FIELD,
-    TUTORIAL,
-    townmap::APP,
-    subscreen::TOUCHED[0],
-    subscreen::TOUCHED[1],
-    subscreen::TOUCHED[2],
-    subscreen::TOUCHED[3],
-    subscreen::TOUCHED[4],
-    subscreen::TOUCHED[5],
-    subscreen::TOUCHED[6],
-];
-pub const PICK_SOUND: &str = "SEQ_SE_CATCH";
-/// The PC Box's sounds for picking up a Pokémon and putting it down, the game's own for moving
-/// something somewhere, played as touch mode picks up a drag and lets go of it in place of
-/// "holding" and "let go on": a tenth and an eighth of a second, the same in
-/// Omega Ruby and X. Amie's touch sounds, `SEQ_SE_KW_TOUCH` and `SEQ_SE_KW_TOUCH2`, until then.
-pub const DROP_SOUND: &str = "SEQ_SE_RELEASE";
-/// The game's own sound for a press that does nothing, played for a key of pa3ds's with nothing to
-/// do in place of saying why: the beep of Omega Ruby's menus, its
-/// `SEQ_SE_SYS_015` too, the same wave 271 samples longer; X's `SEQ_SE_BEEP` is that same wave at
-/// the same volume, where X's `SEQ_SE_SYS_015` is another sound, 0.93 s long.
-pub const WRONG_SOUND: &str = "SEQ_SE_BEEP";
-/// The "!" the field plays over someone's head, played as Head It's cue (in place of a
-/// tone): 0.3 s, the same wave and volume in Omega Ruby and X, where `SEQ_SE_FLD_277` is
-/// that wave too (spike 274).
-pub const CUE_SOUND: &str = "SEQ_SE_FLD_036";
-/// Played as a Balloon Bot fires: 0.23 s, the same wave and volume in Omega
-/// Ruby, Alpha Sapphire and X.
-pub const ALERT_SOUND: &str = "SEQ_SE_KW_ALERT";
-/// Played as a hit lands on Super Training's bag, of which the game gives no sound:
-/// 0.34 s, the same wave and volume in Omega Ruby, Alpha Sapphire and X.
-pub const HIT_SOUND: &str = "SEQ_SE_SP_017";
+pub const TOUCHED: [&str; 3] = [FIELD, TUTORIAL, townmap::APP];
 /// Where the tone of each quarter up walks sounds, across and down as `Tones.play` has them,
 /// north first and clockwise: north high, south low, east in the right ear and west in the left, as
 /// the Hoenn map's cursor sounds its place (`core.tones`).
@@ -224,10 +199,9 @@ pub struct Options {
     pub tones: Option<Rc<Tones>>,
     pub ticks: Option<Rc<Tones>>,
     pub clips: Option<Rc<Clips>>,
-    pub feedback_sounds: Option<Rc<Clips>>,
+    pub sounds: Option<Rc<FeedbackSounds>>,
     /// None is `{}`.
     pub swims: Option<IndexMap<String, f64>>,
-    pub cry: Option<Crier>,
     pub title: Option<i64>,
     pub census: bool,
     pub ways: Option<Ways>,
@@ -252,13 +226,6 @@ pub struct Gen6Profile {
     /// What P's ways at each listing are read inside, or None where they are not logged
     /// (`app.Settings.ways`).
     ways: Option<Ways>,
-    /// The game's own words out of the player's ROM, or `NO_TEXT` when it could not be read.
-    text: Rc<GameText>,
-    /// The place-name index of the zone the player was last polled in.
-    place: Cell<Option<i64>>,
-    /// The part of a place in parts last said, or None since the player left one
-    /// (ADR-0042).
-    part: RefCell<Option<String>>,
     pub layouts: Rc<Layouts>,
     /// Which screen the game is running, and the moment another starts (spike 99); and what
     /// its process leads to, from that moment (spike 282).
@@ -271,7 +238,7 @@ pub struct Gen6Profile {
     pub dialogue: RefCell<DialogueReader>,
     /// Shared with touch mode's `lists`, which the Python hands as a bound method.
     pub lists: Rc<RefCell<ListReader>>,
-    pub choices: RefCell<ChoiceReader>,
+    pub choices: Rc<RefCell<ChoiceReader>>,
     /// Shared with touch mode's `on_screen` and `text_of`, which the Python hands as bound
     /// methods.
     pub screen: Rc<RefCell<ScreenTextReader>>,
@@ -283,7 +250,7 @@ pub struct Gen6Profile {
     /// while a battle is up (spike 57). Its gauges say which Pokémon each HP panel shows.
     pub battlers: Rc<Battlers>,
     pub gauges: Rc<Gauges>,
-    pub battle: RefCell<BattleReader>,
+    pub battle: Rc<RefCell<BattleReader>>,
     /// How many Pokémon a trainer has, from the tray of balls its battle opens with (spike 285),
     /// said or beeped as the player chose.
     pub opponents: Option<RefCell<OpponentsParty>>,
@@ -299,13 +266,18 @@ pub struct Gen6Profile {
     /// one it was made with, as it does there, and what is read through the profile is read
     /// through whichever this holds (`field`, `set_field`).
     field: Rc<RefCell<Rc<FieldReader>>>,
-    /// The Pokémon its save keeps for its credits, which their descriptions name (spike 222).
-    pub memories: Option<Rc<dyn MemoriesReader>>,
-    /// What the heap is swept for in this game: `HEAP_CLASSES`, the subscreens' classes, and
-    /// what the game's own readers find their objects by.
+    /// What the game calls where the player arrives, where an exit leads and a slot on a map.
+    pub places: Rc<PlaceNames>,
+    /// What the heap is swept for in this game: the classes of what it alone has,
+    /// `HEAP_CLASSES`, the subscreens' classes, and what the field's own readers find their
+    /// objects by. Its own come first, before the touch bars, as ORAS's subscreen's did inside
+    /// `HEAP_CLASSES`: the log names the classes a module brings in that order, the AreaNav's
+    /// views and then its touch bar.
     pub classes: Vec<String>,
-    pub distribution: Rc<RefCell<Distribution>>,
-    pub views: Rc<RefCell<townmap::Views>>,
+    /// What the game has alone: ORAS's PokéNav Plus and contests, its credits' Pokémon, which
+    /// their descriptions name (spike 222), and soaring, while which the keys walk what it
+    /// lists, which the field's stale lists know nothing of (spike 166); X's opening.
+    pub own: Rc<dyn Own>,
     /// The subscreens, Pokémon-Amie's and Super Training's and the apps they open, which name
     /// what they draw, offer what no touch area does, and answer keys of their own.
     pub subscreens: Rc<Subscreens>,
@@ -314,19 +286,25 @@ pub struct Gen6Profile {
     pub buttons: Rc<RefCell<buttons::Buttons>>,
     pub party_icons: Rc<RefCell<PartyIcons>>,
     pub partners: Rc<RefCell<Partners>>,
-    box_mode: Option<RefCell<boxes::Mode>>,
-    registered: Option<RefCell<registered::Registered>>,
-    bag_sort: RefCell<bag_sort::BagSort>,
+    registered: Rc<RefCell<registered::Registered>>,
     pub occupants: Rc<RefCell<boxes::Occupants>>,
-    pub standings: Option<Rc<RefCell<dyn StandingsReader>>>,
+    /// What each screen's own objects say its cursor is on (ADR-0043).
+    pub sources: Rc<RefCell<CursorSources>>,
+    /// Ticks left to poll the screen at, until a row's move is said (`rows.CHASE`).
+    chasing: Cell<i64>,
+    /// Whether the move chased is said once its details are too (`Chase.DETAILS`).
+    chasing_details: Cell<bool>,
+    /// Whether the last screen poll said a cursor's move or opening.
+    cursor_said: Cell<bool>,
     pub map_cursor: RefCell<MapCursor>,
     pub footsteps: Option<RefCell<Footsteps>>,
     /// Python's `self.touch` is the navigator's `touch`, which it owns here.
     pub navigator: RefCell<Navigator>,
     log: Log,
     speech: Rc<Speech>,
-    /// The Dowsing Machine's lights, in a game where they have been measured.
-    pub dowsing: Option<RefCell<Lights>>,
+    /// Gen 6's own field voices: the Dowsing Machine's lights, in a game where they have been
+    /// measured.
+    voices: Vec<Voice>,
     /// The zone last listed and what was in it (people by kind alone, since they walk), to
     /// list again only when something comes or goes.
     listed: RefCell<Option<(i64, Vec<(String, String, Option<(i64, i64)>)>)>>,
@@ -334,44 +312,33 @@ pub struct Gen6Profile {
     relist: Cell<bool>,
     /// The chunks the last listing was narrowed by, as logged.
     chunks: RefCell<Vec<(i64, i64)>>,
-    /// The hidden Pokémon last seen, species and cell, to list again when one comes or goes
-    /// between sweeps.
-    hiding: Cell<Option<(i64, (i64, i64))>>,
-    /// The record's raw words as last logged, so a change is logged whether or not it
-    /// passes as a Pokémon: a rustle was heard that the list did not have.
-    hidden_words: RefCell<Option<String>>,
+    /// What each watched feature showed at the last poll (`FieldReader.watch`): what was up,
+    /// to list again when one comes or goes between sweeps, and its record as last logged, so a
+    /// change is logged whether or not it passes as what it is: a rustle was heard that the
+    /// list did not have.
+    seen: RefCell<Vec<Sighting>>,
     /// Whether the player was riding the bike at the last field poll, to log each change.
     on_bike: Cell<bool>,
     /// The quarters from north up walks the player, as the compass was last turned.
     turn: Cell<i64>,
     /// The quarter of the world up walks the player, as its tone last said (`facing`).
     facing: Cell<Option<i64>>,
-    /// Python's `tones.play`, kept for the facing's tone.
+    /// Python's `partial(tones.play, wave=triangle)`, kept for the facing's tone.
     tone: Option<Rc<Tones>>,
     /// When the facing may next be toned, `ARRIVAL_QUIET` after the player arrives in a
     /// zone or the field last ran under another app.
     quiet: Cell<f64>,
     /// The language the save says the game is in, as the last whole sweep read it.
     pub save_language: RefCell<Option<String>>,
-    /// Whether the player is a girl, and their name, as the last whole sweep read the save
-    /// (`mystatus.player`): which of Littleroot's houses is theirs. Shared with the closure
-    /// that names a slot (`game_place`), which Python's bound method reads it through.
-    player: Rc<RefCell<Option<(bool, String)>>>,
     pub announcements: Rc<RefCell<Announcements>>,
     pub screen_announcer: RefCell<ScreenAnnouncer>,
     /// The scenes the game shows without words, described where the player asks and the game has
     /// descriptions in their language (ADR-0038).
     pub scenes: Option<RefCell<Scenes>>,
     /// The Pokédex's habitat map draws the Pokémon's places and never names them (spike 152).
-    pub habitat: RefCell<HabitatReader>,
-    /// And the AreaNav's Pokémon Distribution draws a place's Pokémon and names none.
-    pub distribution_reader: RefCell<DistributionReader>,
-    /// An Extra: the conditions the game draws as a star, said as numbers (ADR-0017).
-    pub conditions: Option<RefCell<Box<dyn ConditionsReader>>>,
-    /// X's opening draws its boy or girl and their looks as models, with no word (spike 216).
-    pub opening: Option<RefCell<Box<dyn OpeningReader>>>,
-    /// (work, root) of every layout whose files have been looked for since an app started.
-    archived: RefCell<HashSet<(i64, i64)>>,
+    pub habitat: Rc<RefCell<HabitatReader>>,
+    /// Whose words (`gen6.screens.claims`).
+    pub claims: Claims,
     /// The zone the player was last polled in.
     zone: Cell<Option<i64>>,
     /// Message windows the field has shown a page in that no talk object kept was showing,
@@ -379,16 +346,23 @@ pub struct Gen6Profile {
     unheard: RefCell<HashSet<i64>>,
     /// Whether a sweep is wanted for the talk object showing a page.
     speaker_wanted: Cell<bool>,
+    after_forget: AfterForget,
+    /// Whether a cursor has moved or opened since `sweep_held` last asked.
+    pub(crate) moving: Cell<bool>,
+    /// The tick a cursor was last seen to move or open at.
+    moved: Cell<Option<f64>>,
+    /// The tick a moving cursor began holding the whole sweep off at, while it does.
+    holding: Cell<Option<f64>>,
+    /// Whether a cursor source said at the last tick that a cursor is yet to come
+    /// (`Chase.WAIT`).
+    waiting: Cell<bool>,
+    /// The tick a cursor yet to come began holding the whole sweep off at, while one is.
+    waited: Cell<Option<f64>>,
     /// Every device manager a sweep has found. It lives all session, so a choice box built
     /// later is found in the blocks just allocated by the manager it holds. Iterated by
     /// `Found.holders`, whose result follows its order, so a `PySet`. Shared with the scenes'
     /// clock, which reads the game's frames through them (`frames`).
     managers: Rc<RefCell<PySet>>,
-    /// The cell the Secret Base's decorating cursor was last said on, and what was there.
-    decorating: RefCell<Option<((i64, i64), String)>>,
-    /// The game's own apps, ORAS's soaring: while one runs, the keys walk what it lists, which
-    /// the field's stale lists know nothing of (spike 166).
-    own: Rc<Vec<Rc<dyn OwnApp>>>,
 }
 
 /// `FieldReader` is what a `Navigator` reads the map through in the gen 6 games.
@@ -429,9 +403,8 @@ impl Gen6Profile {
             tones,
             ticks,
             clips,
-            feedback_sounds,
+            sounds,
             swims,
-            cry,
             title,
             census,
             ways,
@@ -448,49 +421,95 @@ impl Gen6Profile {
         let cache = memory;
         let memory: Rc<dyn Memory> = cache.clone();
         let named = named.unwrap_or_else(|| Rc::new(Names::empty()));
-        let layouts = Rc::new(Layouts::new(memory.clone(), names.clone(), lyt::ORAS));
+        // The page cache's pages, which a layout pool gone is looked for again in; none from a
+        // snapshot or a fake, which cache none.
+        let cached: Option<Cached> = cache.has_cached().then(|| {
+            let cache = cache.clone();
+            Rc::new(move |page: i64| cache.cached(page)) as Cached
+        });
+        let layouts = Rc::new(Layouts::with_cached(
+            memory.clone(),
+            names.clone(),
+            lyt::ORAS,
+            cached,
+        ));
         let apps = Rc::new(RefCell::new(RunningApp::new(memory.clone(), names.clone())));
-        let dialogue = DialogueReader::new(memory.clone(), names.clone(), Some(layouts.clone()));
+        // The options screen types TEXT SPEED's description again to show the speed chosen.
+        let dialogue = DialogueReader::with(
+            memory.clone(),
+            names.clone(),
+            Some(layouts.clone()),
+            ORAS_SHAPES,
+            {
+                let apps = apps.clone();
+                Rc::new(move || apps.borrow().running.as_deref() != Some(rows::OPTIONS))
+            },
+        );
         let lists = Rc::new(RefCell::new(ListReader::new(memory.clone(), names.clone())));
-        let choices = ChoiceReader::new(memory.clone(), names.clone());
+        let choices = Rc::new(RefCell::new(ChoiceReader::new(
+            memory.clone(),
+            names.clone(),
+        )));
         // A picture whose texture the game swaps as it runs is named by the image it draws: the
         // Pokédex's language tabs and its type (spike 147).
         let named_by_image: Option<Pictures> = pictures.map(|pictures| {
             let memory = memory.clone();
             Rc::new(move |pane: i64| pictures.said(&*memory, pane)) as Pictures
         });
-        let species: Vec<String> = text.species.clone();
-        // The Bag draws each party member's icon, and says nothing of whose it is. Made here,
-        // before the screen text reader that asks it, where Python makes it later and reaches it
-        // through `self`; making it reads nothing.
-        let party_icons = Rc::new(RefCell::new(PartyIcons::new(
-            memory.clone(),
-            names.clone(),
-            species.clone(),
-            {
-                let apps = apps.clone();
-                Rc::new(move || apps.borrow().running.clone())
-            },
-        )));
         // The Battle Maison's partners are portraits over names drawn with no TextBox. Made here,
         // before the screen text reader that asks it, where Python makes it later and reaches it
         // through `self`; making it reads nothing.
         let partners = Rc::new(RefCell::new(Partners::new(memory.clone())));
-        // The AreaNav's Pokémon Distribution draws each Pokémon's icon, which no file names. Made
-        // here, before the screen text reader that asks it, where Python makes it later and
-        // reaches it through `self`; making it reads nothing.
-        let distribution = Rc::new(RefCell::new(Distribution::new(
-            memory.clone(),
-            names.clone(),
-            species,
-        )));
         // The Bag's party draws each member as an icon beside its level, or, for an evolution
-        // stone, beside "ABLE!" or "UNABLE!": "Metagross UNABLE!" (movie31). The AreaNav's
-        // Pokémon Distribution draws the place's Pokémon as icons whose buttons take no tap, so
-        // they are named here for its reader to say whole (or_area_nav, spike 232).
+        // stone, beside "ABLE!" or "UNABLE!": "Metagross UNABLE!" (movie31). A game's own
+        // names its pictures for its readers to say whole: ORAS's AreaNav's Pokémon
+        // Distribution, whose icons' buttons take no tap (`Own.named`).
         // Made here, before the screen text reader, which names pictures by it: Python's closure
         // reaches `self.files` once it is made, later. Making either reads nothing.
         let files = Rc::new(LayoutFiles::new(memory.clone()));
+        // The Bag draws each party member's icon, and says nothing of whose it is; the party
+        // list's top screen, another player's team before a link battle. Made here, before the
+        // screen text reader that asks it, where Python makes it later and reaches it through
+        // `self`; making it reads nothing. Its `file_of` is made as the one below is.
+        let party_icons = Rc::new(RefCell::new(PartyIcons::with_list(
+            memory.clone(),
+            names.clone(),
+            text.species.clone(),
+            {
+                let apps = apps.clone();
+                Rc::new(move || apps.borrow().running.clone())
+            },
+            {
+                let apps = apps.clone();
+                Rc::new(move || apps.borrow().head.clone())
+            },
+            Some(layouts.clone()),
+            {
+                let (files, layouts) = (files.clone(), layouts.clone());
+                Rc::new(move |root: i64| -> Option<Rc<LayoutFile>> {
+                    files.matching(&layouts.pane_names(root))
+                })
+            },
+        )));
+        // What a game's own readers are built from (`gen6.own`).
+        let kit = Kit {
+            memory: memory.clone(),
+            names: names.clone(),
+            layouts: layouts.clone(),
+            files: files.clone(),
+            apps: apps.clone(),
+            text: text.clone(),
+            speech: speech.clone(),
+            log: log.clone(),
+            tables: tables.clone(),
+            phase: cache.clone(),
+        };
+        // What the game has alone: ORAS's PokéNav Plus and contests, its credits' Pokémon,
+        // which their descriptions name (spike 222), and soaring, while which the keys walk what
+        // it lists, which the field's stale lists know nothing of (spike 166); X's opening. Made
+        // here, before the screen text reader that asks it, where Python makes it after; making
+        // it reads nothing. `alone` here, as `own` is pa3ds's own words.
+        let alone = (game.own)(&kit);
         let image_of: ImageOf = {
             let (memory, files) = (memory.clone(), files.clone());
             Rc::new(move |pane: i64| {
@@ -498,40 +517,40 @@ impl Gen6Profile {
                 Ok(at.and_then(|at| files.image_at(at)))
             })
         };
-        // Pokémon-Amie's games draw a result's count a digit a picture, `0.bclim` to `9.bclim`, too
-        // large for the index (or_amie_stars): named by their files.
+        // The subscreens name theirs: Pokémon-Amie's games draw a result's count a digit a
+        // picture (`Subscreens.name`). Theirs first, "" included: a PSS profile's History says its
+        // icons whole by the first, and named one at a time by their images the others were
+        // joined as a type's icons are (or_pss_singleplayer). The subscreens are made below,
+        // after the screen text reader whose words they read: Python's closure reaches
+        // `self.subscreens` once it is made, and this one through the cell it is put in then.
+        let subscreens_made: Rc<OnceCell<Rc<Subscreens>>> = Rc::new(OnceCell::new());
         let on_screen_named: Pictures = {
             let (named_by_image, party_icons) = (named_by_image.clone(), party_icons.clone());
-            let image_of = image_of.clone();
-            let (apps, distribution, partners) =
-                (apps.clone(), distribution.clone(), partners.clone());
+            let subscreens = subscreens_made.clone();
+            let (alone, partners) = (alone.clone(), partners.clone());
             Rc::new(move |pane: i64| {
+                if let Some(subscreens) = subscreens.get()
+                    && let Some(own) = subscreens.name(pane)?
+                {
+                    return Ok(Some(own));
+                }
                 let by_image = match &named_by_image {
                     Some(named) => named(pane)?,
                     None => None,
                 };
                 // Python's `or`: a name of "" or None goes on to the party's icons, then to the
-                // Distribution's, and then to the Maison's partners.
+                // game's own, and then to the Maison's partners.
                 if let Some(name) = by_image
                     && !name.is_empty()
                 {
                     return Ok(Some(name));
-                }
-                let running = apps.borrow().running.clone();
-                if running
-                    .as_deref()
-                    .is_some_and(|app| amie::GAMES.contains(&app))
-                    && let Some(digit) = amie::digit(image_of(pane)?.as_deref())
-                {
-                    return Ok(Some(digit));
                 }
                 if let Some(name) = party_icons.borrow().name(pane)?
                     && !name.is_empty()
                 {
                     return Ok(Some(name));
                 }
-                if apps.borrow().running.as_deref() == Some(townmap::APP)
-                    && let Some(name) = distribution.borrow().name(pane)?
+                if let Some(name) = alone.named(pane)?
                     && !name.is_empty()
                 {
                     return Ok(Some(name));
@@ -580,8 +599,6 @@ impl Gen6Profile {
             Some(&named.words(FURNITURE)),
             &tables.extras.hidden_items,
         );
-        // The Pokémon its save keeps for its credits, which their descriptions name (spike 222).
-        let memories = game.memories.map(|make| make(memory.clone()));
         let announcements = Rc::new(RefCell::new(Announcements::with(
             speech.clone(),
             log.clone(),
@@ -589,18 +606,11 @@ impl Gen6Profile {
             false,
         )));
         let field = Rc::new(RefCell::new(field));
-        // The game's own apps, ORAS's soaring: while one runs, the keys walk what it lists, which
-        // the field's stale lists know nothing of (spike 166).
-        let mut owned: Vec<Rc<dyn OwnApp>> = Vec::new();
-        for make in &game.apps {
-            // Python raises out of the profile's making, which ends the runtime.
-            match make(memory.clone(), &text, speech.clone(), log.clone()) {
-                Ok(Some(app)) => owned.push(app),
-                Ok(None) => {}
-                Err(error) => panic!("{error}"),
-            }
-        }
-        let owned = Rc::new(owned);
+        // What the game calls where the player arrives, where an exit leads and a slot on a map.
+        let places = Rc::new(PlaceNames::new(text.clone(), game.items_at.clone(), {
+            let field = field.clone();
+            Rc::new(move || field.borrow().clone())
+        }));
 
         // Touch mode walks the bottom screen's touch areas, and taps one on the player's key
         // (`games.common.touch`, ADR-0009 as amended 2026-10-01).
@@ -612,33 +622,22 @@ impl Gen6Profile {
             })
         };
 
-        // The AreaNav keeps the layouts of a screen it has left as they were; its views say.
-        let views = Rc::new(RefCell::new(townmap::Views::new(
-            memory.clone(),
-            names.clone(),
-        )));
         // The game's button managers say whose buttons take taps (spike 189).
         let buttons = Rc::new(RefCell::new(buttons::Buttons::with_menu(
             memory.clone(),
             game.field_menu,
         )));
-        // ORAS's contests' appeals draw who stands where as portraits, said on the keys that say
-        // a battle's sides.
-        let standings: Option<Rc<RefCell<dyn StandingsReader>>> = game.standings.map(|make| {
-            make(memory.clone(), layouts.clone(), files.clone(), &text, {
-                let apps = apps.clone();
-                Rc::new(move || apps.borrow().running.clone())
-            })
-        });
         let pauses = ui.pauses;
         let sides: Sides = {
-            let (standings, announcements, apps) =
-                (standings.clone(), announcements.clone(), apps.clone());
+            let (alone, announcements, apps, subscreens) = (
+                alone.clone(),
+                announcements.clone(),
+                apps.clone(),
+                subscreens_made.clone(),
+            );
             Rc::new(move |player: bool| {
-                let standing = match &standings {
-                    None => None,
-                    Some(standings) => standings.borrow().said(player, pauses)?,
-                };
+                // ORAS's contests' appeals draw who stands where as portraits, said first.
+                let standing = alone.sides(player)?;
                 // Python's `or`: a standing of "" or None goes on to the battle's sides.
                 let said = match standing {
                     Some(standing) if !standing.is_empty() => Some(standing),
@@ -648,6 +647,12 @@ impl Gen6Profile {
                 // seconds before "Go!".
                 if said.is_none() && apps.borrow().running.as_deref() == Some(BATTLE) {
                     return Ok(Some(own("key-battle-not-shown", &[])));
+                }
+                // On the subscreens', what R says there: O-Power's energy and the powers running.
+                if said.is_none()
+                    && let Some(subscreens) = subscreens.get()
+                {
+                    return subscreens.sides(player);
                 }
                 Ok(said)
             })
@@ -674,37 +679,31 @@ impl Gen6Profile {
             }
         }
 
-        let box_mode = game.box_mode.map(|r#where| {
+        let box_process: Rc<dyn Fn() -> Option<i64>> = {
             let apps = apps.clone();
-            RefCell::new(boxes::Mode::new(
-                memory.clone(),
-                r#where,
-                Rc::new(move || {
-                    let apps = apps.borrow();
-                    if apps.running.as_deref() == Some(boxes::APP) {
-                        apps.process
-                    } else {
-                        None
-                    }
-                }),
-            ))
-        });
-        let registered = game.registered.map(|slots| {
-            RefCell::new(registered::Registered::new(
-                memory.clone(),
-                slots,
-                text.items.clone(),
-                file_of.clone(),
-            ))
-        });
-        let bag_sort = RefCell::new(bag_sort::BagSort::new({
-            let apps = apps.clone();
-            Rc::new(move || apps.borrow().running.as_deref() == Some(partyicons::BAG))
-        }));
+            Rc::new(move || {
+                let apps = apps.borrow();
+                if apps.running.as_deref() == Some(boxes::APP) {
+                    apps.process
+                } else {
+                    None
+                }
+            })
+        };
+        let registered = Rc::new(RefCell::new(registered::Registered::new(
+            memory.clone(),
+            text.items.clone(),
+            file_of.clone(),
+        )));
         // Carrying a Pokémon in the PC Box, the slot it is over says who is in it, from the save.
         // Made before the block the cursors are made in, where Python makes it inside, just before
         // them; making it reads nothing.
-        let occupants = Rc::new(RefCell::new(boxes::Occupants::new(
+        let box_shown = boxes::shown(
+            memory.clone(),
+            game.cursors.r#box.map(|r#box| r#box.shown),
+            box_process.clone(),
+        );
+        let occupants = Rc::new(RefCell::new(boxes::Occupants::with(
             memory.clone(),
             names.clone(),
             {
@@ -715,7 +714,38 @@ impl Gen6Profile {
                 let party_icons = party_icons.clone();
                 Rc::new(move || party_icons.borrow().battle_box())
             },
+            box_shown.clone(),
         )));
+        // What each screen's own objects say its cursor is on (ADR-0043). Made here, before the
+        // cursor reader that asks it the Box's slot, where Python makes it after and reaches it
+        // through `self`; making it reads nothing.
+        let sources = Rc::new(RefCell::new(CursorSources::new(
+            memory.clone(),
+            names.clone(),
+            apps.clone(),
+            layouts.clone(),
+            files.clone(),
+            &game.cursors,
+            &text,
+            pauses,
+            {
+                let buttons = buttons.clone();
+                Rc::new(move || buttons.borrow().menu())
+            },
+            {
+                let choices = choices.clone();
+                Rc::new(move || choices.borrow().boxes())
+            },
+            {
+                let gauges = gauges.clone();
+                Rc::new(move || gauges.kept())
+            },
+            occupants.clone(),
+            box_shown.clone(),
+            alone.clone(),
+            Some(registered.clone()),
+        )));
+
         // Omega Ruby's boy and girl are portraits the game never names, said in pa3ds's words
         // (`pictures.named`).
         // A cursor over pictures alone says what the game calls them, by the image or by the
@@ -733,18 +763,16 @@ impl Gen6Profile {
                 Rc::new(move |pane: i64| {
                     let placement = layouts.placement(pane)?;
                     let file = placement.and_then(|placement| file_of(placement.root));
-                    let raw = layouts.name(pane)?;
-                    let end = raw.iter().position(|&byte| byte == 0).unwrap_or(raw.len());
-                    let name = py::decode_ascii(&raw[..end]);
-                    let filed: Vec<String> = file
-                        .and_then(|file| file.textures.get(&name).cloned())
-                        .unwrap_or_default();
-                    let mut drawn: Vec<String> = image_of(pane)?.into_iter().collect();
-                    drawn.extend(filed);
-                    Ok(drawn
-                        .iter()
-                        .find(|image| !image.is_empty() && images.contains_key(*image))
-                        .map(|image| images[image].clone()))
+                    let none = IndexMap::new();
+                    let textures = file.as_ref().map_or(&none, |file| &file.textures);
+                    for image in drawn_with([pane], &*image_of, textures, &|pane| {
+                        layouts.pane_name(pane)
+                    }) {
+                        if let Some(word) = images.get(&image?) {
+                            return Ok(Some(word.clone()));
+                        }
+                    }
+                    Ok(None)
                 })
             };
             let partners = partners.clone();
@@ -779,78 +807,79 @@ impl Gen6Profile {
                         occupants.borrow().call(kind, title, index)
                     }) as Occupant
                 }),
+                // The Box's pointer is said on the slot the game sends it to, not once it rests
+                // there.
+                Some({
+                    let sources = sources.clone();
+                    Rc::new(move || sources.borrow().box_slot()) as Slot
+                }),
+                Some({
+                    let (apps, labels) = (apps.clone(), text.search_labels.clone());
+                    Rc::new(
+                        move |rect: &Rect, on_screen: &[ScreenText], framed: &[ScreenText]| {
+                            pokedex::blank(
+                                apps.borrow().running.as_deref(),
+                                rect,
+                                on_screen,
+                                framed,
+                                &labels,
+                            )
+                        },
+                    ) as Blank
+                }),
+                // A trade's slots show no summary: each is said with who is in it.
+                {
+                    let apps = apps.clone();
+                    Rc::new(move || apps.borrow().running.as_deref() == Some(pss::TRADE_LIST))
+                },
             )
         };
-        let off: touch::Off = {
+        let off: touch_targets::Off = {
             let buttons = buttons.clone();
             Rc::new(move || buttons.borrow().off())
         };
-        // A screen's own keys are heard as the drag's own sounds are and the game's error sound,
-        // or said where they are off; logged either way, as a key's line is.
-        let heard = {
-            let (feedback_sounds, log) = (feedback_sounds.clone(), log.clone());
-            Rc::new(move |sound: &str, said: String| -> String {
-                if let Some(sounds) = &feedback_sounds
-                    && sounds.names().contains(sound)
-                {
-                    log(&format!("key: {said}, heard as {sound}"));
-                    // The sound thread not starting, raised to the key's handler in Python.
-                    let _ = sounds.play(sound);
-                    return String::new();
-                }
-                said
-            })
+        let on: touch_targets::Off = {
+            let buttons = buttons.clone();
+            Rc::new(move || buttons.borrow().on())
         };
-        let played = {
-            let feedback_sounds = feedback_sounds.clone();
-            Rc::new(move |sound: &str| {
-                if let Some(sounds) = &feedback_sounds {
-                    // The sound thread not starting, raised to the poll in Python.
-                    let _ = sounds.play(sound);
-                }
-            })
+        let greyed: touch_targets::Off = {
+            let buttons = buttons.clone();
+            Rc::new(move || buttons.borrow().greyed())
         };
-        // A cue of a Super Training round, as `[pa3ds.training]` asks: the game's sound, or the
-        // words where it asks for them or the sound cannot be played; logged either way.
-        let round_cue = {
-            let (feedback_sounds, log, speech) =
-                (feedback_sounds.clone(), log.clone(), speech.clone());
-            Rc::new(move |mode: &str, sound: &str, said: &str| {
-                if mode == CUE_OFF {
-                    return;
-                }
-                if mode == CUE_AS_SOUND
-                    && let Some(sounds) = &feedback_sounds
-                    && sounds.names().contains(sound)
-                {
-                    log(&format!("round: {said}, heard as {sound}"));
-                    // The sound thread not starting, raised to the poll in Python.
-                    let _ = sounds.play(sound);
-                    return;
-                }
-                log(&format!("round: {said}"));
-                speech.say(said, Category::Warning);
-            })
-        };
-        // Head It's cue, in the ear of the Pokémon's side, the middle's in both
-        // (ADR-0025 as amended); logged so a round's log shows each beside the key
-        // pressed for it.
-        let cue: Cue = {
-            let (feedback_sounds, log) = (feedback_sounds.clone(), log.clone());
-            Rc::new(move |column: i64| {
-                log(&format!(
-                    "head it: cue, {}",
-                    ["left", "middle", "right"][column as usize]
-                ));
-                if let Some(sounds) = &feedback_sounds {
-                    // The sound thread not starting, raised to the tick in Python.
-                    let _ = sounds.play_across(CUE_SOUND, column as f64 / 2.0);
-                }
-            })
-        };
+        // The game's own sounds for what a key or a moment has done, or the words in their place.
+        let sounds = sounds.unwrap_or_else(|| {
+            Rc::new(FeedbackSounds::new(log.clone(), speech.clone(), None, None))
+        });
         // The input device managers `_frames` reads the game's count of frames through, made here
         // where Python's are made below: Head It's cue is handed `_frames`, as the scenes are.
         let managers = Rc::new(RefCell::new(PySet::new()));
+        // The clocks' TextBoxes found ticking, which the screen announcer's clocks keep below and
+        // C reads here, Python's `_clock` reading the one `Clocks` the announcer is handed.
+        let kept_clocks: Rc<RefCell<IndexSet<i64>>> = Rc::new(RefCell::new(IndexSet::new()));
+        // The row of the clock last found ticking that is still on the screen, as C says it:
+        // Berry Picker's "Time Left: 58", or "" with none (`Clocks.clocks`).
+        let clock: Rc<dyn Fn() -> String> = {
+            let (on_screen, kept, pauses) = (on_screen.clone(), kept_clocks.clone(), ui.pauses);
+            Rc::new(move || {
+                let on_screen = on_screen();
+                let clocks: Vec<i64> = kept.borrow().iter().copied().collect();
+                let clock = clocks
+                    .iter()
+                    .rev()
+                    .find_map(|&r#box| on_screen.iter().find(|piece| piece.r#box == r#box))
+                    .cloned();
+                let Some(clock) = clock else {
+                    return String::new();
+                };
+                // Python's `max(clock.glyph, 1)`: the glyph unless 1 is greater.
+                let least = if 1.0 > clock.glyph { 1.0 } else { clock.glyph };
+                let row: Vec<ScreenText> = on_screen
+                    .into_iter()
+                    .filter(|p| p.root == clock.root && (p.row - clock.row).abs() < least)
+                    .collect();
+                join(&in_rows(row), pauses)
+            })
+        };
         // The subscreens, Pokémon-Amie's and Super Training's and the apps they open, which name
         // what they draw, offer what no touch area does, and answer keys of their own, Berry
         // Picker's.
@@ -862,92 +891,67 @@ impl Gen6Profile {
             images.clone(),
             text.clone(),
             game,
-            &tables.amie,
-            {
-                let heard = heard.clone();
-                Rc::new(move |berry: &str| heard(PICK_SOUND, own(HOLDING, &[("target", &berry)])))
-            },
-            Rc::new(move |why: &str| heard(WRONG_SOUND, why.to_string())),
-            ui.descriptions,
-            feedback_sounds
-                .as_ref()
-                .is_some_and(|sounds| sounds.names().contains(CUE_SOUND))
-                .then_some(cue),
-            cry,
+            apps.clone(),
+            &tables,
+            sounds.clone(),
             frames_of(memory.clone(), managers.clone()),
             drawn,
-            {
-                let apps = apps.clone();
-                Rc::new(move |app: &str| process_of(&apps, app))
-            },
             file_of.clone(),
             on_screen.clone(),
             {
                 let party_icons = party_icons.clone();
                 Rc::new(move || party_icons.borrow().party)
             },
-            {
-                let apps = apps.clone();
-                Rc::new(move || apps.borrow().running.clone())
-            },
-            {
-                let played = played.clone();
-                Rc::new(move || played(HIT_SOUND))
-            },
-            Rc::new(move || played(CUE_SOUND)),
-            {
-                let (round_cue, mode) = (round_cue.clone(), tables.training.shot_cue.clone());
-                Rc::new(move |said: &str| round_cue(&mode, ALERT_SOUND, said))
-            },
-            {
-                let mode = tables.training.block_cue.clone();
-                Rc::new(move |said: &str| round_cue(&mode, CUE_SOUND, said))
-            },
-            tables.training.block_lead,
-            tables.extras.base_stats,
+            ticking(ticks.clone()),
+            clock,
         ));
+        subscreens_made
+            .set(subscreens.clone())
+            .unwrap_or_else(|_| unreachable!("the subscreens are made once"));
         screen.borrow_mut().set_reworded({
-            let subscreens = subscreens.clone();
-            Rc::new(move |found| subscreens.reworded(found))
+            let (subscreens, alone) = (subscreens.clone(), alone.clone());
+            let party_icons = party_icons.clone();
+            Rc::new(move |found| {
+                Ok(party_icons
+                    .borrow()
+                    .reworded(alone.reworded(subscreens.reworded(found)?)))
+            })
         });
-        let classes: IndexSet<String> = HEAP_CLASSES
-            .iter()
-            .chain(subscreens.classes.iter())
-            .copied()
-            .chain(field.borrow().classes())
-            .map(String::from)
-            .chain(memories.iter().flat_map(|memories| memories.classes()))
+        let classes: IndexSet<String> = alone
+            .classes()
+            .into_iter()
+            .chain(
+                HEAP_CLASSES
+                    .iter()
+                    .chain(subscreens.classes.iter())
+                    .copied()
+                    .chain(field.borrow().classes())
+                    .map(String::from),
+            )
             .collect();
         let picture_name: PictureName = {
-            let (apps, distribution, subscreens) =
-                (apps.clone(), distribution.clone(), subscreens.clone());
+            let (apps, alone, subscreens) = (apps.clone(), alone.clone(), subscreens.clone());
             let partners = partners.clone();
             Rc::new(move |pane: i64| {
-                // The AreaNav's navigators are the field's and its own app's: elsewhere they are
-                // gone, and asking cost a touch walk 1,400 reads (movie22). On the field its icons
-                // are the DexNav's; in the AreaNav, its Pokémon Distribution's (or_area_nav).
+                // The game's own names its pictures first: the DexNav's icons on the field, the
+                // Pokémon Distribution's in the AreaNav (`Own.touched`).
                 // A name of "" or None goes on to the next.
                 let running = apps.borrow().running.clone();
-                let near = running
-                    .as_deref()
-                    .is_none_or(|running| running == FIELD || running == townmap::APP);
-                if near {
-                    let said = if running.as_deref() == Some(FIELD) {
-                        distribution.borrow().said(pane, gap)?
-                    } else {
-                        distribution.borrow().name(pane)?
-                    };
-                    if let Some(name) = said
-                        && !name.is_empty()
-                    {
-                        return Ok(Some(name));
-                    }
-                }
-                if let Some(name) = subscreens.name(pane, running.as_deref())?
+                if let Some(name) = alone.touched(pane)?
                     && !name.is_empty()
                 {
                     return Ok(Some(name));
                 }
+                if let Some(name) = subscreens.touched(pane)?
+                    && !name.is_empty()
+                {
+                    return Ok(Some(name));
+                }
+                // The Battle Maison's partners, asked where the AreaNav's navigators are, on the
+                // field and in the AreaNav.
+                let near = running
+                    .as_deref()
+                    .is_none_or(|running| running == FIELD || running == townmap::APP);
                 if near {
                     return Ok(partners
                         .borrow()
@@ -972,43 +976,44 @@ impl Gen6Profile {
             image_of.clone(),
             file_of,
             log.clone(),
-            touch::Options {
+            touch_targets::Options {
                 images: Some(images.clone()),
                 picture_name: Some(picture_name),
                 caught: text.caught.clone(),
                 said_caught: Some(Rc::new(move |words: &str| {
                     format!("{words}{gap}{}", own(CAUGHT, &[]))
                 })),
+                said_unavailable: Some(Rc::new(move |words: &str| {
+                    format!("{words}{gap}{}", own(UNAVAILABLE, &[]))
+                })),
                 lists: Some(lists_labels),
                 idle: Some(idle),
                 off: Some(off),
+                on: Some(on),
+                greyed: Some(greyed),
                 offered: Some({
-                    let apps = apps.clone();
+                    let (apps, subscreens) = (apps.clone(), subscreens.clone());
                     Rc::new(move || {
-                        apps.borrow()
-                            .running
-                            .as_deref()
-                            .is_none_or(|running| TOUCHED.contains(&running))
+                        let running = apps.borrow().running.clone();
+                        running.is_none()
+                            || running
+                                .as_deref()
+                                .is_some_and(|running| TOUCHED.contains(&running))
+                            || subscreens.offered()
                     })
                 }),
                 said_off: Some({
-                    let (apps, distribution) = (apps.clone(), distribution.clone());
-                    Rc::new(move |pane: i64| {
-                        let running = apps.borrow().running.clone();
-                        Ok(running.as_deref().is_none_or(|running| running == FIELD)
-                            && distribution.borrow().name(pane)?.is_some())
-                    })
+                    let alone = alone.clone();
+                    Rc::new(move |pane: i64| alone.said_off(pane))
                 }),
                 places: Some({
-                    let (apps, views) = (apps.clone(), views.clone());
+                    let (apps, alone) = (apps.clone(), alone.clone());
                     let map_places = Rc::new(text.map_places.clone());
                     let none = Rc::new(IndexMap::new());
                     Rc::new(move || {
                         let running = apps.borrow().running.clone();
                         Ok(
-                            if running.as_deref() == Some(townmap::APP)
-                                && !views.borrow().drawing()?
-                            {
+                            if running.as_deref() == Some(townmap::APP) && !alone.drawing()? {
                                 map_places.clone()
                             } else {
                                 none.clone()
@@ -1017,15 +1022,16 @@ impl Gen6Profile {
                     })
                 }),
                 gestures: Some({
-                    let (subscreens, apps) = (subscreens.clone(), apps.clone());
-                    Rc::new(move || subscreens.targets(apps.borrow().running.as_deref()))
+                    let subscreens = subscreens.clone();
+                    Rc::new(move || subscreens.targets())
                 }),
                 pictured: Some({
-                    let (subscreens, apps) = (subscreens.clone(), apps.clone());
-                    Rc::new(move || subscreens.offer(apps.borrow().running.as_deref()))
+                    let subscreens = subscreens.clone();
+                    Rc::new(move || subscreens.offer())
                 }),
             },
         )));
+        let touch_targets = targets.clone();
         let touch = TouchMode::new(
             Rc::new(move || targets.borrow_mut().targets()),
             log.clone(),
@@ -1034,19 +1040,19 @@ impl Gen6Profile {
                 tone: tones.clone().map(|tones| {
                     Rc::new(move |across: f64, down: f64| {
                         // The sound thread not starting, raised to the key's handler in Python.
-                        let _ = tones.play(across, down);
+                        let _ = tones.play(across, down, sine);
                     }) as touch::Tone
                 }),
                 settings: touch_settings.clone(),
                 delayed: Some({
-                    let (apps, subscreens) = (apps.clone(), subscreens.clone());
-                    Rc::new(move || subscreens.delayed(apps.borrow().running.as_deref()))
+                    let subscreens = subscreens.clone();
+                    Rc::new(move || subscreens.delayed())
                 }),
                 pace: Some({
                     let subscreens = subscreens.clone();
                     Rc::new(move || subscreens.pace())
                 }),
-                sound: dragged(feedback_sounds.clone()),
+                sound: sounds.dragged(),
             },
         );
         // The Hoenn map's cursor says nothing between places: a tone says where it is.
@@ -1081,8 +1087,8 @@ impl Gen6Profile {
             Rc::new(OwnApps {
                 field: field.clone(),
                 running: {
-                    let (apps, owned) = (apps.clone(), owned.clone());
-                    Rc::new(move || own_running(&apps, &owned))
+                    let (apps, alone) = (apps.clone(), alone.clone());
+                    Rc::new(move || own_running(&apps, &alone.apps()))
                 },
                 on_field: {
                     let apps = apps.clone();
@@ -1103,17 +1109,33 @@ impl Gen6Profile {
                             .map(|(character, own)| (character, Some(own)))
                     })
                 }),
-                leads_to: Some(leads_to_of(text.clone(), field.clone())),
-                place: Some(place_of(text.clone(), field.clone())),
-                part: Some(part_of(text.clone(), field.clone())),
-                street: Some(street_of(text.clone())),
-                door_sign: Some(door_sign_of(text.clone())),
+                leads_to: Some({
+                    let places = places.clone();
+                    Rc::new(move |here, there| places.leads_to(here, there))
+                }),
+                place: Some({
+                    let places = places.clone();
+                    Rc::new(move |zone| places.place(zone))
+                }),
+                part: Some({
+                    let places = places.clone();
+                    Rc::new(move |item: &Interactable, zone| places.part(item, zone))
+                }),
+                street: Some({
+                    let places = places.clone();
+                    Rc::new(move |zone, slot| Ok(places.street(zone, slot)))
+                }),
+                door_sign: Some({
+                    let places = places.clone();
+                    Rc::new(move |zone, slot| places.door_sign(zone, slot))
+                }),
                 moves: Some(text.moves.clone()),
                 bike: text.bike.clone(),
                 acro: text.acro.clone(),
                 sides: Some(sides),
                 touch: Some(touch),
-                categories: owned
+                categories: alone
+                    .apps()
                     .iter()
                     .flat_map(|app| app.categories())
                     .map(String::from)
@@ -1131,34 +1153,44 @@ impl Gen6Profile {
                 ..NavigatorOptions::default()
             },
         );
-        let dowsing = game
-            .dowsing
-            .map(|offset| RefCell::new(Lights::new(memory.clone(), offset)));
-        let screen_announcer = ScreenAnnouncer::with_clock(
+        let voices: Vec<Voice> = match game.dowsing {
+            None => Vec::new(),
+            Some(offset) => {
+                let lights = RefCell::new(Lights::with_process(
+                    memory.clone(),
+                    offset,
+                    field_process(apps.clone()),
+                ));
+                vec![
+                    Rc::new(move |r#where: Option<&Field>| lights.borrow_mut().heard(r#where))
+                        as Voice,
+                ]
+            }
+        };
+        let screen_announcer = ScreenAnnouncer::with_clocks(
             speech.clone(),
             log.clone(),
             ui.pauses,
-            ticking(ticks),
-            Some({
-                let apps = apps.clone();
-                Rc::new(move || {
-                    apps.borrow()
-                        .running
-                        .as_deref()
-                        .is_some_and(|running| amie::GAMES.contains(&running))
-                })
-            }),
-            Some({
-                let (apps, subscreens) = (apps.clone(), subscreens.clone());
-                Rc::new(move || subscreens.playing(apps.borrow().running.as_deref()))
-            }),
-            Some({
-                let (apps, subscreens) = (apps.clone(), subscreens.clone());
-                Rc::new(move |piece: &ScreenText| {
-                    subscreens.scored(piece, apps.borrow().running.as_deref())
-                })
-            }),
-            tables.amie.head_it_score,
+            Some(Box::new(
+                Clocks::with(
+                    log.clone(),
+                    ticking(ticks),
+                    Some({
+                        let subscreens = subscreens.clone();
+                        Rc::new(move || subscreens.timed())
+                    }),
+                    Some({
+                        let subscreens = subscreens.clone();
+                        Rc::new(move || subscreens.playing())
+                    }),
+                    Some({
+                        let subscreens = subscreens.clone();
+                        Rc::new(move |piece: &ScreenText| subscreens.scored(piece))
+                    }),
+                    tables.amie.head_it_score,
+                )
+                .keeping(kept_clocks),
+            )),
         );
         // The scenes the game shows without words, described where the player asks and the game
         // has descriptions in their language (ADR-0038), those of the other version left out.
@@ -1169,7 +1201,7 @@ impl Gen6Profile {
                 Described::new(
                     line_of(text.clone()),
                     word_of(text.clone()),
-                    Some(recall(named.clone(), memories.clone(), text.clone())),
+                    Some(recall(named.clone(), alone.clone())),
                 )
                 .unwrap_or_else(|error| panic!("{error:?}")),
             );
@@ -1203,43 +1235,50 @@ impl Gen6Profile {
             log.clone(),
             ui.pauses,
         );
-        // And the AreaNav's Pokémon Distribution draws a place's Pokémon and names none.
-        let distribution_reader = DistributionReader::new(distribution.clone(), ui.pauses);
-        // An Extra: the conditions the game draws as a star, said as numbers (ADR-0017).
-        let conditions = match game.conditions {
-            Some(make) if tables.extras.conditions && text.loaded() => Some(RefCell::new(make(
-                memory.clone(),
-                names.clone(),
-                layouts.clone(),
-                files.clone(),
-                apps.clone(),
-                &text,
-                speech.clone(),
-                log.clone(),
-                ui.pauses,
-            ))),
-            _ => None,
-        };
-        // X's opening draws its boy or girl and their looks as models, with no word (spike 216).
-        let opening = game
-            .opening
-            .map(|make| RefCell::new(make(memory.clone(), &text.language)));
+        let battle = Rc::new(RefCell::new(battle));
+        let habitat = Rc::new(RefCell::new(habitat));
+        // Whose words: the HP boxes are the battle reader's to say, whole and once they hold
+        // still; the AreaNav's Pokémon Distribution's icons the game's own; a button's the
+        // touch target's.
+        let claims = Claims::new(
+            vec![
+                {
+                    let battle = battle.clone();
+                    Rc::new(move |text: &ScreenText| battle.borrow().owns(text)) as Owner
+                },
+                {
+                    let habitat = habitat.clone();
+                    Rc::new(move |text: &ScreenText| Ok(habitat.borrow().owns(text))) as Owner
+                },
+            ],
+            {
+                let alone = alone.clone();
+                Rc::new(move |text: &ScreenText| alone.owns(text))
+            },
+            {
+                let targets = touch_targets.clone();
+                Rc::new(move || targets.borrow_mut().button_words())
+            },
+            {
+                let (apps, subscreens) = (apps.clone(), subscreens.clone());
+                Rc::new(move || {
+                    claims::rule(apps.borrow().running.as_deref(), &|| subscreens.in_pss())
+                })
+            },
+            {
+                let (layouts, files) = (layouts.clone(), files.clone());
+                Rc::new(move |piece: &ScreenText| pane_named(&layouts, &files, piece))
+            },
+        );
         // The rival is a work object in RAM and a name in the ROM, and so are some doors' buildings:
         // the game's own word, behind whatever the player has called them and ahead of pa3ds's.
         let sprite: GameSprite = {
             let text = text.clone();
             Rc::new(move |character| game_word(&text, character))
         };
-        let player: Rc<RefCell<Option<(bool, String)>>> = Rc::new(RefCell::new(None));
         let place: GamePlace = {
-            let text = text.clone();
-            // Python's `self._items_at`: (zone, record) -> the item a thing there is, which names
-            // it (`Game.items_at`). Only `_game_place` reads it, so the closure keeps it.
-            let items_at = game.items_at.clone();
-            let player = player.clone();
-            Rc::new(move |zone, slot| {
-                game_place(&text, &items_at, player.borrow().as_ref(), zone, slot)
-            })
+            let places = places.clone();
+            Rc::new(move |zone, slot| places.slot(zone, slot))
         };
         named.use_game(Some(sprite), Some(place));
         Gen6Profile {
@@ -1247,73 +1286,69 @@ impl Gen6Profile {
             names: names.clone(),
             census: RefCell::new(census.then(String::new)),
             ways,
-            text,
-            place: Cell::new(None),
-            part: RefCell::new(None),
             layouts,
             apps,
             anchors: RefCell::new(Anchors::new(memory.clone(), game.anchors.clone())),
             anchored: Cell::new(0.0),
             dialogue: RefCell::new(dialogue),
             lists,
-            choices: RefCell::new(choices),
+            choices,
             screen,
             files,
             cursors: RefCell::new(cursors),
             battlers,
             gauges,
-            battle: RefCell::new(battle),
+            battle,
             opponents,
             party_beeped,
             tones: beeping,
             speaker,
             field,
-            memories,
+            places,
             classes: classes.into_iter().collect(),
-            distribution,
-            views,
+            own: alone,
             subscreens,
             contexts,
             buttons,
             party_icons,
             partners,
-            box_mode,
             registered,
-            bag_sort,
             occupants,
-            standings,
+            sources,
+            chasing: Cell::new(0),
+            chasing_details: Cell::new(false),
+            cursor_said: Cell::new(false),
             map_cursor: RefCell::new(map_cursor),
             footsteps,
             navigator: RefCell::new(navigator),
             log,
             speech,
-            dowsing,
+            voices,
             listed: RefCell::new(None),
             relist: Cell::new(false),
             chunks: RefCell::new(Vec::new()),
-            hiding: Cell::new(None),
-            hidden_words: RefCell::new(None),
+            seen: RefCell::new(Vec::new()),
             on_bike: Cell::new(false),
             turn: Cell::new(0),
             facing: Cell::new(None),
             tone,
             quiet: Cell::new(0.0),
             save_language: RefCell::new(None),
-            player,
             announcements,
             screen_announcer: RefCell::new(screen_announcer),
             scenes,
-            habitat: RefCell::new(habitat),
-            distribution_reader: RefCell::new(distribution_reader),
-            conditions,
-            opening,
-            archived: RefCell::new(HashSet::new()),
+            habitat,
+            claims,
             zone: Cell::new(None),
             unheard: RefCell::new(HashSet::new()),
             speaker_wanted: Cell::new(false),
+            after_forget: AfterForget::default(),
+            moving: Cell::new(false),
+            moved: Cell::new(None),
+            holding: Cell::new(None),
+            waiting: Cell::new(false),
+            waited: Cell::new(None),
             managers,
-            decorating: RefCell::new(None),
-            own: owned,
         }
     }
 
@@ -1325,12 +1360,6 @@ impl Gen6Profile {
     /// `profile.field = field`.
     pub fn set_field(&self, field: Rc<FieldReader>) {
         *self.field.borrow_mut() = field;
-    }
-
-    /// `profile._part_of(item, zone)`, the navigator's `part`, which a test asks.
-    #[cfg(test)]
-    pub(crate) fn part_of(&self, item: &Interactable, zone: i64) -> Result<Option<String>> {
-        part_of(self.text.clone(), self.field.clone())(item, zone)
     }
 
     /// Hand each reader what a sweep found of its classes.
@@ -1346,16 +1375,11 @@ impl Gen6Profile {
         self.apps.borrow_mut().track(found.of(&[MANAGER_CLASS]))?;
         // A talk object's class is a DLL's while a talk runs, so every one found is kept.
         self.speaker.track(found.of(&talk::CLASSES));
-        self.distribution
-            .borrow_mut()
-            .track(found.of(&[distribution::CLASS]), adding);
-        self.views.borrow_mut().track(&found.heap, adding)?;
+        self.own.track(found)?;
         self.subscreens.track(&found.heap, adding)?;
         self.partners.borrow_mut().track(&found.heap, adding)?;
         self.occupants.borrow_mut().track(&found.heap);
-        if let Some(registered) = &self.registered {
-            registered.borrow_mut().track(&found.heap);
-        }
+        self.registered.borrow_mut().track(&found.heap);
         self.buttons.borrow_mut().track(
             found.of(&[buttons::MANAGER_CLASS]),
             found.of(&[buttons::BAR_CLASS]),
@@ -1373,9 +1397,6 @@ impl Gen6Profile {
                 .chain(found.of(&[partyicons::BATTLE_BOX])),
         )?;
         self.lists.borrow_mut().track(found.of(&[CONTROLLER_CLASS]));
-        if let Some(memories) = &self.memories {
-            memories.track(found);
-        }
         if !found.partial
             && let Some(language) = mystatus::language(found)
         {
@@ -1384,7 +1405,7 @@ impl Gen6Profile {
         if !found.partial
             && let Some(player) = mystatus::player(found)
         {
-            *self.player.borrow_mut() = Some(player);
+            *self.places.player.borrow_mut() = Some(player);
         }
         // A choice box has no class of its own; the device manager it holds does.
         for manager in found.of(&[DEVICE_MANAGER_CLASS]) {
@@ -1441,7 +1462,11 @@ impl Gen6Profile {
 
     /// Whether a reader needs something only a sweep finds, sooner than the schedule has it.
     pub fn sweep_wanted(&self) -> Result<bool> {
-        let battle = self.battle.borrow_mut().sweep_wanted();
+        // A number beside a bar on the top screen is an enemy's level only in a battle: the
+        // summary's Exp. Points were taken for one whose gauge no sweep finds, and a whole sweep
+        // was asked for every poll, 1.1 s each with nothing read meanwhile, 25 in 27 s (or_menus).
+        let battle = self.apps.borrow().running.as_deref() == Some(BATTLE)
+            && self.battle.borrow_mut().sweep_wanted();
         let running = self.apps.borrow().running.clone();
         let field = self
             .field()
@@ -1463,30 +1488,55 @@ impl Gen6Profile {
     }
 
     /// Whether the heap's whole sweep waits: while a subscreen's round would lose a ball to
-    /// the second it takes (`Subscreens.holding`).
-    pub fn sweep_held(&self) -> bool {
-        self.subscreens
-            .holding(self.apps.borrow().running.as_deref())
+    /// the second it takes (`Subscreens.holding`), while a cursor moves, until it has held
+    /// still `STILL` or held the sweep off `HELD_MOST`, and for a cursor yet to come as its
+    /// screen opens, `HELD_MOST` at most, counted from its app's start: a cursor that moved
+    /// just before had begun the other count already (or_menus).
+    pub fn sweep_held(&self, now: f64) -> bool {
+        if self.moving.get() {
+            self.moved.set(Some(now));
+            self.moving.set(false);
+        }
+        if !self.waiting.get() {
+            self.waited.set(None);
+        } else if self.waited.get().is_none() {
+            self.waited.set(Some(now));
+        }
+        let held = self.subscreens.holding()
+            || self
+                .waited
+                .get()
+                .is_some_and(|waited| now - waited < HELD_MOST);
+        if self.moved.get().is_none_or(|moved| now - moved >= STILL) {
+            self.holding.set(None);
+            return held;
+        }
+        if self.holding.get().is_none() {
+            self.holding.set(Some(now));
+        }
+        held || now - self.holding.get().expect("set above") < HELD_MOST
     }
 
     /// Whether another app has started since the last poll: the field, the Bag, the Pokédex, a
     /// battle. One read a poll, and the moment to sweep for the new screen's objects.
     pub fn poll_app(&self) -> Result<bool> {
+        let was = self.apps.borrow().running.clone();
         let started = phase(&*self.memory, "app", || self.apps.borrow_mut().poll())?;
         let Some(started) = started else {
             self.anchor(false)?;
             return Ok(false);
         };
         (self.log)(&format!("app: {}", demangle(&started)));
+        self.after_forget.started(was.as_deref(), &started);
         self.anchors.borrow_mut().started();
         self.anchor(true)?;
         self.dialogue.borrow_mut().forget_hosts();
         // A screen built again where it was may load its archive elsewhere: the PokéNav's came
         // back from the PlayNav's tutorial in another, and its pictures went unnamed (movie24).
-        self.archived.borrow_mut().clear();
+        self.files.look_again();
         // A battle's sides are said again on a key only while it lasts.
         self.announcements.borrow_mut().forget_sides();
-        self.subscreens.puzzle.borrow().started();
+        self.subscreens.started();
         if started == BATTLE {
             self.battle.borrow_mut().begin();
             if let Some(opponents) = &self.opponents {
@@ -1500,10 +1550,10 @@ impl Gen6Profile {
                 &mut self.narrate(),
             )?;
             if DEMOS.contains(&started.as_str()) {
-                scenes.borrow_mut().demo(None, &mut self.narrate())?;
+                scenes.borrow_mut().demo(None, None, &mut self.narrate())?;
             }
         }
-        for app in self.own.iter() {
+        for app in self.own.apps() {
             app.started();
         }
         Ok(true)
@@ -1564,16 +1614,15 @@ impl Gen6Profile {
         let shown = phase(&*self.memory, "dialogue", || {
             self.dialogue.borrow_mut().poll()
         })?;
-        if let Some(standings) = &self.standings {
-            let texts: Vec<&str> = shown
-                .iter()
-                .filter_map(|page| match page {
-                    Shown::Page(page) => Some(page.text.as_str()),
-                    Shown::Text(_) => None,
-                })
-                .collect();
-            standings.borrow_mut().heard(&texts);
-        }
+        let texts: Vec<&str> = shown
+            .iter()
+            .filter_map(|page| match page {
+                Shown::Page(page) => Some(page.text.as_str()),
+                Shown::Text(_) => None,
+            })
+            .collect();
+        self.own.heard(&texts)?;
+        self.after_forget.paged(&shown);
         let said = self.announcements.borrow_mut().pages(&shown)?;
         if said && let Some(opponents) = &self.opponents {
             opponents.borrow_mut().paged();
@@ -1620,20 +1669,21 @@ impl Gen6Profile {
     }
 
     /// Poll lists and choice boxes. Returns whether screen text was polled along the way.
-    pub fn poll_menus(&self, discovery: &mut Discovery) -> Result<bool> {
+    pub fn poll_menus(&self) -> Result<bool> {
         let focuses = phase(&*self.memory, "lists", || self.lists.borrow_mut().poll())?;
         let mut screen_polled = false;
         if focuses.iter().any(|focus| focus.opened) {
-            // The question comes before its prompt, but its window can be new and not yet swept:
-            // at real speed "YES, 1 of 2" was heard 1.6 s before "So you're wee?". Sweep now and
-            // say the question first.
-            let swept = discovery.sweep_for(&msgwin::CLASSES)?;
-            self.dialogue.borrow_mut().track(&swept, false);
+            // The question comes before its prompt: "YES, 1 of 2" was heard 1.6 s before "So
+            // you're wee?" while a new window waited for a sweep. One is found by its lines as it
+            // types now (spike 60), and a sweep of the heap here held every other reader up a
+            // second at each list and found no window the dialogue reader lacked (spike 300).
             self.poll_dialogue()?;
             // A question the screen draws itself, such as "Would you like to make these changes?",
             // comes first too, without waiting for it to hold.
             self.poll_screen_with(false, false)?;
             screen_polled = true;
+            // The answer is the player's to give now, and the screen behind is up.
+            self.after_forget.answered();
         }
         for focus in &focuses {
             // The save's YES was read by the cursor over it before a sweep found its list, and
@@ -1661,19 +1711,46 @@ impl Gen6Profile {
                 .borrow_mut()
                 .focus(focus, "choice", heard);
         }
-        let process = self.apps.borrow().process;
-        if let Some(opening) = &self.opening
-            && let Some(process) = process
-            && self.apps.borrow().running.as_deref() == Some(opening.borrow().app())
-        {
-            let focus = phase(&*self.memory, "opening", || {
-                opening.borrow_mut().poll(process)
-            })?;
-            if let Some(focus) = focus {
-                self.announcements
-                    .borrow_mut()
-                    .focus(&focus, "opening", false);
+        if chosen.iter().any(|focus| focus.opened) {
+            self.after_forget.answered();
+        }
+        // X's opening draws its boy or girl and their looks as models, with no word.
+        if let Some(opening) = self.own.focus()? {
+            self.announcements
+                .borrow_mut()
+                .focus(&opening, "opening", false);
+        }
+        // A cursor source moved: the screen is polled now, once or each tick until its word is
+        // said (`Chase`).
+        let chase = phase(&*self.memory, "rows", || {
+            self.sources
+                .borrow_mut()
+                .moved(&|| self.cursors.borrow().windows())
+        })?;
+        if chase.any(Chase::ROW | Chase::DETAILS) {
+            self.chasing.set(rows::CHASE);
+        }
+        if chase.any(Chase::DETAILS) {
+            self.chasing_details.set(true);
+        }
+        let turned = chase.any(Chase::ONCE);
+        self.moving.set(self.moving.get() || turned);
+        self.waiting.set(chase.any(Chase::WAIT));
+        if (self.chasing.get() != 0 || turned) && !screen_polled {
+            let gathering = self.screen_announcer.borrow().gathering();
+            self.poll_screen()?;
+            let mut said = self.cursor_said.get();
+            if self.chasing_details.get() {
+                said = (said || gathering) && !self.screen_announcer.borrow().gathering();
             }
+            self.chasing.set(if said {
+                0
+            } else {
+                (self.chasing.get() - 1).max(0)
+            });
+            self.chasing_details
+                .set(self.chasing_details.get() && self.chasing.get() != 0);
+            screen_polled = true;
         }
         Ok(screen_polled)
     }
@@ -1686,22 +1763,17 @@ impl Gen6Profile {
     /// `poll_screen(hold, with_choices)`. Named apart from `poll_screen` because the runtime's
     /// `Profile::poll_screen` takes neither.
     pub fn poll_screen_with(&self, hold: bool, with_choices: bool) -> Result<()> {
-        // Set inside the phase, as Python's locals are.
-        let mut box_mode: Option<String> = None;
-        let mut slots: Option<String> = None;
-        let mut carried: Option<String> = None;
         let polled = phase(&*self.memory, "screen", || {
             // The field's layouts come back where they were when a menu screen closes, and a
             // layout found before it was built is taken in once it is.
             let revived = self.layouts.revive()?;
-            let mut put_away = self.views.borrow().put_away()?;
-            put_away.extend(summary::put_away(
-                &*self.memory,
-                &self.names,
-                &self.apps.borrow(),
-                &self.layouts,
-                &self.files,
-            )?);
+            let works_of: IndexMap<i64, i64> = self
+                .layouts
+                .works()
+                .into_iter()
+                .map(|(work, root)| (root, work))
+                .collect();
+            let put_away = self.sources.borrow_mut().put_away(&works_of)?;
             self.layouts.put_away(put_away);
             // The battle's layouts are built into a pool its message window leads to.
             let failed: RefCell<Option<Error>> = RefCell::new(None);
@@ -1727,124 +1799,109 @@ impl Gen6Profile {
                 Some(opponents) => opponents.borrow_mut().poll()?,
             };
             self.habitat.borrow_mut().poll(on_screen)?;
-            let in_townmap = self.apps.borrow().running.as_deref() == Some(townmap::APP);
-            let listed = self
-                .distribution_reader
-                .borrow_mut()
-                .poll(on_screen, in_townmap)?;
-            if let Some(standings) = &self.standings {
-                standings.borrow_mut().poll(on_screen)?;
-            }
+            let listed = self.own.after(on_screen)?;
             self.map_cursor.borrow_mut().poll()?;
-            box_mode = match &self.box_mode {
-                None => None,
-                Some(reader) => reader.borrow_mut().poll()?,
-            };
-            slots = match &self.registered {
-                None => None,
-                Some(reader) => reader.borrow_mut().poll(self.layouts.roots())?,
-            };
-            let running = self.apps.borrow().running.clone();
             let played = {
                 let mut navigator = self.navigator.borrow_mut();
                 let touch = navigator
                     .touch
                     .as_mut()
                     .expect("the gen 6 navigator is given touch targets");
-                self.subscreens.poll(running.as_deref(), touch)?
+                self.subscreens.poll(touch)?
             };
             let found = self.cursors.borrow_mut().poll(on_screen)?;
-            let cursors;
-            (carried, cursors) = self.bag_sort.borrow_mut().poll(found, on_screen);
-            Ok((screen, sides, party, listed, cursors, played))
+            let polled =
+                self.sources
+                    .borrow_mut()
+                    .poll(&screen, found, self.chasing.get() != 0, &|| {
+                        self.battle.borrow().shiny()
+                    })?;
+            Ok((screen, sides, party, listed, played, polled))
         })?;
-        let (screen, sides, party, listed, cursors, played) = polled;
+        let (screen, sides, party, listed, played, polled) = polled;
+        self.moving
+            .set(self.moving.get() || !polled.cursors.items.is_empty());
+        self.cursor_said.set(!polled.cursors.items.is_empty());
         for (logged, line, category) in &played {
             (self.log)(&format!("{logged}: {line}"));
             if let Some(category) = category {
                 self.speech.say(line, *category);
             }
         }
-        if let Some(box_mode) = &box_mode {
-            (self.log)(&format!("box mode: {box_mode}"));
-            self.speech.say(box_mode, Category::Menu);
-        }
-        if let Some(carried) = &carried {
-            (self.log)(&format!("bag sort: {carried}"));
-            self.speech.say(carried, Category::Menu);
-        }
-        if let Some(slots) = &slots {
-            (self.log)(&format!("registered items: {slots}"));
-            self.speech.say(slots, Category::Menu);
+        for (logged, line) in &polled.before {
+            (self.log)(&format!("{logged}: {line}"));
+            self.speech.say(line, Category::Menu);
         }
         let mut labels = self.lists.borrow().labels();
         labels.extend(self.announcements.borrow_mut().recent_labels());
         if with_choices {
             labels.extend(self.choices.borrow().labels());
         }
-        let mut texts: Vec<ScreenText> = Vec::new();
-        for text in &screen.texts {
-            if !self.battle.borrow().owns(text)?
-                && !self.habitat.borrow().owns(text)
-                && !self.distribution_reader.borrow().owns(text)
-            {
-                texts.push(text.clone());
-            }
+        let mut heard = self.claims.poll(&screen, &polled, &labels)?;
+        let mut cursors = polled.cursors;
+        let mut title = polled.title;
+        if self.after_forget.back() {
+            // Back from Move to forget, the Bag or the Move Reminder is built again as the player
+            // left it, under the game's question or its news of the move, and its opening is
+            // left unsaid: its stats, moves and pocket were read between "Give up trying to make
+            // Altaria remember a move?" and its YES (or_move_reminder, a player's log of the
+            // Bag). Its cursors still count as said for the chase.
+            heard.texts.retain(|text| text.changed || !text.with_layout);
+            cursors.items.retain(|item| !item.opened);
+            title = None;
         }
-        // The Distribution's icons are not gathered with the rest of their screen either: a
-        // rewrite reads again the groups it has met.
-        let heard: Vec<ScreenText> = screen
-            .on_screen
-            .iter()
-            .filter(|piece| !self.distribution_reader.borrow().owns(piece))
-            .cloned()
-            .collect();
+        let (cursors, heard) = self.sources.borrow().said(cursors, heard);
+        // O-Power's Active panel turns between its field and battle powers by itself, as the
+        // PSS's profile turns its counts (or_pss_o_power): the subscreens say where.
+        let heard = Heard {
+            turns: self.subscreens.turns(),
+            ..heard
+        };
         // A layout built again where it was is the one that was there, and a menu stays a menu:
         // the battle's move list, forgotten while it was gone, was read out whole the moment it
         // showed.
         let mut roots = self.layouts.roots();
         roots.extend(self.layouts.buried());
-        let subject = || summary::name(&*self.memory, &self.names, &self.apps.borrow());
+        let subject = || self.sources.borrow().subject();
         self.screen_announcer.borrow_mut().say(
-            &ScreenPoll {
-                texts,
-                on_screen: heard,
-                ..screen.clone()
-            },
+            &screen,
             &cursors,
-            &labels,
+            &heard,
             Some(&roots),
             Some(&subject),
+            Some(&polled.chosen),
+            title.as_deref(),
         )?;
-        // After the screen's words, which name the place first.
-        for line in &listed {
-            (self.log)(&format!("distribution: {line}"));
+        for (logged, line) in &polled.after {
+            (self.log)(&format!("{logged}: {line}"));
+            self.speech.say(line, Category::Screen);
+        }
+        // After the screen's words, which name the place first: the Pokémon Distribution's.
+        for (logged, line) in &listed {
+            (self.log)(&format!("{logged}: {line}"));
             self.speech.say(line, Category::Screen);
         }
         // A description after the screen's words, as it follows what it describes, and what is
         // only logged beside it: Tile Puzzle's picture. Read outside the screen's phase, which
         // would fetch its pages every poll after.
-        let running = self.apps.borrow().running.clone();
-        for (logged, line, category) in self.subscreens.describe(running.as_deref())? {
+        for (logged, line, category) in self.subscreens.describe()? {
             if category == Some(Category::Scene) {
                 self.announcements.borrow_mut().narrate(&line);
             } else if category.is_none() {
                 (self.log)(&format!("{logged}: {line}"));
             }
         }
-        if let Some(conditions) = &self.conditions {
-            // After the screen's words, and once a cursor's details are said, so they come last.
-            let under: Vec<String> = cursors
-                .under
-                .iter()
-                .flatten()
-                .map(|piece| piece.text.clone())
-                .collect();
-            let waiting = self.screen_announcer.borrow().gathering();
-            conditions
-                .borrow_mut()
-                .poll(&under, &screen.on_screen, &screen.settling, waiting)?;
-        }
+        // After the screen's words, and once a cursor's details are said, so they come last:
+        // ORAS's contest conditions.
+        let under: Vec<String> = cursors
+            .under
+            .iter()
+            .flatten()
+            .map(|piece| piece.text.clone())
+            .collect();
+        let waiting = self.screen_announcer.borrow().gathering();
+        self.own
+            .last(&under, &heard.heard, &screen.settling, waiting)?;
         if let Some(party) = party {
             (self.log)(&format!("battle party: {party}"));
             if !self.party_beeped {
@@ -1911,8 +1968,7 @@ impl Gen6Profile {
                     .touch
                     .as_mut()
                     .expect("the gen 6 navigator is given touch targets");
-                let running = self.apps.borrow().running.clone();
-                self.subscreens.press(&action, running.as_deref(), touch)?
+                self.subscreens.press(&action, touch)?
             };
             if !said.is_empty() {
                 (self.log)(&format!("key: {said}"));
@@ -1925,8 +1981,7 @@ impl Gen6Profile {
     /// The table of the keys file of the screen running now, where it has keys of its own:
     /// Berry Picker's (`Subscreens.context`).
     pub fn context(&self) -> Result<Option<&'static str>> {
-        self.subscreens
-            .context(self.apps.borrow().running.as_deref())
+        self.subscreens.context()
     }
 
     /// Play a footstep where the player's foot came down on silent ground, every tick: the
@@ -1966,11 +2021,8 @@ impl Gen6Profile {
                 self.cursors.borrow_mut().sample(&*self.memory)
             })?;
         }
-        let running = self.apps.borrow().running.clone();
-        if self.subscreens.ticking(running.as_deref()) {
-            phase(&*self.memory, "ticked", || {
-                self.subscreens.tick(running.as_deref())
-            })?;
+        if self.subscreens.ticking() {
+            phase(&*self.memory, "ticked", || self.subscreens.tick())?;
         }
         Ok(())
     }
@@ -1997,14 +2049,23 @@ impl Gen6Profile {
         if let Some(scenes) = &self.scenes {
             scenes.borrow_mut().poll(&mut self.narrate())?;
         }
-        if let Some((app, process)) = own_running(&self.apps, &self.own) {
+        if let Some((app, process)) = own_running(&self.apps, &self.own.apps()) {
             return phase(&*self.memory, app.name(), || app.poll(process));
         }
         let field = self.field();
         // `None` is the Python's `return` from inside the `with`.
         let polled = phase(&*self.memory, "field", || -> Result<Option<Field>> {
-            self.poll_dowsing()?;
-            let Some(mut at) = field.poll()? else {
+            let polled = field.poll()?;
+            // The field's voices, in this order: gen 6's own, the Dowsing Machine's lights, then
+            // the game's (`FieldReader.voices`), ORAS's decorating cursor. Each is asked even
+            // while nothing says where the player is, the lights needing two polls alike.
+            for voice in self.voices.iter().chain(field.voices.iter()) {
+                if let Some(said) = voice(polled.as_ref())? {
+                    (self.log)(&format!("field {}", said.logged));
+                    self.speech.say(&said.words, said.category);
+                }
+            }
+            let Some(mut at) = polled else {
                 return Ok(None);
             };
             let arrived = Some(at.zone) != self.zone.get();
@@ -2041,13 +2102,17 @@ impl Gen6Profile {
                     if let Some(tones) = &self.tone {
                         let (across, down) = FACING_TONES[now as usize];
                         // The sound thread not starting, raised to the field's poll in Python.
-                        let _ = tones.play(across, down);
+                        let _ = tones.play(across, down, triangle);
                     }
                 }
                 self.facing.set(facing);
             }
             self.navigator.borrow_mut().swept(&at)?;
-            self.arrive(at.zone)?;
+            if let Some((name, shown)) = self.places.arrived(at.zone)? {
+                self.screen_announcer
+                    .borrow_mut()
+                    .place(&name, shown.as_deref());
+            }
             // After the place's name, which a scene across Hoenn's towns follows town by town.
             if arrived && let Some(scenes) = &self.scenes {
                 scenes.borrow_mut().arrived(at.zone, &mut self.narrate())?;
@@ -2062,31 +2127,40 @@ impl Gen6Profile {
                         .stepped(at.zone, trigger, &mut self.narrate())?;
                 }
             }
-            self.poll_decorating(&at)?;
-            // A hidden Pokémon shows and goes between sweeps, so its record is read every poll.
-            let hiding = field.hidden(at.zone)?;
-            let key = hiding.as_ref().map(|hiding| (hiding.code, hiding.cell));
-            let words = field.hidden_words()?;
-            if words != *self.hidden_words.borrow() {
-                (self.log)(&format!(
-                    "field hidden record: {}",
-                    words.as_deref().unwrap_or("None")
-                ));
-                *self.hidden_words.borrow_mut() = words;
+            // A watched feature, as ORAS's DexNav's find, shows and goes between sweeps, so it is
+            // read every poll: its record logged as it changes, the field listed again as what is
+            // up does, and a find the player went looking for guided to as it first shows. The
+            // navigator knows whether touch mode is on.
+            let seen = field.watch(at.zone)?;
+            // `zip_longest(seen, self._seen, fillvalue=Sighting())`.
+            let pairs: Vec<(Sighting, Sighting)> = {
+                let was = self.seen.borrow();
+                (0..seen.len().max(was.len()))
+                    .map(|i| {
+                        (
+                            seen.get(i).cloned().unwrap_or_default(),
+                            was.get(i).cloned().unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            };
+            for (now, was) in &pairs {
+                if now.record != was.record {
+                    (self.log)(&format!(
+                        "field {}",
+                        now.record.as_deref().unwrap_or("None")
+                    ));
+                }
             }
-            // Found by a search, or by the detector with the DexNav open: never one it turns up
-            // while the AreaNav is, "I'm looking for the youngster there, not a random Poochyena!"
-            // (2026-10-06 and 07). The navigator knows whether touch mode is on.
-            let found = field.hiding();
-            let appeared = hiding.is_some()
-                && self.hiding.get().is_none()
-                && found
-                    .as_ref()
-                    .is_some_and(|found| found.searched || found.on_dexnav);
-            if key != self.hiding.get() {
-                self.hiding.set(key);
+            let finds: Vec<(Interactable, bool)> = pairs
+                .iter()
+                .filter(|(now, was)| now.find.is_some() && was.up.is_none())
+                .filter_map(|(now, _)| now.find.clone().map(|find| (find, now.searched)))
+                .collect();
+            if pairs.iter().any(|(now, was)| now.up != was.up) {
                 self.relist.set(true);
             }
+            *self.seen.borrow_mut() = seen;
             if !self.relist.get()
                 && let Some(listed) = &*self.listed.borrow()
                 && listed.0 == at.zone
@@ -2094,13 +2168,8 @@ impl Gen6Profile {
                 return Ok(None);
             }
             at = field.interactables(&at)?;
-            if appeared
-                && let Some(hiding) = &hiding
-                && let Some(found) = &found
-            {
-                self.navigator
-                    .borrow_mut()
-                    .found(&at, hiding, found.searched)?;
+            for (find, searched) in &finds {
+                self.navigator.borrow_mut().found(&at, find, *searched)?;
             }
             // Which chunks the edges were narrowed by, for the log: the blocks come and go
             // with the map, and a border listed whole is a border no chunk covers.
@@ -2189,81 +2258,6 @@ impl Gen6Profile {
         Ok(())
     }
 
-    /// Say what the Dowsing Machine's lights show as it changes: three small reads a field
-    /// poll, and nothing while no field runs.
-    fn poll_dowsing(&self) -> Result<()> {
-        let (process, running) = {
-            let apps = self.apps.borrow();
-            (apps.process, apps.running.clone())
-        };
-        let (Some(dowsing), Some(process)) = (&self.dowsing, process) else {
-            return Ok(());
-        };
-        if running.as_deref() != Some(FIELD) {
-            return Ok(());
-        }
-        let said = dowsing.borrow_mut().poll(process)?;
-        if let Some(said) = said {
-            (self.log)(&format!("field {said}"));
-            self.speech.say(&said, Category::Screen);
-        }
-        Ok(())
-    }
-
-    /// Say what the Secret Base's decorating cursor is on and where, each time it moves or
-    /// what is there changes: a desk set down under it is said as it lands.
-    fn poll_decorating(&self, r#where: &Field) -> Result<()> {
-        let on = self.field().decorating(r#where)?;
-        if on == *self.decorating.borrow() {
-            return Ok(());
-        }
-        *self.decorating.borrow_mut() = on.clone();
-        if let Some((cell, words)) = on {
-            let said = format!("{words}, {}", bearing(r#where.cell, cell));
-            (self.log)(&format!("field cursor: {said}"));
-            self.speech.say(&said, Category::Menu);
-        }
-        Ok(())
-    }
-
-    /// Say where the player is when the place changes, not the zone: a town and every
-    /// building in it share a place, so walking out of a house arrives nowhere, as the game has
-    /// it (spike 87). The name comes from RAM's index and the ROM's words, ahead of AreaNav's.
-    ///
-    /// A part of a place in parts is said too as the player walks into it, every time, from the
-    /// next part or from another place, "Safari Zone Northwest": the confirmation they have
-    /// moved that the game, its zones all one place, never gives (ADR-0042). Into a house of the
-    /// place and back out into the part it stands in, nothing is said.
-    fn arrive(&self, zone: i64) -> Result<()> {
-        let text = &self.text;
-        if !text.loaded() {
-            return Ok(());
-        }
-        let index = self.field().zones.place_index(zone)?;
-        let Some(index) = index else {
-            return Ok(());
-        };
-        let name = text.place(index);
-        let part = name.as_deref().and_then(|name| part(zone, name));
-        if part.is_some() && part != *self.part.borrow() {
-            self.place.set(Some(index));
-            *self.part.borrow_mut() = part.clone();
-            self.screen_announcer
-                .borrow_mut()
-                .place(part.as_deref().unwrap_or_default(), name.as_deref());
-            return Ok(());
-        }
-        if Some(index) == self.place.get() {
-            return Ok(());
-        }
-        self.place.set(Some(index));
-        *self.part.borrow_mut() = part;
-        if let Some(name) = name {
-            self.screen_announcer.borrow_mut().place(&name, None);
-        }
-        Ok(())
-    }
-
     /// The layout handles of the message windows read, where they lead out of the heap.
     ///
     /// Only pools out of the heap are read this way. The heap's layouts wait for the sweep, which
@@ -2297,57 +2291,42 @@ impl Gen6Profile {
         })
     }
 
-    /// Find the layout files of every layout tracked since the last look, in its own archive.
-    ///
-    /// Read outside any phase, since each archive is read once.
+    /// Find the layout files of every layout tracked since the last look, outside any phase,
+    /// since each archive is read once (`LayoutFiles.read_archives`).
     fn read_archives(&self) -> Result<()> {
-        let mut walked: HashSet<i64> = HashSet::new();
-        for (work, root) in self.layouts.works() {
-            if self.archived.borrow().contains(&(work, root)) {
-                continue;
-            }
-            self.archived.borrow_mut().insert((work, root));
-            let resource = u32(&self.memory.read(work + lyt::WORK_RESOURCE, 4)?, 0)?;
-            if !in_a_heap(resource) || walked.contains(&resource) {
-                continue;
-            }
-            walked.insert(resource);
-            let archive = u32(&self.memory.read(resource + lyt::RESOURCE_ARCHIVE, 4)?, 0)?;
-            if in_a_heap(archive) {
-                self.files.add_archive(archive)?;
-            }
-            for step in [lyt::RESOURCE_SIZE, -lyt::RESOURCE_SIZE] {
-                for count in 1..lyt::MAX_RESOURCES {
-                    let beside = resource + step * count;
-                    let head = self.memory.read(beside, lyt::RESOURCE_ACCESSOR + 4)?;
-                    let accessor = u32(&head, lyt::RESOURCE_ACCESSOR)?;
-                    if !in_a_heap(accessor)
-                        || self.names.of_object(accessor)?.as_deref() != Some(lyt::ACCESSOR_CLASS)
-                    {
-                        break;
-                    }
-                    walked.insert(beside);
-                    let archive = u32(&head, lyt::RESOURCE_ARCHIVE)?;
-                    if in_a_heap(archive) {
-                        self.files.add_archive(archive)?;
-                    }
-                }
-            }
-        }
-        Ok(())
+        self.files.read_archives(&self.layouts.works(), &self.names)
     }
 }
 
-/// `Gen6Profile._process_of`: where `app`'s process begins while it is the app running, else
-/// None: one read of the manager says, from the moment it starts, where a sweep found it seconds
-/// on.
-fn process_of(apps: &RefCell<RunningApp>, app: &str) -> Option<i64> {
-    let apps = apps.borrow();
-    if apps.running.as_deref() == Some(app) {
-        apps.process
-    } else {
-        None
-    }
+/// `Gen6Profile._pane_named`: the file a word's layout was built from and its pane's name there,
+/// or None where the file is not known: by the layout's tree as last walked, reading nothing.
+fn pane_named(
+    layouts: &Layouts,
+    files: &LayoutFiles,
+    piece: &ScreenText,
+) -> Option<(String, String)> {
+    let names = layouts.pane_names(piece.root);
+    let file = files.matching(&names)?;
+    let name = layouts
+        .tree(piece.root)
+        .keys()
+        .zip(&names)
+        .find(|(pane, _)| **pane == piece.r#box)
+        .map_or(String::new(), |(_, name)| name.clone());
+    Some((file.name.clone(), name))
+}
+
+/// `Gen6Profile._field_process`: the field's process while the field runs, None otherwise: what
+/// the Dowsing Machine's lights are read through.
+fn field_process(apps: Rc<RefCell<RunningApp>>) -> Rc<dyn Fn() -> Option<i64>> {
+    Rc::new(move || {
+        let apps = apps.borrow();
+        if apps.running.as_deref() == Some(FIELD) {
+            apps.process
+        } else {
+            None
+        }
+    })
 }
 
 /// `Gen6Profile._own_running`: the game's own app running now, and its process, or None.
@@ -2361,6 +2340,53 @@ fn own_running(
         .iter()
         .find(|app| apps.running.as_deref() == Some(app.app()))?;
     Some((app.clone(), process?))
+}
+
+/// Back from Move to forget: the pages the game has said since Move to forget gave way to the
+/// screen it was opened from, the Bag or the Move Reminder, while that screen opening again is
+/// left unsaid (`Gen6Profile.poll_screen`). The question or the news of the move is the first
+/// page, and a page after it is said once the screen behind is up; so is a list or a choice
+/// opening, the player's to answer.
+#[derive(Default)]
+pub(crate) struct AfterForget {
+    /// The pages said since, or None when not back from Move to forget.
+    pages: Cell<Option<i64>>,
+}
+
+impl AfterForget {
+    /// Is the screen Move to forget was opened from opening again?
+    pub(crate) fn back(&self) -> bool {
+        self.pages.get().is_some()
+    }
+
+    /// Another app has started after `was`.
+    pub(crate) fn started(&self, was: Option<&str>, started: &str) {
+        if was == Some(rows::FORGET) && started != FIELD {
+            self.pages.set(Some(0));
+        } else if started == FIELD || started == rows::FORGET {
+            self.pages.set(None);
+        }
+    }
+
+    /// The dialogue reader has read these.
+    pub(crate) fn paged(&self, shown: &[Shown]) {
+        if let Some(pages) = self.pages.get() {
+            let pages = pages
+                + shown
+                    .iter()
+                    .filter(|page| matches!(page, Shown::Page(_)))
+                    .count() as i64;
+            self.pages.set(Some(pages));
+            if pages > 1 {
+                self.pages.set(None);
+            }
+        }
+    }
+
+    /// A list or a choice has opened: the answer is the player's, and the screen is up.
+    pub(crate) fn answered(&self) {
+        self.pages.set(None);
+    }
 }
 
 /// What the navigator reads the map through: what one of the game's own apps lists while it
@@ -2457,27 +2483,12 @@ fn line_of(text: Rc<GameText>) -> Lines {
 /// the player's own save keeps for the credits' moment (spike 222), None where it keeps none;
 /// `yours`, the nickname the player gave that Pokémon, None where they gave none or no longer
 /// have it; `sprite`, what a speaker drawn as it is called.
-fn recall(
-    named: Rc<Names>,
-    memories: Option<Rc<dyn MemoriesReader>>,
-    text: Rc<GameText>,
-) -> Recall {
+fn recall(named: Rc<Names>, own: Rc<dyn Own>) -> Recall {
     Rc::new(move |kind: &str, number: i64| {
         if kind == "sprite" {
             return Ok(named.sprite(number));
         }
-        let Some(memories) = &memories else {
-            return Ok(None);
-        };
-        if kind == "yours" {
-            return memories.nickname(number);
-        }
-        let found = if kind == "memory" {
-            memories.pokemon(number)?
-        } else {
-            None
-        };
-        Ok(found.and_then(|(species, form)| text.pokemon(species, form)))
+        own.recall(kind, number)
     })
 }
 
@@ -2517,169 +2528,6 @@ fn game_word(text: &GameText, character: i64) -> Option<String> {
     text.character(character)
 }
 
-/// What the game calls a slot on a map: the building behind a door in from outdoors,
-/// where the ROM's own tables pair the two (spike 86). Only a warp's slot is a door's: a sign
-/// is numbered in a table of its own. A warp into one of X's gates is the gate and the place
-/// beyond it, "Lumiose Gate to Route 4": Lumiose's five gates are all "Lumiose Gate".
-/// A thing the player takes an item at is that item, by its record
-/// (`Game.items_at`): Route 111's Root Fossil and Claw Fossil.
-pub(crate) fn game_place(
-    text: &GameText,
-    items_at: &IndexMap<(i64, i64), i64>,
-    player: Option<&(bool, String)>,
-    zone: i64,
-    slot: i64,
-) -> Option<String> {
-    if source_kind(slot) == MODEL_SOURCE {
-        let item = items_at.get(&(zone, source_number(slot)));
-        let items = &text.items;
-        return match item {
-            Some(&item) if item < items.len() as i64 => {
-                Some(items[item as usize].clone()).filter(|name| !name.is_empty())
-            }
-            _ => None,
-        };
-    }
-    if source_kind(slot) != WARP_SOURCE {
-        return None;
-    }
-    if let Some((gate, beyond)) = text.gate(zone, source_number(slot)) {
-        return Some(own("leads-to", &[("thing", &gate), ("place", &beyond)]));
-    }
-    if let Some((girl, name)) = player
-        && let Some(home) = text.home(zone, source_number(slot), *girl, name)
-    {
-        return Some(home);
-    }
-    text.door(zone, source_number(slot))
-}
-
-/// Whether a slot on a map is a sign that says only the name of a door there
-/// (`plates.door_signs`).
-fn door_sign_of(text: Rc<GameText>) -> DoorSign {
-    Rc::new(move |zone, slot| {
-        source_kind(slot) == FURNITURE_SOURCE
-            && text.door_signs.contains(&(zone, source_number(slot)))
-    })
-}
-
-/// What the game calls the place an exit from `here` into `there` arrives in, or None when
-/// it is the place the player is in already.
-///
-/// A place, not a zone, for the reason `arrive` gives: Littleroot and every house in it are
-/// one place, so the door of a house leads nowhere new and says nothing more, while the gap
-/// at the top of the town leads onto Route 101 and says so. Both
-/// indices are the zone table's in RAM and the words the ROM's, as for arriving.
-///
-/// The other zone of the player's own matrix is said all the same: Route 119 is two zones
-/// the game calls by one name, and the edge between them was the only exit said bare, "edge"
-/// (spike 159). And an exit into a part of a place in parts says the
-/// part, from anywhere: the way out of the Weather Institute, "way out to Northern Route 119"
-/// (ADR-0042).
-fn leads_to_of(text: Rc<GameText>, field: Rc<RefCell<Rc<FieldReader>>>) -> LeadsTo {
-    Rc::new(move |here, there| {
-        if !text.loaded() {
-            return Ok(None);
-        }
-        let field = field.borrow().clone();
-        let (ours, theirs) = (
-            field.zones.place_index(here)?,
-            field.zones.place_index(there)?,
-        );
-        let (Some(ours), Some(theirs)) = (ours, theirs) else {
-            return Ok(None);
-        };
-        let place = text.place(theirs);
-        if let Some(name) = &place
-            && there != here
-            && let Some(part) = part(there, name)
-        {
-            return Ok(Some(part));
-        }
-        if ours == theirs && !field.zones.one_matrix(here, there)? {
-            return Ok(None);
-        }
-        Ok(place)
-    })
-}
-
-/// What the game calls the place `zone` is in, or the part of it where it is a place in
-/// parts, "Southern Route 119" (ADR-0042); None where not known.
-fn place_of(text: Rc<GameText>, field: Rc<RefCell<Rc<FieldReader>>>) -> Place {
-    Rc::new(move |zone| {
-        let field = field.borrow().clone();
-        let index = field.zones.place_index(zone)?;
-        let place = match index {
-            Some(index) if text.loaded() => text.place(index),
-            _ => None,
-        };
-        Ok(place.map(|place| {
-            part(zone, &place)
-                .filter(|part| !part.is_empty())
-                .unwrap_or(place)
-        }))
-    })
-}
-
-/// The part of the player's place in parts `item` stands in, where it is another part than the
-/// player's `zone` and has a name: said after its bearing (ADR-0042). None for an exit into that
-/// part, which says it already, and for anything of the player's own part.
-fn part_of(text: Rc<GameText>, field: Rc<RefCell<Rc<FieldReader>>>) -> Part {
-    Rc::new(move |item: &Interactable, zone: i64| {
-        let field = field.borrow().clone();
-        let there = field.zone_at(item.cell)?;
-        let Some(there) = there else {
-            return Ok(None);
-        };
-        if there == zone
-            || item.zone == Some(there)
-            || !field.parts(zone).contains(&there)
-            || !text.loaded()
-        {
-            return Ok(None);
-        }
-        let index = field.zones.place_of(there)?;
-        let place = index.and_then(|index| text.place(index));
-        Ok(place.and_then(|place| part(there, &place)))
-    })
-}
-
-/// What pa3ds calls `zone` as a part of a place in parts, the game's `place` in it, "Southern
-/// Route 119"; None for a zone that is no part (ADR-0042, the game's `zones.ftl`).
-fn part(zone: i64, place: &str) -> Option<String> {
-    current().get(&format!("part-{zone:#x}"), &[("place", &place)])
-}
-
-/// The street of Lumiose's a warp between two of its zones comes out on, in the game's
-/// own words (spike 107): its zones are all "Lumiose City", so the place says nothing.
-fn street_of(text: Rc<GameText>) -> Street {
-    Rc::new(move |zone, slot| {
-        if source_kind(slot) != WARP_SOURCE {
-            return Ok(None);
-        }
-        Ok(text.street(zone, source_number(slot)))
-    })
-}
-
-/// Touch mode's sound for picking up a drag, with True, and letting go of it, the PC Box's
-/// (`PICK_SOUND`); None where either is missing, and the drag is said in words.
-pub fn dragged(sounds: Option<Rc<Clips>>) -> Option<Rc<dyn Fn(bool)>> {
-    let sounds = sounds?;
-    let names = sounds.names();
-    if !(names.contains(PICK_SOUND) && names.contains(DROP_SOUND)) {
-        return None;
-    }
-    Some(Rc::new(move |up: bool| {
-        // The sound thread not starting, raised to the key's handler in Python.
-        let _ = sounds.play(if up { PICK_SOUND } else { DROP_SOUND });
-    }))
-}
-
-/// Is this in the heap or the linear heap, where a work's resource and archive have been?
-fn in_a_heap(address: i64) -> bool {
-    within(HEAP_SPAN, address) || within(LINEAR_SPAN, address)
-}
-
 impl Profile for Gen6Profile {
     fn track(&self, found: &Found) -> Result<()> {
         Gen6Profile::track(self, found)
@@ -2697,8 +2545,8 @@ impl Profile for Gen6Profile {
         Gen6Profile::poll_dialogue(self)
     }
 
-    fn poll_menus(&self, discovery: &mut Discovery) -> Result<bool> {
-        Gen6Profile::poll_menus(self, discovery)
+    fn poll_menus(&self) -> Result<bool> {
+        Gen6Profile::poll_menus(self)
     }
 
     fn poll_screen(&self) -> Result<()> {
@@ -2737,7 +2585,7 @@ impl Profile for Gen6Profile {
         Gen6Profile::sweep_wanted(self)
     }
 
-    fn sweep_held(&self) -> bool {
-        Gen6Profile::sweep_held(self)
+    fn sweep_held(&self, now: f64) -> bool {
+        Gen6Profile::sweep_held(self, now)
     }
 }

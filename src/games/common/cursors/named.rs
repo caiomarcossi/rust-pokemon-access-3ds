@@ -41,9 +41,8 @@ use crate::games::common::cursors::shared::{
     CursorItem, Panes, Rect, Said, Where, beside, centre, class_of, framed, near, place_of,
 };
 use crate::games::common::layout::Layouts;
-use crate::games::common::screen::{
-    SCREEN_HALF_HEIGHT, SCREEN_HALF_WIDTH, ScreenText, distinct, in_rows,
-};
+use crate::games::common::screen::{SCREEN_HALF_HEIGHT, SCREEN_HALF_WIDTH, ScreenText};
+use crate::games::common::screen_order::{distinct, in_rows};
 use crate::games::common::{lyt, slots};
 use crate::py::{PySet, Result};
 
@@ -198,10 +197,10 @@ impl ListCursors {
             if missed > 1 {
                 self.listing.shift_remove(&cursor);
                 self.listing_missed.shift_remove(&cursor);
-                self.said.steady.borrow_mut().shift_remove(&cursor);
+                self.said.unsteady(cursor);
                 self.over.remove(&cursor);
                 for group in self.slot_groups.shift_remove(&cursor).unwrap_or_default() {
-                    self.said.steady.borrow_mut().shift_remove(&group);
+                    self.said.unsteady(group);
                     self.said.forget(group);
                 }
                 self.said.forget(cursor);
@@ -278,20 +277,43 @@ impl ListCursors {
                 let panel = placement.map_or(0, |placement| placement.panel);
                 inside = distinct(in_rows(beside(on_screen, &rect, root, panel)));
             }
-            let (mut at_slot, mut alone, mut reporter) = (false, false, holder);
-            if inside.is_empty()
+            let (mut at_slot, mut alone, mut reporter, mut heading) = (false, false, holder, false);
+            // Where the game says which slot the PC Box's pointer is going to (`Panes.slot`), a
+            // slot of the box or the party is said as soon as it says it, the pointer still over
+            // the name bar's words or gliding there; so are the name bar and "change box".
+            let index = match &self.panes.slot {
+                Some(slot) if walks => slot()?,
+                _ => None,
+            };
+            let mut target = match index {
+                Some(index) if shown_roots.contains(&root) => {
+                    slots::nth(&self.layouts, root, index)?
+                }
+                _ => None,
+            };
+            let bar = match (index, &self.panes.files) {
+                (Some(index), Some(files)) if target.is_none() && shown_roots.contains(&root) => {
+                    slots::bar(&self.layouts, files, root, index, on_screen, rect.top)?
+                }
+                _ => None,
+            };
+            if let Some(bar) = &bar {
+                target = Some(bar.0);
+            }
+            if (inside.is_empty() || target.is_some())
                 && walks
                 && let Some(files) = self.panes.files.clone()
             {
                 // The PC Box's pointer over its grid of Pokémon and its party, where a slot holds
-                // an icon and no words: said by where it is (spike 129).
+                // an icon and no words: said by where it is (spike 129), or by the slot the game
+                // names.
                 let file = files.matching(&self.layouts.pane_names(root));
                 let (x, y) = ((rect.left + rect.right) / 2.0, (rect.low + rect.high) / 2.0);
                 // With its layout's words all hidden, as under the Box's box list, a cursor looks
                 // only for another layout's button: the list's folders read as the Box's slots,
                 // "row 2, column 1, empty", and left the box's name above them unsaid (movie12).
-                let mut found = if !shown_roots.contains(&root) {
-                    None
+                let mut found = if bar.is_some() || !shown_roots.contains(&root) {
+                    bar
                 } else {
                     slots::slot(
                         &self.layouts,
@@ -301,11 +323,15 @@ impl ListCursors {
                         y,
                         on_screen,
                         self.panes.occupant.as_ref(),
+                        target,
+                        (self.panes.named)(),
                     )?
                 };
                 if found.as_ref().is_none_or(|found| found.1.is_empty()) {
                     found = slots::button(&self.layouts, &files, root, x, y, rect.top)?;
                 }
+                heading =
+                    target.is_some() && found.as_ref().is_some_and(|found| Some(found.0) == target);
                 if let Some((touch, said, was_alone)) = found {
                     alone = was_alone;
                     inside = vec![ScreenText {
@@ -319,14 +345,13 @@ impl ListCursors {
                     self.slot_groups.entry(holder).or_default();
                     // The same pointer going on from the party to the box has moved, and brings
                     // the summary of what it moved to, where an item opening brings none.
-                    let mut held = self.said.said.borrow_mut();
-                    if !held.contains_key(&reporter)
-                        && (held.contains_key(&holder)
+                    if !self.said.contains(reporter)
+                        && (self.said.contains(holder)
                             || self.slot_groups[&holder]
                                 .iter()
-                                .any(|group| held.contains_key(group)))
+                                .any(|&group| self.said.contains(group)))
                     {
-                        held.insert(reporter, (Vec::new(), Where::Nothing));
+                        self.said.restart(reporter);
                     }
                     self.slot_groups.entry(holder).or_default().insert(reporter);
                 }
@@ -339,11 +364,10 @@ impl ListCursors {
             }
             others.remove(&reporter);
             for other in others {
-                let mut held = self.said.said.borrow_mut();
-                if held.contains_key(&other) {
-                    held.insert(other, (Vec::new(), Where::Nothing));
+                if self.said.contains(other) {
+                    self.said.restart(other);
                 }
-                self.said.steady.borrow_mut().shift_remove(&other);
+                self.said.unsteady(other);
             }
             // A button's cursor walks a grid of buttons alike, the contest's two columns of moves.
             // A cursor carrying its own words walks no list of its layout: taken for one, the
@@ -371,23 +395,43 @@ impl ListCursors {
                         .collect(),
                 ),
             );
-            let at = place_of(&rect)?;
-            if rows.len() > 1 || at_slot {
+            // A slot is its touch area, wherever the cursor is on its way to it: taken by the
+            // cursor's place, the slot it was leaving was said again as the game named the name
+            // bar (or_pc_organize).
+            let at = match inside.first() {
+                Some(first) if at_slot => Where::Pane(first.r#box),
+                _ => place_of(&rect)?,
+            };
+            let held = rows.len() > 1 || at_slot;
+            if held {
                 self.sampled.add(holder);
-                // The PC Box's cursor glides from row to row and slot to slot over several frames,
-                // through each one's own place, and a poll on the way said the rows it was leaving
-                // and passing (or/movie6_pc, 2026-09-27): what it is over is said once it is at
-                // rest, as the ticks between polls say (`sample`).
-                if !self.at_rest(holder, centre(&rect)) {
-                    self.moving.insert(holder);
-                    continue;
-                }
-                let held = self.said.said.borrow().get(&reporter).map(|said| said.1);
-                if held == Some(at) {
+            }
+            // The PC Box's cursor glides from row to row and slot to slot over several frames,
+            // through each one's own place, and a poll on the way said the rows it was leaving
+            // and passing (or/movie6_pc, 2026-09-27): what it is over is said once it is at rest,
+            // as the ticks between polls say (`sample`), but for a slot or bar the game named.
+            // Where the game names a place not found, whatever the pointer passes waits too:
+            // leaving the name bar it said the box's name again (or_pc_organize).
+            if !heading && (held || index.is_some()) && !self.at_rest(holder, centre(&rect)) {
+                self.moving.insert(holder);
+                continue;
+            }
+            if held {
+                let said = self.said.last(reporter).map(|said| said.1);
+                if heading || said == Some(at) {
                     // Words rewritten under a cursor that has not moved: a Secret Base's list
                     // writes the next list's words into its rows a poll before it hides the last
-                    // one's, and the category and the item were said together (spike 154).
+                    // one's, and the category and the item were said together (spike 154). And a
+                    // slot the game names, read as it moves the icons: carrying Lucario, Party 3
+                    // was said once without Greninja, who was in it (x_pc_boxes).
+                    let words: Vec<String> =
+                        inside.iter().map(|piece| piece.text.clone()).collect();
                     self.said.report_steady(reporter, inside, items, at, alone);
+                    if heading && self.said.last(reporter) != Some((words, at)) {
+                        // Not said yet: still on its way, so that what the screen changes
+                        // meanwhile is held for the slot (`ScreenAnnouncer`).
+                        self.moving.insert(holder);
+                    }
                 } else {
                     self.said.report(reporter, inside, items, at, alone);
                 }

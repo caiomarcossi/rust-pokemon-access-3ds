@@ -16,7 +16,8 @@ use crate::games::common::cursors::shared::{
 use crate::games::common::layout::Layouts;
 use crate::games::common::lyt;
 use crate::games::common::pictures::{EMPTY, MOVE};
-use crate::games::common::screen::{ScreenText, distinct, in_rows};
+use crate::games::common::screen::ScreenText;
+use crate::games::common::screen_order::{distinct, in_rows};
 use crate::py::{self, Error, Result};
 
 /// The battle's cursors: a small picture alone in a layout, placed on a pane of its button.
@@ -28,6 +29,8 @@ pub struct PictureCursors {
     spots: IndexMap<i64, Spot>,
     /// Cursor picture -> polls in a row it has not been found on a pane.
     missed: IndexMap<i64, i64>,
+    /// Cursor picture -> the worded button it stayed on as that went (`_held`).
+    holding: IndexMap<i64, Spot>,
 }
 
 impl PictureCursors {
@@ -38,6 +41,7 @@ impl PictureCursors {
             said,
             spots: IndexMap::new(),
             missed: IndexMap::new(),
+            holding: IndexMap::new(),
         }
     }
 
@@ -58,10 +62,12 @@ impl PictureCursors {
         for marker in gone {
             self.spots.shift_remove(&marker);
             self.missed.shift_remove(&marker);
+            self.holding.shift_remove(&marker);
             self.said.forget(marker);
         }
         for (&marker, &top) in &markers {
-            let Some(spot) = self.spot(marker, top)? else {
+            let last = self.spots.get(&marker).copied();
+            let Some(spot) = self.spot(marker, top, on_screen)? else {
                 // A pane read mid-update can sit 1,000 units off for one poll (spike 50): a
                 // cursor lost for one poll is not taken for one gone, and said again.
                 let missed = self.missed.get(&marker).copied().unwrap_or(0) + 1;
@@ -72,11 +78,34 @@ impl PictureCursors {
                 continue;
             };
             self.missed.insert(marker, 0);
-            let item = self.item(&spot, top, on_screen)?;
-            self.said
-                .report(marker, item, items, Where::Pane(spot.anchor), false);
+            if !self.held(marker, &spot, last) {
+                let item = self.item(&spot, top, on_screen)?;
+                self.said
+                    .report(marker, item, items, Where::Pane(spot.anchor), false);
+            }
         }
         Ok(markers)
+    }
+
+    /// Whether a cursor is kept unsaid on a button of no words found under it where a worded
+    /// one of another layout went, until it moves or finds words. Answered, X's forfeit
+    /// question went from over the command menu, and the cursor left on YES was said "poke" on
+    /// the menu's button there, a poll before it moved back to RUN, or as the last word before
+    /// the match was forfeited (the PSS's multiplayer).
+    fn held(&mut self, marker: i64, spot: &Spot, last: Option<Spot>) -> bool {
+        let held = self.holding.get(&marker).copied().or(last);
+        let Some(held) = held.filter(|held| {
+            !spot.worded
+                && held.worded
+                && held.root != spot.root
+                && near(held.x, spot.x)
+                && near(held.y, spot.y)
+        }) else {
+            self.holding.shift_remove(&marker);
+            return false;
+        };
+        self.holding.insert(marker, held);
+        true
     }
 
     /// Cursor picture -> on the top screen, for every small picture alone in a layout shown.
@@ -123,7 +152,7 @@ impl PictureCursors {
     }
 
     /// The pane the cursor picture sits on, or None. Searched again only when it moved.
-    fn spot(&mut self, marker: i64, top: bool) -> Result<Option<Spot>> {
+    fn spot(&mut self, marker: i64, top: bool, on_screen: &[ScreenText]) -> Result<Option<Spot>> {
         let shape = self.layouts.shape;
         let head = self.layouts.pane(marker)?;
         let (x, y) = (f32(&head, shape.x)?, f32(&head, shape.y)?);
@@ -141,6 +170,7 @@ impl PictureCursors {
             }
         }
         let marker_root = u32(&head, lyt::PARENT)?;
+        let mut found: Vec<Spot> = Vec::new();
         for root in self.layouts.roots() {
             if root == marker_root {
                 continue;
@@ -159,19 +189,53 @@ impl PictureCursors {
                 }
                 let pane_placement = self.layouts.placement(pane)?;
                 if pane_placement.is_some_and(|placement| placement.shown) {
-                    let spot = Spot {
+                    found.push(Spot {
                         x,
                         y,
                         anchor: pane,
                         root,
-                    };
-                    self.spots.insert(marker, spot);
-                    return Ok(Some(spot));
+                        worded: false,
+                    });
+                    break;
                 }
             }
         }
-        self.spots.shift_remove(&marker);
-        Ok(None)
+        if found.is_empty() {
+            self.spots.shift_remove(&marker);
+            return Ok(None);
+        }
+        // Of two layouts with a button's pane at the spot, the one whose button has words: X's
+        // forfeit question writes YES over the command menu, whose button there draws an icon, and
+        // the cursor on YES was said "poke" whenever the menu came first (the PSS's multiplayer).
+        // Taking the layout drawn over instead flipped the move-learning screen's return between
+        // two layouts as they were taken in again, its details said again at each.
+        let mut worded: Option<Spot> = None;
+        for &spot in &found {
+            if self.worded(&spot, on_screen)? {
+                worded = Some(spot);
+                break;
+            }
+        }
+        let taken = match worded {
+            None => found[0],
+            Some(worded) => Spot {
+                worded: true,
+                ..worded
+            },
+        };
+        self.spots.insert(marker, taken);
+        Ok(Some(taken))
+    }
+
+    /// Whether the button a spot belongs to has words of its own on screen.
+    fn worded(&self, spot: &Spot, on_screen: &[ScreenText]) -> Result<bool> {
+        let group = u32(&self.layouts.pane(spot.anchor)?, lyt::PARENT)?;
+        for p in on_screen {
+            if p.text.chars().any(py::is_alnum) && self.panes.below(p.r#box, group)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The item a cursor picture's pane belongs to: the words under its group, or the words

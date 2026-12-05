@@ -7,9 +7,10 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 
+use crate::core::cro;
 use crate::core::discovery::{CODE_SPAN, Walk};
 use crate::core::heaps::{Block, Heaps};
-use crate::core::memory::{Cache, ExactCache, Memory};
+use crate::core::memory::{Cache, ExactCache, Memory, RpcMemory};
 use crate::core::names::Names;
 use crate::core::rpc::Rpc;
 use crate::core::rtti::ClassNames;
@@ -20,32 +21,50 @@ use crate::games::common::scenes;
 use crate::games::common::session::{Profile, Session, Setup};
 use crate::games::sm::gametext::SunGameText;
 use crate::games::sm::heaps::Blocks;
-use crate::games::sm::profile::{Options, REQUIRED, SunProfile, heap_classes};
+use crate::games::sm::profile::{Options, REQUIRED, STAT_NAMES, SunProfile, heap_classes};
 use crate::games::sm::text::SunText;
 use crate::games::sm::walls::SunWalls;
 use crate::games::sm::zones::SunZones;
-use crate::games::sm::{apps, field, heaps, langselect, lyt};
+use crate::games::sm::{SunMoon, apps, field, heaps, langselect, lyt, savedata, shop, summary};
 use crate::py::{PySet, Result};
+
+/// The RomFS file where the executable names what it exports (`pa3ds.core.cro`).
+pub const CRS: &str = "static.crs";
 
 /// Sun, read to the byte, never a page around what is asked for: in Sun the byte after an
 /// object may be the GPU's, and reading that took the emulator down (`games.sm.heaps`). A poll's
 /// reads are fetched together at the next poll of its kind, kept to the small blocks that may be
 /// read now.
-pub fn start(rpc: Rc<dyn Rpc>, speech: Rc<Speech>, setup: Setup) -> Result<Session> {
-    let setup = if setup.tables.ui.language.is_empty() {
-        setup
+pub fn start(
+    game: &SunMoon,
+    rpc: Rc<dyn Rpc>,
+    speech: Rc<Speech>,
+    setup: Setup,
+) -> Result<Session> {
+    // The game's words are the save's language's, and pa3ds's own the setting's where it names
+    // one (ADR-0040), as in gen 6, now that the save is read (`savedata`).
+    let language = if setup.tables.ui.language.is_empty() {
+        &setup.language
     } else {
-        Setup {
-            language: setup.tables.ui.language.clone(),
-            ..setup
-        }
+        &setup.tables.ui.language
     };
     words::r#use(Some(Rc::new(Words::new(
-        &setup.language,
+        language,
         Some(&field::names()),
         IndexMap::new(),
         setup.log.clone(),
     )?)));
+    let exports = setup.words(
+        |image, _language| cro::exports(&image.read(CRS)?),
+        "the save's language is not read",
+    )?;
+    let raw: Rc<dyn Memory> = Rc::new(RpcMemory::new(rpc.clone()));
+    let save = savedata::SaveLanguage::new(
+        raw.clone(),
+        Rc::new(ClassNames::new(raw, CODE_SPAN)),
+        &exports.unwrap_or_default(),
+        game.layout,
+    );
     let live = Rc::new(heaps::SmallBlocks::new());
     let exact = Rc::new(ExactCache::new(
         rpc.clone(),
@@ -63,7 +82,13 @@ pub fn start(rpc: Rc<dyn Rpc>, speech: Rc<Speech>, setup: Setup) -> Result<Sessi
                 SunText::load(
                     image,
                     language,
-                    &[langselect::TEXT_FILE, lyt::LEVEL_WORDS.0],
+                    &[
+                        langselect::TEXT_FILE,
+                        lyt::LEVEL_WORDS.0,
+                        shop::ITEM_NAMES,
+                        STAT_NAMES.0,
+                        summary::TYPE_NAMES,
+                    ],
                 )
             },
             "the menus' words are off",
@@ -96,7 +121,8 @@ pub fn start(rpc: Rc<dyn Rpc>, speech: Rc<Speech>, setup: Setup) -> Result<Sessi
         &window::game_title(window::EMULATOR),
         None,
     )?);
-    if [super::ULTRA_SUN, super::ULTRA_MOON].contains(&setup.process.title_id) {
+    let mut ultra_names = None;
+    if super::ultra().titles.contains(&setup.process.title_id) {
         let automatic = setup.words(
             |image, language| {
                 super::naming::AutomaticNames::load(image, language, zones.as_deref())
@@ -111,16 +137,7 @@ pub fn start(rpc: Rc<dyn Rpc>, speech: Rc<Speech>, setup: Setup) -> Result<Sessi
                 automatic.door_names,
                 automatic.native_names,
             ));
-            let automatic = Rc::new(automatic);
-            named.use_game(
-                Some({
-                    let automatic = automatic.clone();
-                    Rc::new(move |code| automatic.sprites.get(&code).cloned())
-                }),
-                Some(Rc::new(move |zone, source| {
-                    automatic.places.get(&(zone, source)).cloned()
-                })),
-            );
+            ultra_names = Some(Rc::new(automatic));
         }
     }
     // The field's move models are in a heap of their own, beside the dialogue's, and the field
@@ -174,13 +191,23 @@ pub fn start(rpc: Rc<dyn Rpc>, speech: Rc<Speech>, setup: Setup) -> Result<Sessi
         let live = live.clone();
         Rc::new(move || live.spans())
     };
+    let line: scenes::Lines = {
+        let game_text = game_text.clone();
+        Rc::new(
+            move |archive: &str, file: i64, number: i64| match &game_text {
+                Some(game_text) if archive == "story" => game_text.story(file, number),
+                _ => Ok(None),
+            },
+        )
+    };
     let described = Rc::new(scenes::Described::new(
-        Rc::new(|_: &str, _: i64, _: i64| Ok(None)),
+        line.clone(),
         Rc::new(|_: &str, _: i64| None),
         None,
     )?);
-    // Sun's scenes are found by their demo's number, so none follows a line and none names a
-    // thing the game does (ADR-0038).
+    // Sun's scenes are found by their demo's number, or by the line of its story text they
+    // follow on the field, and none names a thing the game does (ADR-0038). Each version's
+    // scenes are its own titles', the Ultra games numbering their demos otherwise.
     let loaded = if setup.tables.ui.descriptions {
         let known = {
             let described = described.clone();
@@ -188,7 +215,7 @@ pub fn start(rpc: Rc<dyn Rpc>, speech: Rc<Speech>, setup: Setup) -> Result<Sessi
         };
         scenes::load(
             scenes::shipped(&field::names()),
-            &|_: &str, _: i64, _: i64| Ok(None),
+            &*line,
             &known,
             &setup.log,
             Some(setup.process.title_id),
@@ -196,13 +223,17 @@ pub fn start(rpc: Rc<dyn Rpc>, speech: Rc<Speech>, setup: Setup) -> Result<Sessi
     } else {
         Vec::new()
     };
+    let types = setup.words(
+        |image, _language| summary::Types::load(image),
+        "a summary's types go unsaid",
+    )?;
     let profile: Rc<dyn Profile> = Rc::new(SunProfile::with(
         exact.clone(),
         names,
         speech,
         setup.log.clone(),
         Options {
-            field_layout: field::FieldLayout::for_title(setup.process.title_id),
+            ultra_names,
             ui: Some(setup.tables.ui.clone()),
             navigation: Some(setup.tables.navigation.clone()),
             text,
@@ -219,6 +250,10 @@ pub fn start(rpc: Rc<dyn Rpc>, speech: Rc<Speech>, setup: Setup) -> Result<Sessi
             scenes: loaded,
             said: Some(Rc::new(move |message: &str| described.said(message))),
             game_text,
+            layout: Some(game.layout),
+            hidden_items: Some(setup.tables.extras.hidden_items.clone()),
+            tones: setup.tones.clone(),
+            types,
         },
     ));
 
@@ -252,7 +287,7 @@ pub fn start(rpc: Rc<dyn Rpc>, speech: Rc<Speech>, setup: Setup) -> Result<Sessi
             Rc::new(move |blocks: &[Block]| watch.borrow_mut().forget(&live.allocated(blocks)))
         },
         walk: Some(walk),
-        language: Rc::new(|| None),
+        language: Rc::new(move || save.language()),
         bases: Vec::new(),
         pages: None,
     })

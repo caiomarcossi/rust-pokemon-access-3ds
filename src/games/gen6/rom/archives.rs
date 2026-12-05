@@ -56,7 +56,7 @@ use crate::core::binary::{self, u16, u32};
 use crate::core::rom::{Rom, lz11};
 use crate::games::common::field::ground::{CUT, ROCK_SMASH, STRENGTH, SURF, WATERFALL};
 use crate::games::common::garc::{garc_files, message_lines, plain, singular};
-use crate::games::common::text::{Token, tokens};
+use crate::games::common::species_tags::tagged_species;
 use crate::games::gen6::field::conveyors::GymFloor;
 use crate::games::gen6::field::rail::Teleport;
 use crate::games::gen6::field::zonedata;
@@ -65,9 +65,7 @@ use crate::games::gen6::rom::layout::{RomLayout, TownFacilities, zone_table};
 use crate::games::gen6::rom::maps::{
     ChunkSource, MapChunks, StreetSource, Streets, gym_floor, rail_teleports,
 };
-use crate::games::gen6::rom::people::{
-    pokemon_models, tagged_species, trainer_classes, trainer_sprites,
-};
+use crate::games::gen6::rom::people::{pokemon_models, trainer_classes, trainer_sprites};
 use crate::games::gen6::rom::plates;
 use crate::py::{self, Error, Kind, Result};
 
@@ -301,30 +299,27 @@ pub struct GameText {
     pub categories: Vec<String>,
     /// What the game calls each status condition, in `RomLayout.conditions`' order.
     pub conditions: Vec<String>,
-    /// What the game calls each contest category, in `RomLayout.contest_categories`' order.
-    pub contest_categories: Vec<String>,
-    /// A contest's labels of the entrant under its cursor, the Pokémon's then the trainer's
-    /// (`RomLayout.contest_entrant`).
-    pub contest_entrant: Vec<String>,
-    /// The game's word for a Pokémon's contest conditions (`RomLayout.contest_conditions`).
-    pub contest_conditions: Option<String>,
-    /// The contests' computer entrants, each trainer with their Pokémon
-    /// (`RomLayout.contest_rivals`).
-    pub contest_rivals: Vec<(String, String)>,
     /// An image a button is drawn with -> the game's word for the button
     /// (`RomLayout.touch_words`).
     pub touch_words: IndexMap<String, String>,
+    /// A texture a picture draws -> the game's word for what it shows
+    /// (`RomLayout.texture_words`).
+    pub texture_words: IndexMap<String, String>,
     /// A label's words -> what a mark in its group says, or "" (`RomLayout.labels`).
     pub labels: IndexMap<String, String>,
     /// Words a screen draws as no label (`RomLayout.plain`).
     pub plain: HashSet<String>,
+    /// The Pokédex's search and sort's labels of its fields (`RomLayout.search_labels`).
+    pub search_labels: HashSet<String>,
     /// Images a button draws only while what it shows is caught (`RomLayout.caught`).
     pub caught: HashSet<String>,
     /// A touch area of the map, by its pane's name -> what the game calls the place, in the
     /// order the AreaNav lists them (`map_places`); none where the map is not read.
     pub map_places: IndexMap<String, String>,
-    /// What the game calls each Secret Base decoration, by its number (`RomLayout.decorations`).
-    pub decorations: Vec<String>,
+    /// A touch area of the map, by its index among the map's panes, as the town map's `MapView`
+    /// keeps the one under its cursor -> what the game calls its place (`map_areas`,
+    /// `townmap.Places`); none where the town list is not read.
+    pub map_areas: IndexMap<i64, String>,
     /// What the game calls the six stats on Super Training's screens, "HP" to "Speed"
     /// (`RomLayout.training_stats`); none where they are not read.
     pub training_stats: Vec<String>,
@@ -335,10 +330,6 @@ pub struct GameText {
     pub amie_numbers: Vec<String>,
     /// What the game calls each kind of Poké Puff, in order (`RomLayout.puffs`).
     pub puffs: Vec<String>,
-    /// The words before and after the name in what the game calls another player's Secret Base,
-    /// by its owner's name and then by its team's: ("", "'s Base"), ("Team ", "'s Base")
-    /// (`RomLayout.base_names`).
-    pub base_names: Vec<(String, String)>,
     /// What the game calls each of Pokémon-Amie's wallpapers and then each interior item, in the
     /// singular (`RomLayout.goods`).
     pub goods: Vec<String>,
@@ -359,6 +350,8 @@ pub struct GameText {
     pub zone_table: Vec<u8>,
     /// What the game calls each item, by its number; none where they are not read.
     pub items: Vec<String>,
+    /// What the game calls each of the Bag's pockets, by its number (`RomLayout.pockets`).
+    pub pockets: Vec<String>,
     /// A file of the "story" text or the "text" as its lines, control sequences in, each as the
     /// ROM has it: the lines a scene follows (`games.common.scenes`). Left out of the comparison,
     /// as the dataclass leaves it.
@@ -422,25 +415,23 @@ impl PartialEq for GameText {
             && self.types == other.types
             && self.categories == other.categories
             && self.conditions == other.conditions
-            && self.contest_categories == other.contest_categories
-            && self.contest_entrant == other.contest_entrant
-            && self.contest_conditions == other.contest_conditions
-            && self.contest_rivals == other.contest_rivals
             && self.touch_words == other.touch_words
+            && self.texture_words == other.texture_words
             && self.labels == other.labels
             && self.plain == other.plain
+            && self.search_labels == other.search_labels
             && self.caught == other.caught
             && self.map_places == other.map_places
-            && self.decorations == other.decorations
+            && self.map_areas == other.map_areas
             && self.training_stats == other.training_stats
             && self.training_gains == other.training_gains
             && self.amie_numbers == other.amie_numbers
-            && self.base_names == other.base_names
             && self.bike == other.bike
             && self.acro == other.acro
             && self.species == other.species
             && self.forms == other.forms
             && self.items == other.items
+            && self.pockets == other.pockets
             && self.homes == other.homes
             && self.door_signs == other.door_signs
             && self.shared == other.shared
@@ -470,21 +461,18 @@ impl Default for GameText {
             types: Vec::new(),
             categories: Vec::new(),
             conditions: Vec::new(),
-            contest_categories: Vec::new(),
-            contest_entrant: Vec::new(),
-            contest_conditions: None,
-            contest_rivals: Vec::new(),
             touch_words: IndexMap::new(),
+            texture_words: IndexMap::new(),
             labels: IndexMap::new(),
             plain: HashSet::new(),
+            search_labels: HashSet::new(),
             caught: HashSet::new(),
             map_places: IndexMap::new(),
-            decorations: Vec::new(),
+            map_areas: IndexMap::new(),
             training_stats: Vec::new(),
             training_gains: Vec::new(),
             amie_numbers: Vec::new(),
             puffs: Vec::new(),
-            base_names: Vec::new(),
             goods: Vec::new(),
             bike: None,
             acro: None,
@@ -493,6 +481,7 @@ impl Default for GameText {
             forms: IndexMap::new(),
             zone_table: Vec::new(),
             items: Vec::new(),
+            pockets: Vec::new(),
             lines: IndexMap::new(),
             homes: IndexMap::new(),
             door_signs: HashSet::new(),
@@ -827,6 +816,7 @@ impl GameText {
             .keys()
             .filter_map(|zone| read.get(zone).map(|held| (*zone, held.0.clone())))
             .collect();
+        let map_places = map_places_of(rom, layout, &table, &places)?;
         let text = GameText {
             places: places.clone(),
             trainers,
@@ -855,8 +845,10 @@ impl GameText {
             types,
             categories,
             conditions,
-            map_places: map_places_of(rom, layout, &table, &places)?,
-            touch_words: touch_words(&files, layout)?,
+            map_places,
+            map_areas: map_areas_of(rom, layout, &table, &places)?,
+            touch_words: words(&files, &layout.touch_words)?,
+            texture_words: words(&files, &layout.texture_words)?,
             labels: {
                 let mut labels: IndexMap<String, String> = IndexMap::new();
                 for (file, lines) in &layout.labels {
@@ -881,36 +873,24 @@ impl GameText {
                 }
                 plain
             },
+            search_labels: {
+                let mut labels: HashSet<String> = HashSet::new();
+                for (file, lines) in &layout.search_labels {
+                    let said = lines_of_file(&files, *file)?;
+                    for &line in lines {
+                        if line < said.len() as i64 && !said[line as usize].is_empty() {
+                            labels.insert(said[line as usize].clone());
+                        }
+                    }
+                }
+                labels
+            },
             caught: layout.caught.clone(),
-            contest_categories: lines_from(layout.contest_categories)?,
-            contest_entrant: py::slice(&lines_from(layout.contest_entrant)?, 0, 2).to_vec(),
             amie_numbers: py::slice(&lines_from(layout.amie_numbers)?, 0, 3).to_vec(),
             training_stats: py::slice(&lines_from(layout.training_stats)?, 0, 6).to_vec(),
             training_gains: py::slice(&lines_from(layout.training_gains)?, 0, 2).to_vec(),
-            contest_rivals: match layout.contest_rivals {
-                Some(file) => halves(&lines_of_file(&story, file)?),
-                None => Vec::new(),
-            },
-            contest_conditions: match layout.contest_conditions {
-                Some((file, line)) => py::slice_from(&lines_of_file(&story, file)?, line)
-                    .first()
-                    .filter(|word| !word.is_empty())
-                    .cloned(),
-                None => None,
-            },
-            decorations: match layout.decorations {
-                Some(file) => lines_of_file(&files, file)?,
-                None => Vec::new(),
-            },
             puffs: match layout.puffs {
                 Some(file) => lines_of_file(&files, file)?,
-                None => Vec::new(),
-            },
-            base_names: match layout.base_names {
-                Some(file) => lines_of(files.clone())(file)?
-                    .iter()
-                    .map(|line| around_name(line))
-                    .collect(),
                 None => Vec::new(),
             },
             goods: match layout.goods {
@@ -933,6 +913,7 @@ impl GameText {
                 Some(file) => lines_of_file(&files, file)?,
                 None => Vec::new(),
             },
+            pockets: lines_from(layout.pockets)?,
             lines: IndexMap::from([
                 (
                     "story".to_string(),
@@ -1097,19 +1078,11 @@ pub fn no_text() -> GameText {
     GameText::new(Vec::new(), Vec::new())
 }
 
-/// A touch area of the map, by its pane's name -> what the game calls its place.
+/// The map's layout's panes' names, in the order a touch area's index counts them.
 ///
 /// The map's archive opens with a u32 count of its files and their names, 64 bytes each, then a
-/// u32 count of its layout's panes and their names, 32 bytes each; a row of the list of what
-/// each town has keeps its zone's touch area as an index into those (spike 152). Rows sharing a
-/// touch area, as a cave's floors do, name it by the first.
-pub fn map_places(
-    head: &[u8],
-    nav: &[u8],
-    towns: &TownFacilities,
-    pane_at: i64,
-    place: &dyn Fn(i64) -> Option<String>,
-) -> Result<IndexMap<String, String>> {
+/// u32 count of its layout's panes and their names, 32 bytes each (spike 152).
+pub fn map_pane_names(head: &[u8]) -> Result<Vec<String>> {
     let files = u32(head, 0)?;
     let at = 4 + 64 * files;
     let count = if at + 4 <= head.len() as i64 {
@@ -1123,7 +1096,7 @@ pub fn map_places(
             "the map's archive does not open with its panes' names",
         ));
     }
-    let names: Vec<String> = (0..count)
+    Ok((0..count)
         .map(|i| {
             let name = py::slice(head, at + 4 + 32 * i, at + 36 + 32 * i);
             let end = name
@@ -1132,13 +1105,28 @@ pub fn map_places(
                 .unwrap_or(name.len());
             py::decode_ascii(&name[..end])
         })
-        .collect();
+        .collect())
+}
+
+/// A touch area of the map, by its pane's name -> what the game calls its place.
+///
+/// A row of the list of what each town has keeps its zone's touch area as an index into the
+/// map's panes' names (`map_pane_names`, spike 152). Rows sharing a touch area, as a cave's
+/// floors do, name it by the first.
+pub fn map_places(
+    head: &[u8],
+    nav: &[u8],
+    towns: &TownFacilities,
+    pane_at: i64,
+    place: &dyn Fn(i64) -> Option<String>,
+) -> Result<IndexMap<String, String>> {
+    let names = map_pane_names(head)?;
     let mut out: IndexMap<String, String> = IndexMap::new();
     let mut row = 0;
     while row < nav.len() as i64 - towns.row + 1 {
         let zone = u16(nav, row + towns.zone)?;
         let pane = u16(nav, row + pane_at)?;
-        if pane < count
+        if pane < names.len() as i64
             && let Some(name) = place(zone).filter(|name| !name.is_empty())
         {
             out.entry(names[pane as usize].clone()).or_insert(name);
@@ -1196,6 +1184,58 @@ fn map_places_of(
     })();
     match loaded {
         Ok(places) => Ok(places),
+        Err(error)
+            if error.is(Kind::RomError)
+                || error.is(Kind::IndexError)
+                || error.is(Kind::StructError) =>
+        {
+            Ok(IndexMap::new())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Where a row of the town list keeps its town's touch area on the map, by its index among the
+/// map's panes: Omega Ruby's and X's (spikes 152 and 309).
+pub const AREA: i64 = 0x04;
+
+/// A touch area of the map, by its index -> what the game calls its place: the town list's
+/// rows keep it at `AREA`, and the first row naming one names it, as `map_places` does.
+pub fn map_areas(
+    nav: &[u8],
+    towns: &TownFacilities,
+    place: &dyn Fn(i64) -> Option<String>,
+) -> Result<IndexMap<i64, String>> {
+    let mut out: IndexMap<i64, String> = IndexMap::new();
+    let mut row = 0;
+    while row < nav.len() as i64 - towns.row + 1 {
+        let zone = u16(nav, row + towns.zone)?;
+        let area = u16(nav, row + AREA)?;
+        if let Some(name) = place(zone).filter(|name| !name.is_empty()) {
+            out.entry(area).or_insert(name);
+        }
+        row += towns.row;
+    }
+    Ok(out)
+}
+
+/// `map_areas` out of the ROM, or none where the town list is not read.
+fn map_areas_of(
+    rom: &Rom,
+    layout: &RomLayout,
+    table: &[u8],
+    places: &[String],
+) -> Result<IndexMap<i64, String>> {
+    let Some(towns) = &layout.towns else {
+        return Ok(IndexMap::new());
+    };
+    let loaded = (|| -> Result<IndexMap<i64, String>> {
+        let nav_files = garc_files(&rom.read(&towns.archive)?)?;
+        let nav = item(&nav_files, towns.file)?.clone();
+        map_areas(&nav, towns, &place_of(table, places))
+    })();
+    match loaded {
+        Ok(areas) => Ok(areas),
         Err(error)
             if error.is(Kind::RomError)
                 || error.is(Kind::IndexError)
@@ -1354,10 +1394,14 @@ fn read_zones(zones: &[Vec<u8>], layout: &RomLayout) -> Result<IndexMap<i64, pla
     Ok(out)
 }
 
-/// `RomLayout.touch_words` read: an image -> its line of the text file, where it has one.
-fn touch_words(files: &[Vec<u8>], layout: &RomLayout) -> Result<IndexMap<String, String>> {
+/// `RomLayout.touch_words` or `texture_words` read: an image or a texture -> its line of the
+/// text file, where it has one.
+fn words(
+    files: &[Vec<u8>],
+    tables: &[(i64, IndexMap<String, i64>)],
+) -> Result<IndexMap<String, String>> {
     let mut words: IndexMap<String, String> = IndexMap::new();
-    for (file, lines) in &layout.touch_words {
+    for (file, lines) in tables {
         let said = lines_of_file(files, *file)?;
         for (image, &line) in lines {
             if line < said.len() as i64 && !said[line as usize].is_empty() {
@@ -1388,45 +1432,6 @@ fn lines_of_file_read(
         Err(error) if error.is(Kind::RomError) => Ok(Vec::new()),
         Err(error) => Err(error),
     }
-}
-
-/// A line's words before its first variable and after it, as `plain` reads words: the name
-/// the game puts there is the player's or a team's, which only RAM has.
-fn around_name(line: &[u8]) -> (String, String) {
-    let parts = match tokens(line) {
-        Ok(parts) => parts,
-        Err(error) if error.is(Kind::ValueError) => return (String::new(), String::new()),
-        Err(error) => panic!("{error:?}"),
-    };
-    let at = parts
-        .iter()
-        .position(|part| matches!(part, Token::Control(_)))
-        .unwrap_or(parts.len());
-    let words = |parts: &[Token]| -> String {
-        parts
-            .iter()
-            .filter_map(|part| match part {
-                Token::Text(text) => Some(text.as_str()),
-                Token::Control(_) => None,
-            })
-            .collect()
-    };
-    (
-        words(&parts[..at]),
-        words(py::slice_from(&parts, at as i64 + 1)),
-    )
-}
-
-/// A file's first half beside its second, line for line: a contest's trainers and their
-/// Pokémon (Omega Ruby's story file 445, Gianna on line 4 and Tailster on 73, as Bulbapedia
-/// lists them, 2026-10-09).
-fn halves(lines: &[String]) -> Vec<(String, String)> {
-    let half = lines.len() / 2;
-    lines[..half]
-        .iter()
-        .cloned()
-        .zip(lines[half..half * 2].iter().cloned())
-        .collect()
 }
 
 /// A text archive's file as its lines, each split once when first asked for.

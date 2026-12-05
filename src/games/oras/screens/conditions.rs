@@ -16,31 +16,34 @@
 //! - ADR-0017: a Pokémon's conditions are an Extra and ship off.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::core::binary::u32;
 use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::{Category, Speech};
-use crate::games::common::layout::Layouts;
-use crate::games::common::layout_file::LayoutFiles;
+use crate::games::common::layout::{Layouts, TrackedLayouts};
+use crate::games::common::layout_file::{FileMatching, LayoutFiles};
 use crate::games::common::pokemon;
 use crate::games::common::screen::ScreenText;
 use crate::games::gen6::apps::RunningApp;
-use crate::games::gen6::game::ConditionsReader;
-use crate::games::gen6::rom::archives::GameText;
 use crate::games::gen6::screens::partyicons::SLOTS;
 use crate::games::gen6::screens::summary;
 use crate::py::{Log, Result};
 
 pub const CASE: &str = "N3app10poroc_case4ProcE";
+/// The conditions star's outline (spike 196). A layout drawing it draws the star's labels too: the
+/// conditions page's; the Move Reminder's contest effects' upper screen, its moves' category icons
+/// beside the star, where the labels were read with what stood near them, "Black Glasses
+/// Coolness", "Beauty", "Cuteness Cleverness", "Toughness" (or_move_reminder_bugs); and the
+/// Pokéblock Case's upper screen as it asks whom to give a block to, "Coolness", "Toughness,
+/// Beauty" (or_pokeblock_kit).
+pub const STAR: &str = "star_base.bclim";
 /// The Pokéblock Case's process -> the party's list, six `PokemonParam`s (spike 196).
 pub const PARTY: i64 = 0x130;
-/// The star's outline, drawn wherever the conditions are (spike 196).
-pub const STAR: &str = "star_base.bclim";
 
 /// The conditions as they are said: "Conditions Coolness 116 Beauty 70", or with pauses
 /// "Conditions: Coolness 116, Beauty 70".
@@ -69,7 +72,7 @@ pub struct Conditions {
     layouts: Rc<Layouts>,
     files: Rc<LayoutFiles>,
     apps: Rc<RefCell<RunningApp>>,
-    /// The game's word for each category, coolness first (`GameText.contest_categories`).
+    /// The game's word for each category, coolness first (`contest.Words`).
     words: Vec<String>,
     heading: Option<String>,
     speech: Rc<Speech>,
@@ -110,36 +113,9 @@ impl Conditions {
             said: None,
         }
     }
-
-    /// The reader, with the game's words for the categories and its heading from the ROM,
-    /// as the gen 6 profile builds it once the Extra is on (`Game.conditions`).
-    pub fn of(
-        memory: Rc<dyn Memory>,
-        names: Rc<ClassNames>,
-        layouts: Rc<Layouts>,
-        files: Rc<LayoutFiles>,
-        apps: Rc<RefCell<RunningApp>>,
-        text: &GameText,
-        speech: Rc<Speech>,
-        log: Log,
-        pauses: bool,
-    ) -> Box<dyn ConditionsReader> {
-        Box::new(Conditions::new(
-            memory,
-            names,
-            layouts,
-            files,
-            apps,
-            text.contest_categories.clone(),
-            text.contest_conditions.clone(),
-            speech,
-            log,
-            pauses,
-        ))
-    }
 }
 
-impl ConditionsReader for Conditions {
+impl Conditions {
     /// Say the conditions where a star has come on screen or turned to another Pokémon, once
     /// the words drawn with it have been said: polled after them, they come last, and the
     /// Case's "Blaze" does not cut off Blaze's. `under` is the words under the cursors, which
@@ -147,7 +123,7 @@ impl ConditionsReader for Conditions {
     /// `waiting` whether a cursor's details are still to be said.
     ///
     /// Python's `waiting` defaults to False.
-    fn poll(
+    pub fn poll(
         &mut self,
         under: &[String],
         on_screen: &[ScreenText],
@@ -158,10 +134,15 @@ impl ConditionsReader for Conditions {
             self.said = None;
             return Ok(());
         };
+        // The star's words not on screen, the summary on another page that keeps the star drawn:
+        // said again when it comes back to it, as part of that page.
+        if !on_screen.iter().any(|piece| piece.root == root) {
+            self.said = None;
+            return Ok(());
+        }
         // Words still being written, as a description is when the cursor moves along the moves,
         // put the conditions off without forgetting whose were said.
-        if waiting || settling.contains(&root) || !on_screen.iter().any(|piece| piece.root == root)
-        {
+        if waiting || settling.contains(&root) {
             return Ok(());
         }
         let param = self.shown(under)?;
@@ -194,7 +175,7 @@ impl Conditions {
             return Ok(None);
         };
         if running.as_deref() == Some(summary::SUMMARY) {
-            return summary::shown(&*self.memory, &self.apps.borrow());
+            return summary::shown(&*self.memory, &self.apps.borrow(), &summary::ORAS);
         }
         if running.as_deref() != Some(CASE) {
             return Ok(None);
@@ -242,4 +223,40 @@ impl Conditions {
         }
         Ok(None)
     }
+}
+
+/// The TextBoxes of the conditions star's labels, "Coolness" to "Toughness", `words`: a
+/// label with no value, said as a list on the summary's conditions page, "Coolness", then
+/// "Beauty, Cleverness, Cuteness, Toughness". Never said; the conditions Extra says them with
+/// their values. The Move Reminder draws them as pictures hanging from its layout's root, and
+/// each move's category icon beside the star, which hangs from its row, is no label.
+pub fn star_labels(
+    layouts: &dyn TrackedLayouts,
+    files: &dyn FileMatching,
+    on_screen: &[ScreenText],
+    words: &HashSet<String>,
+) -> HashSet<i64> {
+    let mut stars: IndexMap<i64, bool> = IndexMap::new();
+    let mut boxes: HashSet<i64> = HashSet::new();
+    for piece in on_screen {
+        if !words.contains(&piece.text) {
+            continue;
+        }
+        if !stars.contains_key(&piece.root) {
+            let found = files.matching(&layouts.pane_names(piece.root));
+            stars.insert(
+                piece.root,
+                found.is_some_and(|found| {
+                    found
+                        .textures
+                        .values()
+                        .any(|drawn| drawn.iter().any(|texture| texture == STAR))
+                }),
+            );
+        }
+        if stars[&piece.root] && !(piece.picture && piece.parent != piece.root) {
+            boxes.insert(piece.r#box);
+        }
+    }
+    boxes
 }

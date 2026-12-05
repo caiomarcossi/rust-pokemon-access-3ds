@@ -13,6 +13,7 @@ use crate::core::rom::Rom;
 use crate::games::common::field::chunk::CHUNK;
 use crate::games::common::field::ground::{CUT, SURF};
 use crate::games::common::garc::{garc_files, message_lines};
+use crate::games::common::species_tags::{self, tagged_species};
 use crate::games::gen6::field::zonedata::WARP_DOOR;
 use crate::games::gen6::field::zonetable::{INFO_KIND, INFO_NAME, INFO_PARENT, INFO_SIZE};
 use crate::games::gen6::rom::archives::{self, BERRY_SPOT, GameText, PC_LINES};
@@ -761,6 +762,40 @@ fn test_a_tag_that_is_not_a_national_number_is_named_through_the_battle_models()
     );
 }
 
+/// An empty range is no species, not every one: Sun's numbers from 650 up to a species list
+/// shorter than that.
+#[test]
+fn test_no_numbers_asked_for_reads_no_species() {
+    let tmp_path = TmpDir::new();
+    let mut head = vec![0u8; 4];
+    head[..3].copy_from_slice(&[0, 0, 1]);
+    let mut files: Vec<Vec<u8>> = vec![head];
+    files.extend(vec![Vec::new(); 7]);
+    files.push(b"pm0753_00".to_vec());
+    let rom = open_rom(
+        tmp_path.path(),
+        &Files::from([("a/0/0/7".to_string(), garc_of(files))]),
+        OMEGA_RUBY,
+    );
+    assert_eq!(
+        tagged_species(&rom, "a/0/0/7").unwrap(),
+        IndexMap::from([(753, 1)])
+    );
+    #[allow(clippy::reversed_empty_ranges)]
+    let numbers = 650..600;
+    assert_eq!(
+        species_tags::tagged_species_with(
+            &rom,
+            "a/0/0/7",
+            species_tags::MODEL_FILES,
+            species_tags::MODEL_FILES,
+            Some(numbers),
+        )
+        .unwrap(),
+        IndexMap::new()
+    );
+}
+
 /// A Chinese patch of Omega Ruby ends each of the six names with a zero and another halfword
 /// after it, a different one each time (rust-pokemon-access-3ds#34).
 #[test]
@@ -1333,6 +1368,18 @@ fn test_the_maps_touch_areas_are_named_by_the_areanav_row_pointing_at_them() {
         IndexMap::from([
             ("l".to_string(), "Littleroot Town".to_string()),
             ("m".to_string(), "Route 101".to_string())
+        ])
+    );
+    // The town map's MapView keeps a touch area by that index (spike 309).
+    assert_eq!(
+        archives::map_pane_names(&head).unwrap(),
+        vec!["l".to_string(), "m".to_string(), "n".to_string()]
+    );
+    assert_eq!(
+        archives::map_areas(&nav, towns, &place).unwrap(),
+        IndexMap::from([
+            (0, "Littleroot Town".to_string()),
+            (1, "Route 101".to_string())
         ])
     );
     assert!(

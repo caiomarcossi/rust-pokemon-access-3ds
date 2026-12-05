@@ -113,9 +113,6 @@ pub struct RomLayout {
     /// The text file naming the moves' categories and the line they start at: status, physical,
     /// special, as the category icons number them (`textures`).
     pub categories: Option<(i64, i64)>,
-    /// The text file naming the contest categories and the line they start at: coolness, beauty,
-    /// cuteness, cleverness, toughness, as a contest's move icons number them (`textures`).
-    pub contest_categories: Option<(i64, i64)>,
     /// The text file and line of Pokémon-Amie's three numbers: "Affection", "Fullness" and
     /// "Enjoyment", as its Switch screen labels them (`subscreen.amie`).
     pub amie_numbers: Option<(i64, i64)>,
@@ -125,40 +122,32 @@ pub struct RomLayout {
     /// The text file and line of the two headers over those stats, "Possible base stat increase:"
     /// and "Base stat increase:".
     pub training_gains: Option<(i64, i64)>,
-    /// The text file and line of a contest's labels of the entrant under its cursor, "Pokémon:"
-    /// and "Trainer:" (`oras.screens.contest`).
-    pub contest_entrant: Option<(i64, i64)>,
-    /// The story text file and line of the game's word for a Pokémon's contest conditions, said
-    /// before them (`oras.screens.conditions`).
-    pub contest_conditions: Option<(i64, i64)>,
-    /// The story text file naming the contests' computer entrants, the trainers in its first
-    /// half and each one's Pokémon in the second, in the same order (`oras.screens.contest`).
-    pub contest_rivals: Option<i64>,
     /// The text file naming the status conditions and the line they start at: paralysis, asleep,
     /// frozen, burned, poisoned, fainted, Pokérus, as the status icons number them (`textures`).
     pub conditions: Option<(i64, i64)>,
     /// Text files, and the line of each that names what each of the game's pictures that no word
     /// on screen names is a button for, by the image's file: the PokéNav's app buttons, the Bag's
-    /// pockets (`games.common.touch`); none in a game whose are not read.
+    /// pockets (`games.common.touch_targets`); none in a game whose are not read.
     pub touch_words: Vec<(i64, IndexMap<String, i64>)>,
+    /// Text files, and the line of each that names what a picture draws, by its texture's name,
+    /// where no rule of gen 6's names it (`textures.said`): ORAS's contest move icons, in its
+    /// contests' text.
+    pub texture_words: Vec<(i64, IndexMap<String, i64>)>,
     /// Text files, and the lines of each a screen draws as a label above or beside its value,
     /// which where they are drawn does not tell: the DexNav's "First Move" over its move. Each
     /// with what a mark drawn in its group says (`pictures.EGG_MOVE`), or "" (`games.common.screen`).
     pub labels: Vec<(i64, IndexMap<i64, String>)>,
     /// Text files, and the lines of each a screen draws as no label: a title, a button.
     pub plain: Vec<(i64, Vec<i64>)>,
+    /// Text files, and the lines of each the Pokédex's search and sort draws at its rows' left,
+    /// naming the field beside each (`pokedex.labelled`).
+    pub search_labels: Vec<(i64, Vec<i64>)>,
     /// Images a button draws only while the Pokémon it shows is caught (`pictures.CAUGHT`).
     pub caught: HashSet<String>,
     /// The map's archive and file, which opens with the names of its layout's panes, and where a
     /// row of the list of what each town has keeps the index of its zone's touch area among them
     /// (`map_places`); None in a game whose map is not read.
     pub map_panes: Option<(String, i64, i64)>,
-    /// The text file of a Secret Base's decorations' names, a line a decoration by its number;
-    /// None in a game without Secret Bases.
-    pub decorations: Option<i64>,
-    /// The text file of what the game calls another player's Secret Base: line 0 by its owner's
-    /// name, line 1 by its team's, each with the name a variable; None in a game without them.
-    pub base_names: Option<i64>,
     /// The text file of the Poké Puffs' names, a line a puff by its kind, Sweet Poké Puff first
     /// and Supreme Winter Poké Puff last; None where they are not read.
     pub puffs: Option<i64>,
@@ -174,6 +163,9 @@ pub struct RomLayout {
     /// The text file of the items' names, a line an item by its number: the Red Orb is 534 in
     /// ORAS. Named in the descriptions of scenes (`games.common.scenes`).
     pub items: Option<i64>,
+    /// The text file naming the Bag's pockets and the line they start at, in the order the Bag
+    /// numbers them: ITEMS, MEDICINE, TMs & HMs, BERRIES, KEY ITEMS (`gen6.screens.bag`).
+    pub pockets: Option<(i64, i64)>,
     /// Archives a game's own readers read for themselves, handed over whole (`GameText.files`):
     /// ORAS's sky's map of places (`oras.field.sky`).
     pub files: Vec<String>,
@@ -235,26 +227,23 @@ impl RomLayout {
             pokemon_models: None,
             battle_models: None,
             categories: None,
-            contest_categories: None,
             amie_numbers: None,
             training_stats: None,
             training_gains: None,
-            contest_entrant: None,
-            contest_conditions: None,
-            contest_rivals: None,
             conditions: None,
             touch_words: Vec::new(),
+            texture_words: Vec::new(),
             labels: Vec::new(),
             plain: Vec::new(),
+            search_labels: Vec::new(),
             caught: HashSet::new(),
             map_panes: None,
-            decorations: None,
-            base_names: None,
             puffs: None,
             goods: None,
             bike: None,
             acro: None,
             items: None,
+            pockets: None,
             files: Vec::new(),
             entrances: HashSet::new(),
         }

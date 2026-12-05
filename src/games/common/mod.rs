@@ -30,6 +30,7 @@ pub mod layout;
 pub mod layout_file;
 pub mod lyt;
 pub mod msgwin;
+pub mod pawn;
 pub mod pictures;
 pub mod pokemon;
 pub mod screen;
@@ -42,3 +43,11 @@ pub mod text;
 pub mod touch;
 
 pub mod scenes;
+
+pub mod clocks;
+
+pub mod species_tags;
+
+pub mod touch_targets;
+
+pub mod screen_order;

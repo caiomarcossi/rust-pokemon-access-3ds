@@ -16,7 +16,6 @@ texture-presented_by = Presented by
 texture-gf_logo = Game Freak
 texture-push_start = Press Start
 
-# The name entry's Shift key, its arrow up, drawn with `icon_delete.bclim`, which the number
-# entry draws its Delete key with: said "delete" (or_name_rater). By the layout it is
-# drawn in, `nameinput2_lower`, ahead of the picture's own word (`pictures.named`).
-texture-nameinput2_lower-icon_delete = shift
+# The PokéNav Plus's wireless icon in the top right corner, drawn while the game is not connected;
+# a tap on it asks to connect to the Internet (a player's log of a trade online).
+texture-wifi_icon_off = Internet connection, off

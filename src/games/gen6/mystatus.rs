@@ -15,13 +15,15 @@
 //!
 //! The language is the one the player chose as their game began, or on a new game the one it starts
 //! with: 1 Japanese, 2 English, 3 French, 4 Italian, 5 German, 7 Spanish, 8 Korean, and in Sun, whose
-//! record pa3ds cannot reach, 9 and 10 Chinese. A fan translation keeps another language's number:
+//! record `sm.savedata` reads by the same numbers, 9 and 10 Chinese. A fan translation keeps another
+//! language's number:
 //! the Chinese Omega Ruby says Japanese, whose text it replaced.
 //!
 //! Bound by:
 //! - ADR-0040: the language is the save's.
 
 use crate::core::discovery::Found;
+use crate::games::common::text::LANGUAGES;
 use crate::py;
 
 pub const CLASS: &str = "N8savedata8MyStatusE";
@@ -29,19 +31,6 @@ pub const GENDER: i64 = 0x0D;
 pub const NAME: i64 = 0x50;
 pub const NAME_SIZE: i64 = 26;
 pub const LANGUAGE: i64 = 0x35;
-/// The record's number for a language -> its code, the name of its folders under `data/` and its
-/// key in a game's text archives.
-pub const LANGUAGES: [(u8, &str); 9] = [
-    (1, "ja"),
-    (2, "en"),
-    (3, "fr"),
-    (4, "it"),
-    (5, "de"),
-    (7, "es"),
-    (8, "ko"),
-    (9, "zh-CN"),
-    (10, "zh-TW"),
-];
 
 /// The language the save says, out of the pages a sweep has already read, or None where the sweep
 /// found no record or it holds no language pa3ds knows.

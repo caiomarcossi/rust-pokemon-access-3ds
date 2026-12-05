@@ -15,23 +15,23 @@ use std::rc::Rc;
 
 use crate::core::clips::Clips;
 use crate::core::config::Tables;
-use crate::core::discovery::{Discovery, Found, Walk};
+use crate::core::discovery::{Found, Walk};
 use crate::core::heaps::{Block, Heaps};
 use crate::core::memory::{Cache, PageCache};
 use crate::core::rom::Rom;
 use crate::core::rpc::Process;
 use crate::core::tones::Tones;
 use crate::core::touch::TouchScreen;
-use crate::core::{keyfile, rom};
+use crate::core::{azahar, rom};
 use crate::games::common::field::keys::{Bindings, Contexts, DEFAULT_BINDINGS, DEFAULT_CONTEXTS};
 use crate::py::{self, Error, Kind, Log, Result};
 
 /// What the schedule asks of a game's readers, poll by poll (`gen6.profile`, `sm.profile`).
 ///
 /// Every method takes `&self`, and an implementor keeps what it changes in cells, where Python's
-/// profile is one object the runtime calls from several places at once: `poll_menus` sweeps, a
-/// sweep calls back to the runtime's `between`, and that polls the dialogue and answers keys on
-/// the same profile, from inside the call that began it.
+/// profile is one object the runtime calls from several places at once: a sweep calls back to
+/// the runtime's `between`, and that polls the dialogue and answers keys on the same profile,
+/// from inside the call that began it.
 pub trait Profile {
     fn track(&self, found: &Found) -> Result<()>;
 
@@ -41,7 +41,7 @@ pub trait Profile {
 
     fn poll_dialogue(&self) -> Result<bool>;
 
-    fn poll_menus(&self, discovery: &mut Discovery) -> Result<bool>;
+    fn poll_menus(&self) -> Result<bool>;
 
     fn poll_screen(&self) -> Result<()>;
 
@@ -65,8 +65,9 @@ pub trait Profile {
     fn sweep_wanted(&self) -> Result<bool>;
 
     /// Whether the heap's whole sweep waits, due or not, for a game a second's stall in
-    /// reading would spoil: Head It's balls falling.
-    fn sweep_held(&self) -> bool;
+    /// reading would spoil, Head It's balls falling, or a cursor the player is moving. `now` is
+    /// the tick's time, so asking reads no clock a tape has not recorded.
+    fn sweep_held(&self, now: f64) -> bool;
 }
 
 /// One game as the schedule runs it.
@@ -98,9 +99,11 @@ pub struct Session {
     /// (ADR-0019); None where they read to the byte.
     pub pages: Option<Rc<PageCache>>,
     /// The language the save says the game is in, as the last whole sweep read it, or None where
-    /// it is not known: before the sweep, and in Sun, whose save pa3ds cannot reach (spike 226).
-    /// The runtime reads the game again in it where it is not the session's.
-    pub language: Rc<dyn Fn() -> Option<String>>,
+    /// it is not known: before the sweep or the save. Sun reads it down the game's own pointers
+    /// (`sm.savedata`). The runtime reads the game again in it where it is not the session's.
+    ///
+    /// A `Result`: Sun's reads memory, and what it does not catch is raised to the runtime.
+    pub language: Rc<dyn Fn() -> Result<Option<String>>>,
 }
 
 /// `Callable[[], AbstractContextManager[None]]`: what is read inside it is run as the closure
@@ -147,9 +150,9 @@ pub struct Setup {
     /// a key with nothing to do; None as `clips` is, or where `[pa3ds.audio] feedback_sounds` is
     /// 0, and they are said in words.
     pub feedback_sounds: Option<Rc<Clips>>,
-    /// Where the Pokémon's own cries go, an output of their own so the cue does not cut one off
-    /// (`[pa3ds.amie] berry_picker_style`, `head_it_style`); None as `feedback_sounds` is, or where
-    /// neither game plays a cry.
+    /// Where the Pokémon's own cries go, an output of their own so the cue does not cut one off;
+    /// None as `feedback_sounds` is. Which game plays one is the readers' to say, by its style
+    /// (`[pa3ds.amie] berry_picker_style`, `head_it_style`), and a cry is read only as it plays.
     pub cries: Option<Rc<Clips>>,
     /// A screen's own keys, which win over the modes' while it runs (`Profile.context`).
     pub contexts: Contexts,
@@ -187,7 +190,7 @@ impl Setup {
         }
         let path = match &self.emulator {
             Some(emulator) => emulator.clone(),
-            None => keyfile::emulator_config("")?,
+            None => azahar::emulator_config("")?,
         };
         // `read_text(encoding="utf-8", errors="replace")`, which also turns a CRLF into a LF:
         // `azahar_roms` splits the text into lines, so the difference is never seen.
@@ -198,7 +201,7 @@ impl Setup {
                     notes.push(format!(
                         "{} could not be read: {}",
                         py::path_str(&path),
-                        keyfile::os_error(&error, &path, true)
+                        azahar::os_error(&error, &path, true)
                     ));
                 }
                 String::new()

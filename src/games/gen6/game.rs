@@ -3,12 +3,12 @@
 //! X and Y are the same engine as ORAS: the same classes, the same message windows and layouts, the
 //! same move models and zone files (spike 100). What differs is a handful of numbers — where the ROM
 //! keeps each kind of file, and one offset in a move model — and what one game has alone, as ORAS's
-//! DexNav; a game package says its own in a `Game`. Everything else is shared.
+//! DexNav; a game package says its own in a `Game`, and builds the readers of what it alone has
+//! beyond the field in its `Own` (`gen6.own`). Everything else is shared.
 //!
 //! Bound by:
 //! - ADR-0006: gen 6 never names a game's own thing; what one game has alone is said in its Game.
 
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -16,110 +16,39 @@ use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
-use crate::core::discovery::Found;
 use crate::core::memory::Memory;
-use crate::core::rtti::ClassNames;
-use crate::core::speech::Speech;
-use crate::games::common::announce::Focus;
-use crate::games::common::field::things::Field;
-use crate::games::common::layout::Layouts;
-use crate::games::common::layout_file::LayoutFiles;
-use crate::games::common::screen::ScreenText;
 use crate::games::gen6::anchors::Chain;
-use crate::games::gen6::apps::RunningApp;
 use crate::games::gen6::field::camera;
-use crate::games::gen6::field::features::{
-    DoorReader, Feature, HiddenReader, IceReader, SecretBaseReader,
-};
+use crate::games::gen6::field::features::Feature;
 use crate::games::gen6::field::footsteps::{ORAS, Steps};
 use crate::games::gen6::field::landform::{Landform, gen6};
+use crate::games::gen6::own::{self, Kit, Own};
 use crate::games::gen6::rom::archives::GameText;
 use crate::games::gen6::rom::layout::RomLayout;
 use crate::games::gen6::screens::buttons::MENU;
+use crate::games::gen6::screens::{bag, boxes, rows, summary, townmap};
 use crate::games::gen6::subscreen::amie::{NUMBER, ORAS_PLAYER, PlayerFields};
 use crate::games::gen6::subscreen::super_training::ICONS;
-use crate::py::{Log, Result};
 
-/// An app only one game has, read by that game's own package: ORAS's soaring
-/// (`oras.field.sky`). While it runs, the navigation keys walk what it lists instead of the
-/// field's, and it is polled in the field's place.
-pub trait OwnApp {
-    /// The class its process is (`apps.RunningApp`).
-    fn app(&self) -> &'static str;
-
-    /// What the log and the poll's phase call it.
-    fn name(&self) -> &'static str;
-
-    /// The navigation keys' categories it lists things in, after the field's.
-    fn categories(&self) -> Vec<&'static str>;
-
-    /// Another app has started, this one or any other.
-    fn started(&self);
-
-    /// What the navigation keys walk while it runs, read through its process; None while it
-    /// says nothing.
-    fn listed(&self, process: i64) -> Result<Option<Field>>;
-
-    /// Say what it says of itself, every field poll while it runs.
-    fn poll(&self, process: i64) -> Result<()>;
+/// Where one game keeps its screens' cursor sources (ADR-0043), each its screen's own
+/// `Shape`, measured in that game. None where not measured: that screen is then its layout's
+/// alone, as it was before its source was found.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CursorShapes {
+    /// The X menu's button, the options' row and the party's slot (`rows.Rows`, spikes 298 and
+    /// 306); the other rows `rows` reads are the same in Omega Ruby and X.
+    pub rows: Option<rows::Shape>,
+    /// The Bag's pocket, item and mode (`bag.Chosen`, spike 297).
+    pub bag: Option<bag::Shape>,
+    /// The Pokémon the summary shows and its pages' lists (`summary.Pages`, spikes 303 and
+    /// 304).
+    pub summary: Option<summary::Shape>,
+    /// The PC Box's mode and the box its grid shows (`boxes.Mode`, `boxes.shown`, spikes 288
+    /// and 298).
+    pub r#box: Option<boxes::Shape>,
+    /// The place under the AreaNav's map cursor (`townmap.Places`, spike 309).
+    pub map_view: Option<townmap::Shape>,
 }
-
-/// Who stands where in a competition only one game has, said on the keys that say a battle's
-/// sides: ORAS's contests (`oras.screens.contest`).
-pub trait StandingsReader {
-    /// The dialogue pages just said, which name whose turn it is.
-    fn heard(&mut self, texts: &[&str]);
-
-    /// Every screen poll, with every piece of screen text on screen.
-    fn poll(&mut self, on_screen: &[ScreenText]) -> Result<()>;
-
-    /// The player's standing, or everyone else's; None out of a competition. Python's `pauses`
-    /// defaults to False.
-    fn said(&self, player: bool, pauses: bool) -> Result<Option<String>>;
-}
-
-/// The choices an opening draws without a layout, said by the game's own package: X's boy or
-/// girl and their three looks, models with no word on them (`xy.intro`).
-pub trait OpeningReader {
-    /// The class of the process the choices are made in (`apps.RunningApp`).
-    fn app(&self) -> &'static str;
-
-    /// The choice under the cursor, read through the process, when it has just opened or
-    /// moved; else None.
-    fn poll(&mut self, process: i64) -> Result<Option<Focus>>;
-}
-
-/// A Pokémon's contest conditions, an Extra, said where only one game draws them: ORAS's
-/// (`oras.screens.conditions`).
-pub trait ConditionsReader {
-    /// Every screen poll, once the screen's words are said: the words under the cursors,
-    /// everything on screen, the layouts still being written, and whether a cursor's details are
-    /// still to be said. Python's `waiting` defaults to False.
-    fn poll(
-        &mut self,
-        under: &[String],
-        on_screen: &[ScreenText],
-        settling: &IndexSet<i64>,
-        waiting: bool,
-    ) -> Result<()>;
-}
-
-/// The Pokémon one game's save keeps for its credits' moments, which scenes name as
-/// `{memory:N}`: ORAS's (`oras.memories`).
-pub trait MemoriesReader {
-    /// What the heap is swept for to find the save's object.
-    fn classes(&self) -> Vec<String>;
-    /// What a sweep found.
-    fn track(&self, found: &Found);
-    /// The species and form the save keeps for a moment, or None where it keeps none.
-    fn pokemon(&self, moment: i64) -> Result<Option<(i64, i64)>>;
-    /// The nickname the player gave the Pokémon of a moment, or None where they gave none
-    /// or no longer have it.
-    fn nickname(&self, moment: i64) -> Result<Option<String>>;
-}
-
-/// `Callable[[Memory], MemoriesReader]`.
-pub type MemoriesFactory = fn(Rc<dyn Memory>) -> Rc<dyn MemoriesReader>;
 
 /// `str | int | tuple[str, str, int]`, what `Game.furniture` says a record is: a word, the kind
 /// of use tile it is called as, or, for a record the player leaves by, the category it is listed
@@ -135,44 +64,11 @@ pub enum FurnitureKind {
 /// made as the module loads; a `Game` lives in a `static`, so here it is the function making it.
 pub type Data = fn() -> PathBuf;
 
-/// `Callable[[Memory], HiddenReader]`: a plain `fn`, since a `Game` is built once and kept in a
-/// `static`, where an `Rc<dyn Fn>` cannot be.
-pub type HiddenFactory = fn(Rc<dyn Memory>) -> Rc<dyn HiddenReader>;
-/// `Callable[[Memory, bytes, GameText], SecretBaseReader]`.
-pub type SecretBaseFactory = fn(Rc<dyn Memory>, &[u8], &GameText) -> Rc<dyn SecretBaseReader>;
-/// `Callable[[Memory, GameText], Feature]`.
-pub type FeatureFactory = fn(Rc<dyn Memory>, &GameText) -> Rc<dyn Feature>;
-/// `Callable[[Memory, GameText, Speech, Callable[[str], None]], OwnApp | None]`.
-pub type AppFactory =
-    fn(Rc<dyn Memory>, &GameText, Rc<Speech>, Log) -> Result<Option<Rc<dyn OwnApp>>>;
-/// `Callable[[Memory], DoorReader]`.
-pub type DoorFactory = fn(Rc<dyn Memory>) -> Rc<dyn DoorReader>;
-/// `Callable[[Memory], IceReader]`.
-pub type IceFactory = fn(Rc<dyn Memory>) -> Rc<dyn IceReader>;
-/// `Callable[[Memory, Layouts, LayoutFiles, GameText, Callable[[], str | None]],
-/// StandingsReader]`.
-pub type StandingsFactory = fn(
-    Rc<dyn Memory>,
-    Rc<Layouts>,
-    Rc<LayoutFiles>,
-    &GameText,
-    Rc<dyn Fn() -> Option<String>>,
-) -> Rc<RefCell<dyn StandingsReader>>;
-/// `Callable[[Memory, ClassNames, Layouts, LayoutFiles, RunningApp, GameText, Speech,
-/// Callable[[str], None], bool], ConditionsReader]`.
-pub type ConditionsFactory = fn(
-    Rc<dyn Memory>,
-    Rc<ClassNames>,
-    Rc<Layouts>,
-    Rc<LayoutFiles>,
-    Rc<RefCell<RunningApp>>,
-    &GameText,
-    Rc<Speech>,
-    Log,
-    bool,
-) -> Box<dyn ConditionsReader>;
-/// `Callable[[Memory, str], OpeningReader]`.
-pub type OpeningFactory = fn(Rc<dyn Memory>, &str) -> Box<dyn OpeningReader>;
+/// `Callable[[Memory, bytes, GameText], Feature]`: a plain `fn`, since a `Game` is built once
+/// and kept in a `static`, where an `Rc<dyn Fn>` cannot be.
+pub type FeatureFactory = fn(Rc<dyn Memory>, &[u8], &GameText) -> Rc<dyn Feature>;
+/// `Callable[[Kit], Own]`.
+pub type OwnFactory = fn(&Kit) -> Rc<dyn Own>;
 
 /// One game as the gen 6 readers read it.
 ///
@@ -191,9 +87,6 @@ pub struct Game {
     pub rom: RomLayout,
     /// Where a move model keeps the sprite it is drawn with (`mmodel.drawn_as`).
     pub drawn: i64,
-    /// The reader of its hidden Pokémon, for the field to list, or None in a game with none: ORAS's
-    /// DexNav (`games.oras.field.hidden`).
-    pub hidden: Option<HiddenFactory>,
     /// Sprite -> the move that clears the thing drawn as it, which Shift and P's way goes through:
     /// a bush Cut clears, a rock Rock Smash does, a boulder Strength pushes.
     pub clears: IndexMap<i64, i64>,
@@ -219,14 +112,6 @@ pub struct Game {
     /// leaves by: the pole in Santalune Gym's lobby, which the game slides the player down to the
     /// web room (spike 224).
     pub furniture: IndexMap<(i64, i64), FurnitureKind>,
-    /// The reader of its Secret Bases, given the executable's image to find every spot in and the
-    /// game's words to name other players' bases with, or None in a game with none: ORAS's
-    /// (`games.oras.field.secret_base`).
-    pub secret_bases: Option<SecretBaseFactory>,
-    /// The event flag before the first hidden item's, each item's its number past it: `0x44c` in
-    /// Omega Ruby's Dowsing Machine's getter, `0x4e49e4`, and in X's, `0x4ab888`
-    /// (`gen6.field.hidden_items`, spike 249).
-    pub hidden_items: i64,
     /// (zone, a trigger's script) of each trigger that gives an item, listed as a hidden item
     /// while it is armed: ORAS's Scanner. Listed wherever the hidden items are, under the sea or
     /// everywhere, since the player dives to it in a zone the zone table does not put under the
@@ -236,20 +121,25 @@ pub struct Game {
     /// is stepped round: Dewford Gym's switches, in the corridor its belts carry the player down,
     /// which light its side passages and turn nothing (spike 132). A belt is walked over too.
     pub crossed: HashSet<(i64, i64)>,
-    /// The readers of what else it has on its field to list, each in its own words: ORAS's berry
-    /// spots and Route 113's ash piles (`games.oras.field.berries`, `games.oras.field.ash`).
+    /// What it has alone, built once from the profile's kit and asked where gen 6 asks it
+    /// (`gen6.own`): ORAS's PokéNav Plus, contests, Pokéblock Kit, credits' Pokémon, Secret Base PC
+    /// and soaring (`oras.own`), X's opening (`xy.own`); nothing, in a game with none of them.
+    pub own: OwnFactory,
+    /// The readers of what else it has on its field to list, each in its own words, given the
+    /// executable's image where its table is, and the game's words: ORAS's berry spots, Route
+    /// 113's ash piles, its Secret Bases' spots and the DexNav's find
+    /// (`games.oras.field.berries`, `games.oras.field.ash`, `games.oras.field.secret_base`,
+    /// `games.oras.field.hidden`). One that shows and goes between sweeps is read at every poll
+    /// (`features.Watched`).
     pub features: Vec<FeatureFactory>,
     /// Its kinds of special ground in P's way, each saying what it lists and how it is walked,
     /// worked out once a map (`gen6.field.landform`): gen 6's own, which every game's chunks can
     /// hold, and its own after them: X's ridden Pokémon, climbing walls, grind rails, vines and
-    /// Poké Ball Factory belts, and Dewford Gym's belts.
+    /// Poké Ball Factory belts, and Dewford Gym's belts, Fortree Gym's rotating doors, Sootopolis
+    /// Gym's thin ice and a Secret Base's floor, each of the last three read through a watch of
+    /// its own as the player walks (`games.oras.field.doors`, `games.oras.field.ice`,
+    /// `games.oras.field.secret_base`).
     pub landforms: Vec<Arc<dyn Landform>>,
-    /// The reader of its rotating doors, or None in a game with none: ORAS's, in Fortree Gym
-    /// (`games.oras.field.doors`).
-    pub doors: Option<DoorFactory>,
-    /// The reader of its rooms of thin ice, or None in a game with none: ORAS's, in Sootopolis
-    /// Gym (`games.oras.field.ice`).
-    pub ice: Option<IceFactory>,
     /// The sprites of the spots a wild Pokémon leaps out of as the player walks near, listed
     /// under pokémon rather than as a thing to use: X's grass on Routes 6 and 18, `TOBI_KUSA`
     /// (2026-10-19).
@@ -264,7 +154,8 @@ pub struct Game {
     pub pickups: HashSet<i64>,
     /// The sprites of its invisible blockers, move models drawn as nothing that stand in the way:
     /// listed as nobody, and solid but where they stand in for a rotating door's arm. Not where a
-    /// sprite is a barrier (`barriers`).
+    /// sprite is a barrier (`barriers`). With them the things drawn that answer nothing, as the
+    /// things on Café Soleil's tables (`xy.PROPS`).
     pub blockers: HashSet<i64>,
     /// The scripts of the furniture records an elevator's door is, one a cell: side by side, they
     /// are one thing.
@@ -284,9 +175,6 @@ pub struct Game {
     /// them where the field's models hold no things (`mmodel.sprite_of`). None where `drawn` holds
     /// the sprite alone.
     pub models: Option<(Option<i64>, i64)>,
-    /// Its own apps' readers, each built from the memory, the ROM's words, and where to say and
-    /// log, or None where what it needs is not read: ORAS's soaring (`oras.field.sky`).
-    pub apps: Vec<AppFactory>,
     /// Warp kind -> what it is, where the kind says more than a door or stairs: ladders, a
     /// teleporter pad, the way into one building alone. A kind not here is "warp".
     pub warps: IndexMap<i64, String>,
@@ -299,20 +187,6 @@ pub struct Game {
     /// moves warps on one cell in and out of the way as a work changes: listed only while the work
     /// holds that value. The Team Flare Secret HQ's lift (spike 266).
     pub armed_warps: IndexMap<(i64, i64), (i64, i64)>,
-    /// The reader of who stands where in its competitions, built from the memory, the layouts
-    /// and their files, the ROM's words and the app running, or None in a game with none: ORAS's
-    /// contests (`oras.screens.contest`).
-    pub standings: Option<StandingsFactory>,
-    /// The reader of a Pokémon's contest conditions, built as the Extra is turned on, or None in
-    /// a game that draws none: ORAS's (`oras.screens.conditions`).
-    pub conditions: Option<ConditionsFactory>,
-    /// The reader of the choices its opening draws without a layout, built from the memory and
-    /// the player's language, or None where the opening's choices are layouts, as ORAS's are: X's
-    /// (`xy.intro`).
-    pub opening: Option<OpeningFactory>,
-    /// The reader of the Pokémon its save keeps for its credits, or None in a game whose credits
-    /// have not been looked at: ORAS's (`oras.memories`, spike 222).
-    pub memories: Option<MemoriesFactory>,
     /// Zone -> the native its teleporters' cases hand where they put the player, x, the floor in
     /// squares of height and z (`plates.teleports`): X's Laverre City Gym (spike 258). By zone, since a
     /// native's number is its zone script's own: Coumarine Gym's 56 swings a vine.
@@ -344,28 +218,24 @@ pub struct Game {
     /// set while an app has the input (`buttons`): ORAS's +0x7C and +0x9C, X's +0x70 and +0x90
     /// (spike 228).
     pub field_menu: (i64, i64),
+    /// Where its screens keep what their cursors are on (ADR-0043).
+    pub cursors: CursorShapes,
     /// Where its field camera's block keeps where the camera looks (`camera.Shape`): ORAS's, or
     /// X's (spikes 230 and 239).
     pub camera: camera::Shape,
-    /// Where the save's Bag keeps the key items of the Y button's menu (`screens.registered`,
-    /// spike 289): +0x0E in ORAS and X. None in a game that has no such menu.
-    pub registered: Option<i64>,
-    /// Where the PC Box's process keeps its mode, the pointer and the byte behind it
-    /// (`boxes.Mode`, spike 288): the same in ORAS and X. None where it has not been measured.
-    pub box_mode: Option<(i64, i64)>,
     /// The zones of the places in parts listed whole, the other parts' things out of the ROM
     /// (ADR-0042); every other place in parts is listed a part at a time.
     pub whole: HashSet<i64>,
     /// (zone, record) of a thing the player takes an item at -> the item, whose name out of the
     /// ROM the thing is called by: the game names it only as the item taken, and one model draws
-    /// both of Route 111's fossils (`Profile._game_place`).
+    /// both of Route 111's fossils (`PlaceNames.slot`).
     pub items_at: IndexMap<(i64, i64), i64>,
     /// Where the field's work holds the current zone's record, which leads to its data and the
     /// zone table: ORAS's +0xF4, X's +0xE4 (`FieldReader.anchor`, spike 282).
     pub zone_record: i64,
     /// The save's flags saying which version's story it plays: the flag of the version whose
     /// rooms are the higher zone of each pair of twins, then the other's. Of two warps on one cell
-    /// into two places, the one into the room of the story played is listed (`reader._exits`). None
+    /// into two places, the one into the room of the story played is listed (`records.exits`). None
     /// in a game whose versions share every room.
     pub version_flags: Option<(i64, i64)>,
     /// By app, the chains from its process to the objects it keeps, found from the moment it
@@ -389,20 +259,16 @@ impl Game {
             data,
             rom,
             drawn,
-            hidden: None,
             clears: IndexMap::new(),
             dowsing: None,
             barriers: HashSet::new(),
             triggers: IndexMap::new(),
             furniture: IndexMap::new(),
-            secret_bases: None,
-            hidden_items: 0x44C,
             hidden_triggers: HashSet::new(),
             crossed: HashSet::new(),
+            own: own::nothing,
             features: Vec::new(),
             landforms: gen6(),
-            doors: None,
-            ice: None,
             ambushes: HashSet::new(),
             lurkers: HashSet::new(),
             pickups: HashSet::new(),
@@ -412,14 +278,9 @@ impl Game {
             stairs: HashSet::new(),
             rooms: HashSet::new(),
             models: None,
-            apps: Vec::new(),
             warps: IndexMap::new(),
             landings: HashSet::new(),
             armed_warps: IndexMap::new(),
-            standings: None,
-            conditions: None,
-            opening: None,
-            memories: None,
             teleporting: IndexMap::new(),
             gates: false,
             form: None,
@@ -429,9 +290,8 @@ impl Game {
             amie_player: ORAS_PLAYER,
             worded: IndexSet::new(),
             field_menu: MENU,
+            cursors: CursorShapes::default(),
             camera: camera::ORAS,
-            registered: None,
-            box_mode: None,
             whole: HashSet::new(),
             items_at: IndexMap::new(),
             zone_record: 0xF4,

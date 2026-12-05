@@ -1,5 +1,136 @@
 # Changelog
 
+## [0.15.0] - 2026-11-28
+
+### Added
+
+- Ultra Sun and Ultra Moon are read as Sun and Moon are. So far they are checked in the opening,
+  up to your first Pokémon on Route 1 and its Pokémon Center: dialogue with who is speaking,
+  choices, menus, the Bag, the party, the summary, a wild battle and Hau's, a Poké Mart's buy
+  list, and the map's doors, things and people, with pathfinding. With `descriptions` on, the
+  opening cutscene is described.
+- In Sun and Moon, pa3ds reads your game's language from your save, as in the other games:
+  `language` no longer needs setting.
+- In Sun and Moon, a Poké Mart's buy list says the item under the cursor with its price, how many
+  you have and its description. The PC Box says each slot as the cursor comes to it, "row 1,
+  column 6, Slowpoke", then the Pokémon's summary. The Pokédex's list says each entry where the
+  cursor lands, an entry's page as it opens, and the counts as caught and seen.
+- In Sun and Moon, a summary says the Pokémon's types and its stats by name, each value after its
+  label, and a level-up's stats are read whole, the gains and then the totals.
+- In Sun and Moon, how many Pokémon a trainer has is said as their battle opens, as
+  `trainer_party` does in the other games.
+- In Sun and Moon, the map lists each "scene spot", a place the game starts a scene when you walk
+  onto it, usually where the story goes next. `P` leads you there and walks round every other
+  scene spot on the way, unless the only way crosses one. `P` also jumps down ledges, a Pokémon
+  Center's PC is listed as "PC", Festival Plaza is named as the X menu names it, and
+  `hidden_items = "all"` lists hidden items.
+- With `descriptions` on, the rescue on Mahalo Trail's bridge is described in Sun.
+- Touch mode works in the PSS: its screens on the map, a profile and its icon choice, the screen
+  asking whether to register someone as a friend, and the question after a trade or battle
+  whether to do something else. A button the game shows greyed out is said with "unavailable"
+  after it.
+- On the PSS's O-Power list, or with its Active panel up, `R` says the energy and its regen rate,
+  "energy 5 of 10, regen rate 4", then each power running with its level and time left, from
+  each page of the panel.
+- A PSS profile says each row's value after its label, "Location 1: United States", and its
+  History as how many times each icon is shown: "History Battle 3 times, Trade once".
+- In a trade with another player, each slot is said with its Pokémon. `R` says the Pokémon you
+  offered, and `Shift+R` the one they offered.
+- Choosing your team before a battle with another player, `Shift+R` says the team they chose and
+  `C` the time left, with a tick each second under `ticks`. The Battle Box and party you choose
+  from are said one by one, each Pokémon's name, gender and level. Touch mode works there too.
+- In a battle with another player, `C` says the Command Time and `Shift+C` the Battle Time, or "no
+  timer". Command Time ticks under `ticks`.
+- In Pokémon-Amie's Berry Picker, Head It and Tile Puzzle, `C` says the time left.
+- In the PC Box, the box's name above the slots and the "change box" button below them are said
+  as the cursor comes to them, even when it only passes them.
+
+### Changed
+
+- `R` says what is yours, `Shift+R` what is the other side's, and `C` the clock on a screen that
+  has one. In a Super Training regimen, `C` now says the time left and `Shift+C` where your
+  Pokémon stands. Head It's `R` no longer says the time: `C` does.
+- On the map, the words on the bottom screen's buttons are no longer read as they appear: touch
+  mode says each button as you come to it. A question, a description or a count is still read.
+- A clock's ticks, a trainer's Pokémon counted as beeps and the turns of a way up are a brighter
+  tone, easier to hear.
+
+### Fixed
+
+- In X and Y, `P` reaches Route 5's TM01 along the grind rail with a bend, and props nobody
+  answers at, as on the tables in Café Soleil, are no longer listed.
+- Someone the game keeps in the map's corner before their scene, as Shabboneau Castle's
+  caretaker, is no longer listed.
+- X's Pokédex says each region with its count as you move onto it, and Omega Ruby's says its
+  first choice as soon as it shows.
+- In Sun and Moon, `P` leads you to people the game talks to you from a step away or across a
+  counter, such as Sophocles in Festival Plaza's doorway and its lottery clerk.
+- In Sun and Moon, a ball you pick up, and someone who walks away during a scene, leave the list.
+- In Sun and Moon, the compass no longer starts at north before it has read the camera, which
+  could send `P`'s first way wrong.
+
+## [0.14.0] - 2026-11-21
+
+### Added
+
+- Menus are said the moment their cursor moves: the X menu, the options, the party, the name
+  entry's keyboard, the PC's menus, the move screens, the title menu and the starter's Poké
+  Balls. An option's value is said as you turn it.
+- The Bag says a pocket as you turn to it, before its item, and an item picked up with Y as you
+  pick it up. In battle, the Bag says each page as you turn to it, then the item.
+- Choosing a move's target in a horde, a shiny Pokémon is said so: "Shiny Zigzagoon".
+- A Pokémon's summary says each page as you turn to it, then the button under it if it has one,
+  and as you switch Pokémon their name, level and item and only the page you are on. In Check
+  Moves each move is said in the words of the page you are on.
+- The PC Box says each slot as soon as the pointer sets off, and each box's name as the box turns,
+  by the name you gave it.
+- A Poké Mart's count, to buy or to sell, is said with its price each time it changes, and a jump
+  of a page through its list says only the item it lands on.
+- In contests, the entrant whose portrait you move onto is said before their moves, and R and
+  Shift+R say each entrant's place as the game keeps it.
+- The AreaNav, the Town Map and the Fly map, X and Y's too, say each place as the cursor comes
+  onto it, even one it glides through, with a tone as the cursor moves. In Trainer's Eye, Berry
+  Trees and Secret Bases the area is said first as you switch to it, then each row: each berry
+  with its time since planting, each trainer with their card.
+- The Pokédex's list says each entry as you move onto it; X and Y's by its number and name, "004
+  Fennekin". Search and sort says each field with its name, "COLOR ---", and search by shape
+  says each body shape in words, "Quadruped".
+- The Move Reminder says each move's details as you move onto it: its description, category,
+  power and accuracy, or its appeal and jamming.
+- The Secret Base PC says a category of decorations you have none of empty.
+
+### Fixed
+
+- In X and Y, types, move categories and language tabs are said, where a type was said as
+  nothing.
+- X's Town Map in touch mode names its places, where it named them as party slots.
+- X's fitting room no longer reads its whole screen as it opens, and says "Do you want to quit
+  without changing clothes?" when you leave it with B.
+- Back from forgetting a move, the Bag or the Move Reminder is no longer read whole between the
+  game's messages.
+- The Pokéblock Case no longer says a Pokémon's moves and the block given again when you come back
+  from the Blender, and says a second block given to the same Pokémon.
+- TEXT SPEED's description is no longer said again each time you change the speed.
+- An item's menu over the battle Bag's list no longer reads the list whole.
+- Carrying a Pokémon in the PC Box, the slot it is over says who is in it, in a box with the same
+  name as another too.
+- A list such as YES and NO, the party's actions or the Bag's USE is said as it opens, without
+  the second or so it waited before, and pa3ds no longer falls silent for a second as you start
+  moving through a menu just opened.
+- A settings file pa3ds cannot add to safely is left as it was, where pa3ds could write one that
+  made the next start go back to every default.
+
+### Known issues
+
+- Games translated by fans, such as the Chinese Omega Ruby, are supported where possible, but not
+  as fully as the official games: pa3ds may say less there, or now and then the wrong thing.
+- The Pokédex's type picker is read whole as it opens, and which of the Central, Coastal and
+  Mountain Pokédexes Start and Select turn to is not said.
+- Switching two Pokémon in your party can now and then say only part of a Pokémon's line, such
+  as "L51" alone.
+- Turning to the Battle Box can say "BATTLE BOX" twice, and "Choose a mark." is said again each
+  time you move between CONFIRM and CANCEL on the marks screen.
+
 ## [0.13.0] - 2026-11-14
 
 ### Added

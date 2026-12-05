@@ -9,13 +9,13 @@ use crate::core::rtti::ClassNames;
 use crate::games::common::cursors::choice::ChoiceFrames;
 use crate::games::common::cursors::frame::MovedFrames;
 use crate::games::common::cursors::key::KeyCursors;
-use crate::games::common::cursors::menu::MenuCursors;
+use crate::games::common::cursors::menu::{Blank, MenuCursors};
 use crate::games::common::cursors::named::ListCursors;
 use crate::games::common::cursors::pane::CursorPanes;
 use crate::games::common::cursors::picture::PictureCursors;
 use crate::games::common::cursors::plate::plates;
 use crate::games::common::cursors::pointer::Pointers;
-use crate::games::common::cursors::shared::{CursorItem, CursorPoll, Panes, Said};
+use crate::games::common::cursors::shared::{CursorItem, CursorPoll, Panes, Said, Slot};
 use crate::games::common::layout::Layouts;
 use crate::games::common::layout_file::LayoutFiles;
 use crate::games::common::screen::{Pictures, ScreenText};
@@ -59,14 +59,29 @@ impl CursorReader {
         cursor_panes: bool,
         pictures: Option<Pictures>,
     ) -> Self {
-        CursorReader::with_occupant(layouts, names, files, cursor_panes, pictures, None)
+        CursorReader::with_occupant(
+            layouts,
+            names,
+            files,
+            cursor_panes,
+            pictures,
+            None,
+            None,
+            None,
+            Rc::new(|| false),
+        )
     }
 
     /// `cursor_panes` reads Sun's cursor pane and its boxes' pointers, which ORAS and X have
     /// none of. `pictures` says what the game calls what a picture draws now, by its image
     /// (`gen6.rom.textures`), or None. What pa3ds calls a picture the game never names, the
     /// passport's photos and Omega Ruby's boy and girl, is its own (`pictures`). `occupant`
-    /// names who is in a PC Box's slot while a Pokémon is carried (`slots`).
+    /// names who is in a PC Box's slot while a Pokémon is carried (`slots`), and `slot` the
+    /// slot its pointer is going to, as the game counts them (`slots.nth`). `blank` says what
+    /// a menu cursor framing nothing is on, where its screen names it (`menu.Blank`). `named`
+    /// says whether the screen shows no summary of the slot under its pointer, each slot then
+    /// said with who is in it.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_occupant(
         layouts: Rc<Layouts>,
         names: Rc<ClassNames>,
@@ -74,11 +89,22 @@ impl CursorReader {
         cursor_panes: bool,
         pictures: Option<Pictures>,
         occupant: Option<Occupant>,
+        slot: Option<Slot>,
+        blank: Option<Blank>,
+        named: Rc<dyn Fn() -> bool>,
     ) -> Self {
-        let panes = Rc::new(Panes::new(layouts, files, pictures, cursor_panes, occupant));
+        let panes = Rc::new(Panes::new(
+            layouts,
+            files,
+            pictures,
+            cursor_panes,
+            occupant,
+            slot,
+            named,
+        ));
         let said = Rc::new(Said::default());
         CursorReader {
-            menus: MenuCursors::new(panes.clone(), said.clone(), names),
+            menus: MenuCursors::new(panes.clone(), said.clone(), names, blank),
             pictures: PictureCursors::new(panes.clone(), said.clone()),
             cursor_panes: CursorPanes::new(panes.clone(), said.clone()),
             keys: KeyCursors::new(panes.clone(), said.clone()),
@@ -98,6 +124,11 @@ impl CursorReader {
     /// takes seconds to find a new one. Cursor pictures are found in the layouts themselves.
     pub fn track(&mut self, windows: impl IntoIterator<Item = i64>) -> Result<()> {
         self.menus.track(windows)
+    }
+
+    /// The app menus' cursors on screen, as of the last poll (`MenuCursors.shown`).
+    pub fn windows(&self) -> Vec<i64> {
+        self.menus.shown.clone()
     }
 
     /// Is there a named cursor on screen whose place each tick should sample?
@@ -142,10 +173,11 @@ impl CursorReader {
         self.pointers.poll(on_screen, &mut items)?;
         Ok(CursorPoll {
             items,
-            under: self.said.under.borrow().values().cloned().collect(),
+            under: self.said.under_each(),
             lists: self.lists.lists(),
             moving: self.lists.moving(),
             rows: self.menus.rows.clone(),
+            chased: false,
         })
     }
 }

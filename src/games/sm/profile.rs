@@ -20,15 +20,20 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 
-use crate::core::config::{Navigation, Ui};
-use crate::core::discovery::{Discovery, Found};
+use crate::core::binary::f32;
+use crate::core::config::{HIDDEN_OFF, Navigation, PARTY_BEEPS, PARTY_OFF, Ui};
+use crate::core::discovery::Found;
 use crate::core::heaps::ReadEach;
 use crate::core::memory::{self, Cache, Memory};
 use crate::core::names::Names;
 use crate::core::rtti::{ClassNames, demangle};
 use crate::core::speech::{Category, Speech};
-use crate::games::common::announce::Announcements;
+use crate::core::tones::{Tones, beeps};
+use crate::core::words::own;
+use crate::games::common::announce::{Announcements, Focus};
+use crate::games::common::battle::{MAX_ASKS, REASK};
 use crate::games::common::cursors::reader::CursorReader;
+use crate::games::common::cursors::shared::{CursorItem, CursorPoll};
 use crate::games::common::dialogue::DialogueReader;
 use crate::games::common::field::ground::Ground;
 use crate::games::common::field::guide::FieldSource;
@@ -38,20 +43,22 @@ use crate::games::common::field::things::{Field, Interactable, describe};
 use crate::games::common::layout::Layouts;
 use crate::games::common::lyt as common_lyt;
 use crate::games::common::scenes::{Scene, Scenes};
-use crate::games::common::screen::{ScreenPoll, ScreenText, ScreenTextReader};
-use crate::games::common::screen_announce::ScreenAnnouncer;
+use crate::games::common::screen::{Pictures, ScreenText, ScreenTextReader};
+use crate::games::common::screen_announce::{Heard, ScreenAnnouncer};
 use crate::games::common::session::Profile;
 use crate::games::sm::apps::{self, RunningApp};
-use crate::games::sm::battle::{self, SunBattleReader};
+use crate::games::sm::battle::{self, SunBattleReader, SunOpponentsParty};
+use crate::games::sm::r#box::{self, BoxReader};
 use crate::games::sm::field::{self, SunFieldReader, Walls};
 use crate::games::sm::gametext::SunGameText;
 use crate::games::sm::heaps::{Blocks, InBlocks};
 use crate::games::sm::langselect::{self, LangSelectReader};
+use crate::games::sm::shop::{self, ShopReader};
 use crate::games::sm::talk::{self, Speakers};
 use crate::games::sm::text::SunText;
 use crate::games::sm::zones::SunZones;
-use crate::games::sm::{lyt, msgwin};
-use crate::py::{Log, Result};
+use crate::games::sm::{SUN_LAYOUT, VersionLayout, lyt, msgwin, summary};
+use crate::py::{self, Log, Result};
 
 /// Message windows, the talk windows and utils that name their speakers, the language choice,
 /// and layout works through the DrawInfo each embeds, as in ORAS: every TextBox and cursor on screen
@@ -67,15 +74,94 @@ pub fn heap_classes() -> Vec<&'static str> {
         talk::CLASS,
         talk::UTIL_CLASS,
         langselect::CLASS,
-        common_lyt::DRAWINFO_CLASS,
+        shop::CLASS,
     ]);
+    classes.extend(r#box::CLASSES);
+    classes.push(common_lyt::DRAWINFO_CLASS);
     classes.extend(field::CLASSES);
-    classes.extend([apps::MANAGER_CLASS, battle::GAUGE_CLASS]);
+    classes.extend([
+        apps::MANAGER_CLASS,
+        battle::GAUGE_CLASS,
+        battle::BALL_CLASS,
+        summary::FRAME,
+    ]);
     classes
 }
 
 /// Without a message window class there is nothing to read: not this game, or not this version.
 pub const REQUIRED: [&str; 2] = msgwin::CLASSES;
+/// The Pokédex's app, whose cursors' items are held till they settle (`SunProfile._settled`).
+pub const POKEDEX: &str = "N3app5zukan9ZukanProcE";
+/// The battle's app, as `apps` names it: the moment a trainer's tray is looked for from.
+pub const BATTLE: &str = "N3btl10BattleProcE";
+/// The PC Box's app, as `apps` names it.
+pub const BOX_APP: &str = "N3App3Box4ProcE";
+/// The summary's app, its labels built before their values as the Box's are.
+pub const SUMMARY_APP: &str = "N3App6Status4ProcE";
+/// Polls a Pokédex cursor's item must stand with no newer one before it is said.
+pub const SETTLE: i64 = 3;
+/// The most pieces one Pokédex item holds: its first menu's, "Alola Pokédex 3 9", three.
+pub const WHOLE_LIST: usize = 4;
+
+/// A cursor -> its latest item and the polls it has stood.
+pub type Held = IndexMap<i64, (CursorItem, i64)>;
+
+/// `SunProfile._settled`, a function of what it keeps, which its test reaches without a profile.
+///
+/// The Pokédex's cursor items once each has stood `SETTLE` polls with no newer one: as its list
+/// scrolls under a cursor that stays put, the rows are redrawn a frame or two late, and a press
+/// said "012" and then "????? 012", "?????021" and then "????? 020" (spike 317). An item over more
+/// than `WHOLE_LIST` pieces is the list read at once and is dropped.
+pub fn settled(held: &mut Held, items: Vec<CursorItem>) -> Result<Vec<CursorItem>> {
+    for item in items {
+        if item.pieces.len() <= WHOLE_LIST {
+            held.insert(item.cursor, (counted(item)?, 0));
+        }
+    }
+    let ready: Vec<CursorItem> = held
+        .values()
+        .filter(|(_item, polls)| *polls >= SETTLE)
+        .map(|(item, _polls)| item.clone())
+        .collect();
+    *held = std::mem::take(held)
+        .into_iter()
+        .filter(|(_cursor, (_item, polls))| *polls < SETTLE)
+        .map(|(cursor, (item, polls))| (cursor, (item, polls + 1)))
+        .collect();
+    Ok(ready)
+}
+
+/// A Pokédex's item with its two counts said as caught and seen: "Alola Pokédex 3 9" has a
+/// Poké Ball before the 3 and a mark before the 9, which no words name.
+fn counted(item: CursorItem) -> Result<CursorItem> {
+    if item.pieces.len() != 3
+        || !item.pieces[1..]
+            .iter()
+            .all(|piece| py::isdigit(&piece.text))
+    {
+        return Ok(item);
+    }
+    let (caught, seen) = (&item.pieces[1], &item.pieces[2]);
+    let pieces = vec![
+        item.pieces[0].clone(),
+        ScreenText {
+            text: own("dex-caught", &[("count", &py::int_base10(&caught.text)?)]),
+            ..caught.clone()
+        },
+        ScreenText {
+            text: own("dex-seen", &[("count", &py::int_base10(&seen.text)?)]),
+            ..seen.clone()
+        },
+    ];
+    Ok(CursorItem { pieces, ..item })
+}
+
+/// The cursors' poll less every item and stand over a piece another reader says.
+pub fn cursors_off(mut cursors: CursorPoll, whose: impl Fn(&ScreenText) -> bool) -> CursorPoll {
+    cursors.items.retain(|item| !item.pieces.iter().any(&whose));
+    cursors.under.retain(|under| !under.iter().any(&whose));
+    cursors
+}
 
 /// The zone last listed and what was in it (people by kind alone, since they walk).
 type Listed = (i64, Vec<(String, String, Option<(i64, i64)>)>);
@@ -87,7 +173,6 @@ type Listed = (i64, Vec<(String, String, Option<(i64, i64)>)>);
 /// looks for it on the memory it is given, which Rust cannot ask a `dyn Memory`).
 #[derive(Default)]
 pub struct Options {
-    pub field_layout: field::FieldLayout,
     pub ui: Option<Ui>,
     pub navigation: Option<Navigation>,
     pub text: Option<Rc<SunText>>,
@@ -105,6 +190,13 @@ pub struct Options {
     /// Each beat's words by its id (`Described.said`); None words none.
     pub said: Option<Rc<dyn Fn(&str) -> Option<String>>>,
     pub game_text: Option<Rc<SunGameText>>,
+    pub ultra_names: Option<Rc<super::naming::AutomaticNames>>,
+    /// None is `SUN_LAYOUT`.
+    pub layout: Option<VersionLayout>,
+    /// `[pa3ds.extras] hidden_items`; None is `HIDDEN_OFF`.
+    pub hidden_items: Option<String>,
+    pub tones: Option<Rc<Tones>>,
+    pub types: Option<summary::Types>,
 }
 
 /// Sun's readers, and what each sweep and poll does with them.
@@ -125,13 +217,40 @@ pub struct SunProfile {
     log: Log,
     pub layouts: Rc<Layouts>,
     pub dialogue: RefCell<DialogueReader>,
+    /// The game's names for the stats, HP to Speed, where its text is read.
+    stat_names: Vec<String>,
+    pub summary_types: Rc<summary::SummaryTypes>,
     pub screen: RefCell<ScreenTextReader>,
     pub cursors: RefCell<CursorReader>,
     pub screen_announcer: RefCell<ScreenAnnouncer>,
     pub speakers: Rc<Speakers>,
     pub announcements: Rc<RefCell<Announcements>>,
     pub langselect: RefCell<LangSelectReader>,
+    pub shop: RefCell<ShopReader>,
+    pub r#box: RefCell<BoxReader>,
+    /// The class of the app running, as `poll_app` last learnt it.
+    app: RefCell<Option<String>>,
+    /// The Pokédex's cursors' latest items and the polls each has stood (`settled`).
+    held: RefCell<Held>,
+    /// A Mart's list is on screen with its shop object not found yet.
+    shop_wanted: Cell<bool>,
+    shop_asked: Cell<bool>,
+    stats_seen: RefCell<Option<String>>,
+    /// A level-up's stats panel as the last poll read it, and as it was last said.
+    stats_said: RefCell<Option<String>>,
+    /// A Mart's list's prices by the item on their row, as the last screen poll read them.
+    prices: RefCell<IndexMap<String, String>>,
+    /// The TextBoxes of a Mart's list's rows, its names and prices: the shop reader's.
+    shop_rows: RefCell<HashSet<i64>>,
+    /// The Pokédex is running with nothing on screen read: a page whose layout no sweep has
+    /// found yet.
+    pub(crate) blank: Cell<bool>,
+    /// Polls the Pokédex has been blank, asking a sweep every `REASK` of them.
+    blank_asks: Cell<i64>,
     pub battle: RefCell<SunBattleReader>,
+    pub opponents: Option<RefCell<SunOpponentsParty>>,
+    party_beeped: bool,
+    tones: Option<Rc<Tones>>,
     pub apps: RefCell<RunningApp>,
     pub scenes: Option<RefCell<Scenes>>,
     /// The message windows read: the last sweep's, and any a util has held since.
@@ -184,8 +303,9 @@ impl SunProfile {
     /// `phases` opens a named phase of `memory`'s cache round each poll, as ORAS's page cache
     /// has (`memory.ExactCache.phase`): the reads a poll makes are fetched together at the start
     /// of the next poll of its kind, where each was sent alone (issue 4). `scenes` is pa3ds's
-    /// words for the cutscenes, by demo (`scenes.load`), each beat worded by `said`
-    /// (`Described.said`).
+    /// words for the cutscenes, by demo or the line before (`scenes.load`), each beat worded by
+    /// `said` (`Described.said`). `layout` is where the version running keeps what Sun's readers
+    /// read (`sm.VersionLayout`).
     pub fn with(
         memory: Rc<dyn Memory>,
         names: Rc<ClassNames>,
@@ -194,7 +314,6 @@ impl SunProfile {
         options: Options,
     ) -> Self {
         let Options {
-            field_layout,
             ui,
             navigation,
             text,
@@ -208,6 +327,11 @@ impl SunProfile {
             scenes,
             said,
             game_text,
+            ultra_names,
+            layout,
+            hidden_items,
+            tones,
+            types,
         } = options;
         // The layout readers follow pointers down each layout's tree to its words, and read only
         // inside the blocks the last walk found, as the field's do (ADR-0035).
@@ -224,17 +348,93 @@ impl SunProfile {
         );
         // Menus and screens are ORAS's readers over Sun's panes: the words each TextBox on screen
         // shows, and the item under each cursor (spike 112).
-        let screen = ScreenTextReader::with(
+        let stat_names: Vec<String> = match &text {
+            None => Vec::new(),
+            Some(text) => (0..STAT_ROWS as i64)
+                .filter_map(|i| text.line(STAT_NAMES.0, STAT_NAMES.1 + i))
+                .filter(|name| !name.is_empty())
+                .collect(),
+        };
+        let summary_types = Rc::new(summary::SummaryTypes::new(
+            panes.clone(),
+            names.clone(),
+            types,
+            match &text {
+                None => IndexMap::new(),
+                Some(text) => (0..summary::TYPE_COUNT)
+                    .filter_map(|number| {
+                        text.line(summary::TYPE_NAMES, number)
+                            .filter(|word| !word.is_empty())
+                            .map(|word| (number, word))
+                    })
+                    .collect(),
+            },
+        ));
+        let picture: Pictures = {
+            let (layouts, text) = (layouts.clone(), text.clone());
+            let summary_types = summary_types.clone();
+            Rc::new(move |pane| {
+                let name = layouts.name(pane)?;
+                if rstrip_nul(&name) == summary::ICON {
+                    // Two icons of one name, the first type on the left.
+                    let mut same: Vec<(f64, i64)> = Vec::new();
+                    if let Some(r#where) = layouts.placement(pane)? {
+                        for other in layouts.tree(r#where.root).into_keys() {
+                            if layouts.name(other)? == name {
+                                same.push((f32(&layouts.pane(other)?, layouts.shape.x)?, other));
+                            }
+                        }
+                    }
+                    // `sorted` of (x, pane): as Python compares tuples.
+                    let same =
+                        py::sorted_by_lt(
+                            same,
+                            |a, b| {
+                                if a.0 != b.0 { a.0 < b.0 } else { a.1 < b.1 }
+                            },
+                        );
+                    let index = same.iter().position(|&(_x, other)| other == pane);
+                    return match index {
+                        None => Ok(None),
+                        Some(index) => summary_types.word(index),
+                    };
+                }
+                // The summary draws its stats' names as pictures, ParamName_00 to _05, in the
+                // order of the game's own names for them (spike 318).
+                let name = layouts.name(pane)?;
+                let name = rstrip_nul(&name);
+                let tail = py::slice_from(name, -2);
+                let Some(text) = &text else {
+                    return Ok(None);
+                };
+                if !name.starts_with(STAT_PANE)
+                    || tail.is_empty()
+                    || !tail.iter().all(u8::is_ascii_digit)
+                {
+                    return Ok(None);
+                }
+                let index = tail
+                    .iter()
+                    .fold(0, |number, digit| number * 10 + i64::from(digit - b'0'));
+                Ok(if index < STAT_ROWS as i64 {
+                    text.line(STAT_NAMES.0, STAT_NAMES.1 + index)
+                } else {
+                    None
+                })
+            })
+        };
+        let mut screen = ScreenTextReader::with(
             panes.clone(),
             names.clone(),
             layouts.clone(),
             msgwin::CLASSES.iter().map(|c| c.to_string()).collect(),
             text.as_ref()
                 .and_then(|text| text.line(lyt::LEVEL_WORDS.0, lyt::LEVEL_WORDS.1)),
-            None,
+            Some(picture),
             IndexMap::new(),
             HashSet::new(),
         );
+        screen.set_reworded(Rc::new(|found| Ok(words_apart(found))));
         let cursors = CursorReader::with(layouts.clone(), names.clone(), None, true, None);
         let ui = ui.unwrap_or_default();
         let screen_announcer = ScreenAnnouncer::with(speech.clone(), log.clone(), ui.pauses);
@@ -256,38 +456,74 @@ impl SunProfile {
                 said.unwrap_or_else(|| Rc::new(|_message: &str| None)),
             ))
         });
-        let langselect = LangSelectReader::new(memory.clone(), names.clone(), text.clone());
+        let langselect = LangSelectReader::new(
+            memory.clone(),
+            names.clone(),
+            text.clone(),
+            layout.unwrap_or(SUN_LAYOUT),
+        );
+        // A Poké Mart's list is one layout the cursor reader reads whole; the shop's object names
+        // the item under the cursor (`shop`).
+        let shop = ShopReader::new(
+            panes.clone(),
+            names.clone(),
+            text.clone(),
+            layout.unwrap_or(SUN_LAYOUT).shop_item,
+        );
+        // The PC Box's slots are icons with no words; the Box's objects say where the cursor is
+        // and who is there (`box`).
+        let r#box = BoxReader::new(panes.clone(), names.clone());
         // The HP box is the battle reader's to say, from the gauges behind its panels, and a
         // gauge's pointers are followed only inside the blocks the last walk found (spike 124).
-        let battle = SunBattleReader::new(panes, names.clone(), layouts.clone());
+        let battle = SunBattleReader::new(panes.clone(), names.clone(), layouts.clone());
+        // How many Pokémon a trainer has, from the balls of its tray, said or beeped as the
+        // player chose, as in gen 6.
+        let opponents = (ui.trainer_party != PARTY_OFF).then(|| {
+            RefCell::new(SunOpponentsParty::new(
+                panes,
+                names.clone(),
+                layouts.clone(),
+            ))
+        });
+        let party_beeped = ui.trainer_party == PARTY_BEEPS;
         let running = RunningApp::with(memory.clone(), names.clone(), blocks.clone());
         // The field: the player's zone and cell and what is around them (spike 113), walked by
         // ORAS's navigator, and P's way found through the walls out of the ROM (spike 114).
         // Without them, P says where the thing is and that no way is known.
         let routes = walls.is_some();
-        let reader = Rc::new(
-            SunFieldReader::with(
-                memory.clone(),
-                names.clone(),
-                zones.clone(),
-                blocks,
-                walls,
-                read_each,
-            )
-            .with_layout(field_layout),
-        );
+        let reader = Rc::new(SunFieldReader::with_hidden(
+            memory.clone(),
+            names.clone(),
+            zones.clone(),
+            blocks,
+            walls,
+            read_each,
+            layout.unwrap_or(SUN_LAYOUT),
+            hidden_items.as_deref().unwrap_or(HIDDEN_OFF),
+        ));
         // The game's own words for its people, signs, things and doors, behind the player's names
         // and ahead of the shipped (spike 291, ADR-0023).
         let named = named.unwrap_or_else(|| Rc::new(Names::default()));
-        if let Some(game_text) = &game_text {
+        if game_text.is_some() || ultra_names.is_some() {
             named.use_game(
                 Some({
                     let game_text = game_text.clone();
-                    Rc::new(move |model| game_text.sprite(model))
+                    let ultra_names = ultra_names.clone();
+                    Rc::new(move |model| {
+                        game_text
+                            .as_ref()
+                            .and_then(|text| text.sprite(model))
+                            .or_else(|| ultra_names.as_ref()?.sprites.get(&model).cloned())
+                    })
                 }),
                 Some({
                     let game_text = game_text.clone();
-                    Rc::new(move |zone, slot| game_text.place(zone, slot))
+                    Rc::new(move |zone, slot| {
+                        game_text
+                            .as_ref()
+                            .and_then(|text| text.place(zone, slot))
+                            .or_else(|| ultra_names.as_ref()?.places.get(&(zone, slot)).cloned())
+                    })
                 }),
             );
         }
@@ -323,13 +559,30 @@ impl SunProfile {
             log,
             layouts,
             dialogue: RefCell::new(dialogue),
+            stat_names,
+            summary_types,
             screen: RefCell::new(screen),
             cursors: RefCell::new(cursors),
             screen_announcer: RefCell::new(screen_announcer),
             speakers,
             announcements,
             langselect: RefCell::new(langselect),
+            shop: RefCell::new(shop),
+            r#box: RefCell::new(r#box),
+            app: RefCell::new(None),
+            held: RefCell::new(IndexMap::new()),
+            shop_wanted: Cell::new(false),
+            shop_asked: Cell::new(false),
+            stats_seen: RefCell::new(None),
+            stats_said: RefCell::new(None),
+            prices: RefCell::new(IndexMap::new()),
+            shop_rows: RefCell::new(HashSet::new()),
+            blank: Cell::new(false),
+            blank_asks: Cell::new(0),
             battle: RefCell::new(battle),
+            opponents,
+            party_beeped,
+            tones,
             apps: RefCell::new(running),
             scenes,
             windows: RefCell::new(Vec::new()),
@@ -371,27 +624,139 @@ impl SunProfile {
         // The HP box is the battle reader's to say, whole and once it holds still.
         let sides = self.battle.borrow_mut().poll(&screen.on_screen)?;
         let cursors = self.cursors.borrow_mut().poll(&screen.on_screen)?;
+        // Nor is it a cursor's: a list cursor stood over it as the battle opened, and "Rockruff7"
+        // was said before "A wild Pikipek appeared!", the box not yet on screen (Kukui's tutorial).
+        let mut cursors = cursors_off(cursors, |piece| self.battle.borrow().owns(piece));
+        if self.shop.borrow().reads() {
+            // A Mart's list: the shop's reader says the item under the cursor, which only a sweep
+            // finds as the list opens; the cursor over the list would read its rows whole.
+            let mut names: Vec<ScreenText> = Vec::new();
+            for piece in &screen.on_screen {
+                if self.layouts.name(piece.r#box)?.starts_with(shop::LIST_PANE) {
+                    names.push(piece.clone());
+                }
+            }
+            let mut prices: Vec<ScreenText> = Vec::new();
+            for piece in &screen.on_screen {
+                if self
+                    .layouts
+                    .name(piece.r#box)?
+                    .starts_with(shop::PRICE_PANE)
+                {
+                    prices.push(piece.clone());
+                }
+            }
+            *self.prices.borrow_mut() = shop::priced(&names, &prices);
+            let rows: HashSet<i64> = names.iter().chain(&prices).map(|p| p.r#box).collect();
+            *self.shop_rows.borrow_mut() = rows.clone();
+            if !rows.is_empty() {
+                // The rows are the shop reader's; the money, the count in the bag and the
+                // description are the screen's, said as they change, as ORAS's are. The cursor
+                // over the list stood over all of it, and none was said (spike 318, Route 1's
+                // Mart).
+                cursors = cursors_off(cursors, |piece| rows.contains(&piece.r#box));
+            }
+            self.shop_wanted
+                .set(!rows.is_empty() && self.shop.borrow().showing().is_none());
+        }
+        // An entry's page is built as A opens it, mid-app, and read nothing until the next whole
+        // sweep (Rowlet's, spike 317), so a blank Pokédex asks for one.
+        self.blank
+            .set(self.app.borrow().as_deref() == Some(POKEDEX) && screen.on_screen.is_empty());
+        if self.app.borrow().as_deref() == Some(POKEDEX) {
+            // A cursor over more pieces than an item holds is over the list at once, the rows'
+            // numbers among them, which the row cursor says, or over an entry's page, one number
+            // on it, which it would keep from being said as a screen ("rootpane").
+            let items = std::mem::take(&mut cursors.items);
+            cursors.items = settled(&mut self.held.borrow_mut(), items)?;
+            cursors.under.retain(|under| {
+                under.len() <= WHOLE_LIST
+                    || under.iter().filter(|p| py::isdigit(&p.text)).count() > 1
+            });
+        } else if !self.held.borrow().is_empty() {
+            self.held.borrow_mut().clear();
+        }
         // The language choice's buttons are pictures, which only its own reader can name; the
         // other readers keep up with its screen but leave it to that reader.
         if !self.langselect.borrow().showing() {
             let texts: Vec<ScreenText> = screen
                 .texts
                 .iter()
-                .filter(|text| !self.battle.borrow().owns(text))
+                .filter(|text| {
+                    !self.battle.borrow().owns(text)
+                        && !self.shop_rows.borrow().contains(&text.r#box)
+                })
                 .cloned()
                 .collect();
+            let app = self.app.borrow().clone();
+            let stats = if app.as_deref() == Some(BATTLE) {
+                stat_rows(&screen.on_screen)
+            } else {
+                None
+            };
+            let mut texts = texts;
+            if app.as_deref() == Some(BATTLE) {
+                // A row with a gain is the panel's while it slides in, before it reads whole:
+                // "HP" was said alone a poll ahead of it.
+                let gaining: HashSet<i64> = screen
+                    .on_screen
+                    .iter()
+                    .filter(|p| gain(&p.text))
+                    .map(|p| p.parent)
+                    .collect();
+                texts.retain(|text| !gaining.contains(&text.parent));
+            }
+            if let Some((said, boxes)) = stats {
+                texts.retain(|text| !boxes.contains(&text.r#box));
+                // Said once it has held a poll: the rows slide in one after another.
+                if self.stats_seen.borrow().as_deref() == Some(said.as_str())
+                    && self.stats_said.borrow().as_deref() != Some(said.as_str())
+                {
+                    *self.stats_said.borrow_mut() = Some(said.clone());
+                    (self.log)(&format!("screen shown: {said}"));
+                    self.speech.say(&said, Category::Screen);
+                }
+                *self.stats_seen.borrow_mut() = Some(said);
+            }
+            let texts = if app.as_deref() == Some(POKEDEX) {
+                counted_rows(&texts)?
+            } else if app.as_deref() == Some(BOX_APP) || app.as_deref() == Some(SUMMARY_APP) {
+                let texts = if app.as_deref() == Some(SUMMARY_APP) && !self.stat_names.is_empty() {
+                    chart_stats(&texts, &self.stat_names)
+                } else {
+                    texts
+                };
+                labelled_rows(&texts)
+            } else {
+                texts
+            };
             let texts = self._without_plates(texts)?;
             // A layout built again where it was is the one that was there, and a menu stays a
             // menu, as in ORAS.
             let mut roots = self.layouts.roots();
             roots.extend(self.layouts.buried());
             self.screen_announcer.borrow_mut().say(
-                &ScreenPoll { texts, ..screen },
+                &screen,
                 &cursors,
-                &HashSet::new(),
+                &Heard::new(texts, screen.on_screen.clone()),
                 Some(&roots),
                 None,
+                None,
+                None,
             )?;
+        }
+        let party = match &self.opponents {
+            None => None,
+            Some(opponents) => opponents.borrow_mut().poll()?,
+        };
+        if let Some(party) = party {
+            (self.log)(&format!("battle party: {party}"));
+            if !self.party_beeped {
+                self.speech
+                    .say(&own("battle-party", &[("count", &party)]), Category::Battle);
+            } else if let Some(tones) = &self.tones {
+                beeps(tones, party);
+            }
         }
         self.announcements.borrow_mut().battlers(&sides);
         // Text written over a message window is held for a screen poll before it is said.
@@ -458,6 +823,426 @@ fn leads_to(zones: Option<&SunZones>, here: i64, there: i64) -> Result<Option<St
     Ok(theirs)
 }
 
+/// `name.rstrip(b"\0")`.
+fn rstrip_nul(name: &[u8]) -> &[u8] {
+    let end = name
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(0, |at| at + 1);
+    &name[..end]
+}
+
+/// `c.islower()` for one character: its Lowercase property, as Python's is. Not in `py`.
+fn is_lower(c: char) -> bool {
+    c.is_lowercase()
+}
+
+/// `c.isupper()` for one character: its Uppercase property, as Python's is. Not in `py`.
+fn is_upper(c: char) -> bool {
+    c.is_uppercase()
+}
+
+/// Each word and number Sun draws touching on a row, two letters or more each, moved a glyph
+/// apart so they are said apart: the Pokédex entry read "Height1'00"", "Weight3.3 lbs." and
+/// "001Rowlet" (spike 318). A level mark and its number, one letter, stay one.
+pub fn words_apart(found: IndexMap<i64, ScreenText>) -> IndexMap<i64, ScreenText> {
+    let mut out = found.clone();
+    for second in found.values() {
+        let glyph = second.glyph;
+        // Stacked at one place too: the summary's move panel draws Power and Accuracy so, and
+        // "PowerAccuracy" was said.
+        let before: Vec<&ScreenText> = found
+            .values()
+            .filter(|piece| {
+                // `min(glyph, piece.glyph)`, the first unless the second is less.
+                let least = if piece.glyph < glyph {
+                    piece.glyph
+                } else {
+                    glyph
+                };
+                piece.root == second.root
+                    && piece.glyph > 0.0
+                    && !std::ptr::eq(*piece, second)
+                    && piece.left <= second.left
+                    && (piece.row - second.row).abs() < least
+            })
+            .collect();
+        if glyph <= 0.0 || before.is_empty() {
+            continue;
+        }
+        // Its own row's first: the entry's rows are closer than a glyph, and Height's value stood
+        // left of Weight's, nearer than Weight; and of those the one ending nearest its start.
+        let key = |piece: &ScreenText| {
+            (
+                (piece.row - second.row).abs(),
+                (second.left - piece.right).abs(),
+            )
+        };
+        let mut first = before[0];
+        for &piece in &before[1..] {
+            let (a, b) = (key(piece), key(first));
+            // Python's tuples: the first parts unless they differ by `!=`, then `<`.
+            let less = if a.0 != b.0 { a.0 < b.0 } else { a.1 < b.1 };
+            if less {
+                first = piece;
+            }
+        }
+        let (a, b) = (py::rstrip(&first.text), py::lstrip(&second.text));
+        let (last, start) = (a.chars().last(), b.chars().next());
+        let mixed = (last.is_some_and(py::is_alpha) && start.is_some_and(py::is_digit))
+            || (last.is_some_and(py::is_digit) && start.is_some_and(py::is_alpha));
+        let mixed = mixed || (last.is_some_and(is_lower) && start.is_some_and(is_upper));
+        let gap = second.left - first.right;
+        if a.chars().count() < 2
+            || b.chars().count() < 2
+            || !(-glyph < gap && gap < glyph)
+            || !mixed
+        {
+            continue;
+        }
+        out.insert(
+            second.r#box,
+            ScreenText {
+                left: first.right + glyph,
+                right: second.right + glyph,
+                ..second.clone()
+            },
+        );
+    }
+    out
+}
+
+/// The rows of a level-up's stats panel, a stat each.
+pub const STAT_ROWS: usize = 6;
+/// System text file 12's lines 19 to 24, the stats' names, HP to Speed, in Sun and Ultra Sun.
+pub const STAT_NAMES: (i64, i64) = (12, 19);
+/// The summary's pictures of the stats' names, in that order.
+pub const STAT_PANE: &[u8] = b"ParamName_";
+
+/// `p.text.startswith("+") and p.text[1:].strip().isdigit()`: a stat's gain, "+ 3".
+fn gain(text: &str) -> bool {
+    text.starts_with('+') && py::isdigit(py::strip(&text[1..]))
+}
+
+/// One row of a stats panel: its stat's name, what it says, and its pieces.
+type StatRow = (ScreenText, String, Vec<ScreenText>);
+
+/// A level-up's stats panel, read whole: six rows, each its own group of a stat's name, its
+/// number and, before the totals, its gain, "+ 3". The panel slides in over the battle's menu
+/// layout and only "HP" was said (Rowlet to Lv. 11, spike 318). Returns what it says, the rows
+/// top down, "HP 35 + 3, Attack 14 + 1, ...", and its TextBoxes; None where no such panel is.
+pub fn stat_rows(on_screen: &[ScreenText]) -> Option<(String, HashSet<i64>)> {
+    let mut groups: IndexMap<(i64, i64), Vec<&ScreenText>> = IndexMap::new();
+    for piece in on_screen {
+        groups
+            .entry((piece.root, piece.parent))
+            .or_default()
+            .push(piece);
+    }
+    let mut by_root: IndexMap<i64, Vec<StatRow>> = IndexMap::new();
+    for (&(root, _parent), pieces) in &groups {
+        let words: Vec<&ScreenText> = pieces
+            .iter()
+            .copied()
+            .filter(|p| !p.text.chars().any(py::is_digit))
+            .collect();
+        let numbers: Vec<&ScreenText> = pieces
+            .iter()
+            .copied()
+            .filter(|p| py::isdigit(&p.text))
+            .collect();
+        let gains: Vec<&ScreenText> = pieces.iter().copied().filter(|p| gain(&p.text)).collect();
+        if words.len() != 1
+            || numbers.len() != 1
+            || gains.len() > 1
+            || pieces.len() != 2 + gains.len()
+        {
+            continue;
+        }
+        let mut said: Vec<&str> = vec![&words[0].text, &numbers[0].text];
+        said.extend(gains.iter().map(|p| p.text.as_str()));
+        by_root.entry(root).or_default().push((
+            words[0].clone(),
+            said.join(" "),
+            pieces.iter().map(|&p| p.clone()).collect(),
+        ));
+    }
+    for rows in by_root.values() {
+        // Six names in one column: the panel shares its layout with the party slot's name and
+        // level, "Rowlet 10", and a party's slots stand in two columns.
+        for (name, _said, _pieces) in rows {
+            let mut column: Vec<&StatRow> = rows
+                .iter()
+                .filter(|row| name.glyph > 0.0 && (row.0.left - name.left).abs() < name.glyph)
+                .collect();
+            if column.len() == STAT_ROWS {
+                py::sort_by_lt(&mut column, |a, b| -a.0.row < -b.0.row);
+                let said: Vec<&str> = column.iter().map(|row| row.1.as_str()).collect();
+                let boxes: HashSet<i64> = column
+                    .iter()
+                    .flat_map(|row| row.2.iter().map(|p| p.r#box))
+                    .collect();
+                return Some((said.join(", "), boxes));
+            }
+        }
+    }
+    None
+}
+
+/// Glyphs under its label a value may stand: Exp. Points' 223 is 20 units, 1.4, under it.
+pub const VALUE_BELOW: f64 = 2.5;
+/// Glyphs a number may stand right of what it follows: HP's 15 is 3.3 past HP in the Box, and
+/// the summary's Attack, round its chart, 4.6 past the trainer's name.
+pub const NEAR: f64 = 3.5;
+
+/// The summary's stats round its chart read as one line in the game's order, each name with
+/// its number: "HP 9/24, Attack 13, Defense 10, Sp. Atk 13, Sp. Def 12, Speed 11". The names are
+/// pictures (`STAT_PANE`), two side by side read as one, "Sp. Atk/Attack", each a row above or
+/// below its number, and the numbers were said bare, "9/24 13 13 12 10 11" (Ultra Sun, spike 318).
+/// `names` are the game's names for the stats, HP to Speed; `texts` as they are where the chart
+/// is not all there.
+pub fn chart_stats(texts: &[ScreenText], names: &[String]) -> Vec<ScreenText> {
+    // (its name, x, row, the picture)
+    let mut placed: Vec<(String, f64, f64, &ScreenText)> = Vec::new();
+    for piece in texts {
+        if !piece.picture {
+            continue;
+        }
+        let parts: Vec<&str> = piece.text.split('/').collect();
+        if !parts
+            .iter()
+            .all(|part| names.iter().any(|name| name == part))
+        {
+            continue;
+        }
+        let width = (piece.right - piece.left) / parts.len() as f64;
+        for (i, part) in parts.iter().enumerate() {
+            placed.push((
+                part.to_string(),
+                piece.left + width * (i as f64 + 0.5),
+                piece.row,
+                piece,
+            ));
+        }
+    }
+    let mut placed_names: Vec<&String> = placed.iter().map(|p| &p.0).collect();
+    placed_names.sort();
+    let mut wanted: Vec<&String> = names.iter().collect();
+    wanted.sort();
+    if placed_names != wanted {
+        return texts.to_vec();
+    }
+    let root = placed[0].3.root;
+    let texts_here: Vec<&ScreenText> = texts.iter().filter(|piece| piece.root == root).collect();
+    let numbers: Vec<&ScreenText> = texts_here
+        .iter()
+        .copied()
+        .filter(|piece| !piece.picture && py::isdigit(&piece.text))
+        .collect();
+    let mut used: HashSet<i64> = HashSet::new();
+    let mut said: Vec<String> = Vec::new();
+    for name in names {
+        let (_name, x, row, _piece) = placed
+            .iter()
+            .find(|p| &p.0 == name)
+            .expect("every name placed");
+        let free: Vec<&ScreenText> = numbers
+            .iter()
+            .copied()
+            .filter(|n| !used.contains(&n.r#box))
+            .collect();
+        if free.is_empty() {
+            return texts.to_vec();
+        }
+        // `min(free, key=hypot(...))`: the first of equals.
+        let key = |n: &ScreenText| py::hypot((n.left + n.right) / 2.0 - x, n.row - row);
+        let mut head = free[0];
+        for &n in &free[1..] {
+            if key(n) < key(head) {
+                head = n;
+            }
+        }
+        // A number and what is drawn just right of it on its row: HP's "/" and its maximum.
+        let mut value: Vec<&ScreenText> = vec![head];
+        for piece in py::sorted_by_lt(texts_here.clone(), |a, b| a.left < b.left) {
+            let last = value[value.len() - 1];
+            if !std::ptr::eq(piece, last)
+                && !piece.picture
+                && !used.contains(&piece.r#box)
+                && (piece.row - head.row).abs() < head.glyph / 2.0
+                && 0.0 <= piece.left - last.right
+                && piece.left - last.right < head.glyph
+                && !piece.text.chars().any(py::is_alpha)
+            {
+                value.push(piece);
+            }
+        }
+        used.extend(value.iter().map(|p| p.r#box));
+        let joined: String = value.iter().map(|p| p.text.as_str()).collect();
+        said.push(format!("{name} {joined}"));
+    }
+    let pictures: HashSet<i64> = placed.iter().map(|p| p.3.r#box).collect();
+    let first = texts
+        .iter()
+        .find(|piece| pictures.contains(&piece.r#box))
+        .expect("a picture placed");
+    let line = ScreenText {
+        text: said.join(", "),
+        picture: false,
+        ..first.clone()
+    };
+    texts
+        .iter()
+        .filter(|piece| {
+            std::ptr::eq(*piece, first)
+                || (!used.contains(&piece.r#box) && !pictures.contains(&piece.r#box))
+        })
+        .map(|piece| {
+            if std::ptr::eq(piece, first) {
+                line.clone()
+            } else {
+                piece.clone()
+            }
+        })
+        .collect()
+}
+
+/// Each piece read straight after the one left of it on its row (`ScreenText.follows`): the
+/// PC Box's summary builds its labels first and its values after, and read them so, "Name Type OT
+/// Rowlet rewq HP Attack ... 15/33 13 14" (spike 318).
+pub fn labelled_rows(texts: &[ScreenText]) -> Vec<ScreenText> {
+    let left_of = |piece: &ScreenText| -> Option<&ScreenText> {
+        // `max(row, key=left, default=None)`: the first of equals.
+        let mut best: Option<&ScreenText> = None;
+        for other in texts {
+            if other.root == piece.root
+                && other.glyph > 0.0
+                && piece.glyph > 0.0
+                && other.left < piece.left
+                && (other.row - piece.row).abs() < piece.glyph / 2.0
+                && best.is_none_or(|best| other.left > best.left)
+            {
+                best = Some(other);
+            }
+        }
+        best
+    };
+    let worded = |piece: &ScreenText| piece.text.chars().any(py::is_alpha);
+
+    // A value follows its label, a word of its own group, and a number or a "/" what stands just
+    // left of it: HP's 15 and 33 are a group of their own. The moves, a group each, beside Timid
+    // and Overgrow, Sp. Atk right of Defense's 14, and the summary's stats round their chart, far
+    // right of its labels, are read where they were built.
+    //
+    // The label just over a number with nothing left of it, where that label has nothing
+    // right of it: the summary draws Exp. Points' and To Next Lv.'s on the rows under them.
+    let above = |piece: &ScreenText| -> Option<&ScreenText> {
+        // `min(over, key=..., default=None)`: the first of equals.
+        let mut best: Option<&ScreenText> = None;
+        for other in texts {
+            if other.root == piece.root
+                && worded(other)
+                && other.left < piece.left
+                && left_of(other).is_none()
+                && 0.0 < other.row - piece.row
+                && other.row - piece.row < VALUE_BELOW * piece.glyph
+                && !texts
+                    .iter()
+                    .any(|value| left_of(value).is_some_and(|left| std::ptr::eq(left, other)))
+                && best.is_none_or(|best| other.row - piece.row < best.row - piece.row)
+            {
+                best = Some(other);
+            }
+        }
+        best
+    };
+
+    let mut out: Vec<ScreenText> = Vec::new();
+    for piece in texts {
+        let before = if piece.follows != 0 {
+            None
+        } else {
+            left_of(piece)
+        };
+        match before {
+            Some(before)
+                if (worded(piece) && worded(before) && before.parent == piece.parent)
+                    // A picture of words, the summary's types, beside a label of another group.
+                    || (piece.picture
+                        && worded(before)
+                        && (before.picture || left_of(before).is_none()))
+                    || (!worded(piece)
+                        && (before.parent == piece.parent
+                            || piece.left - before.right < NEAR * piece.glyph)) =>
+            {
+                out.push(ScreenText {
+                    follows: before.r#box,
+                    ..piece.clone()
+                });
+                continue;
+            }
+            _ => {}
+        }
+        if before.is_none()
+            && piece.follows == 0
+            && py::isdigit(&piece.text)
+            && let Some(over) = above(piece)
+        {
+            out.push(ScreenText {
+                follows: over.r#box,
+                ..piece.clone()
+            });
+        } else {
+            out.push(piece.clone());
+        }
+    }
+    out
+}
+
+/// The Pokédex's rows of a name and two counts with the counts said as the cursor says them,
+/// caught and seen: the menu as it opened read "Alola Pokédex 1 10 Melemele Pokédex 1 10"
+/// (spike 318), and on its cursor "Alola Pokédex 1 caught 10 seen" (`_counted`).
+pub fn counted_rows(texts: &[ScreenText]) -> Result<Vec<ScreenText>> {
+    let mut rows: IndexMap<(i64, i64), Vec<&ScreenText>> = IndexMap::new();
+    for piece in texts {
+        rows.entry((piece.root, piece.parent))
+            .or_default()
+            .push(piece);
+    }
+    let mut out: IndexMap<i64, ScreenText> = texts
+        .iter()
+        .map(|piece| (piece.r#box, piece.clone()))
+        .collect();
+    for row in rows.into_values() {
+        if row.len() != 3 {
+            continue;
+        }
+        let sorted = py::sorted_by_lt(row, |a, b| a.left < b.left);
+        let (name, caught, seen) = (sorted[0], sorted[1], sorted[2]);
+        if py::isdigit(&name.text) || !(py::isdigit(&caught.text) && py::isdigit(&seen.text)) {
+            continue;
+        }
+        out.insert(
+            caught.r#box,
+            ScreenText {
+                text: own("dex-caught", &[("count", &py::int_base10(&caught.text)?)]),
+                ..caught.clone()
+            },
+        );
+        out.insert(
+            seen.r#box,
+            ScreenText {
+                text: own("dex-seen", &[("count", &py::int_base10(&seen.text)?)]),
+                ..seen.clone()
+            },
+        );
+    }
+    Ok(texts
+        .iter()
+        .map(|piece| out[&piece.r#box].clone())
+        .collect())
+}
+
 impl Profile for SunProfile {
     /// Take in what a sweep found.
     ///
@@ -499,9 +1284,24 @@ impl Profile for SunProfile {
         self.langselect
             .borrow_mut()
             .track(found.of(&[langselect::CLASS]), adding);
+        self.shop
+            .borrow_mut()
+            .track(found.of(&[shop::CLASS]), adding);
+        let boxed: Vec<i64> = r#box::CLASSES
+            .iter()
+            .flat_map(|&name| found.of(&[name]))
+            .collect();
+        self.r#box.borrow_mut().track(boxed, adding);
         self.battle
             .borrow_mut()
             .track(found.of(&[battle::GAUGE_CLASS]), adding)?;
+        if let Some(opponents) = &self.opponents {
+            opponents
+                .borrow_mut()
+                .track(found.of(&[battle::BALL_CLASS]), adding)?;
+        }
+        self.summary_types
+            .track(found.of(&[summary::FRAME]), adding);
         self.apps
             .borrow_mut()
             .track(found.of(&[apps::MANAGER_CLASS]))?;
@@ -534,43 +1334,64 @@ impl Profile for SunProfile {
     /// objects and learn the classes its module brings. One read a poll, and one more as a demo
     /// starts, for its number: the moment its scene's description starts.
     fn poll_app(&self) -> Result<bool> {
-        let (started, late, demo) = self.phase("app", || {
+        let (started, late, running, demo) = self.phase("app", || {
             let started = self.apps.borrow_mut().poll()?;
             let late = if started.is_none() {
                 self.apps.borrow_mut().late_name()?
             } else {
                 None
             };
-            let named = match &started {
-                None => late.as_deref(),
-                Some((_, name)) => name.as_deref(),
+            let running = match &started {
+                None => late.clone(),
+                Some((_, name)) => name.clone(),
             };
-            let demo = if named == Some(apps::DEMO) {
-                self.apps.borrow().demo()?
-            } else {
-                None
+            let at = running.as_deref().and_then(apps::numbers);
+            let demo = match at {
+                Some(at) => self.apps.borrow().demo_at(at)?,
+                None => None,
             };
-            Ok((started, late, demo))
+            Ok((started, late, running, demo))
         })?;
         if let Some(late) = late {
+            *self.app.borrow_mut() = Some(late.clone());
             (self.log)(&format!("app: the one started is {}", demangle(&late)));
+            // Kevin's battle on Route 1 was named a poll after it started (spike 318).
+            if late == BATTLE
+                && let Some(opponents) = &self.opponents
+            {
+                opponents.borrow_mut().begin();
+            }
         }
-        if let Some(demo) = demo {
+        if let (Some(demo), Some(running)) = (demo, &running) {
             (self.log)(&format!("app: demo {demo}"));
+            // The field's demos are numbered apart from the app's, and a scene over one names it.
             if let Some(scenes) = &self.scenes {
-                scenes.borrow_mut().demo(Some(demo), &mut self.narrate())?;
+                let app = if running == apps::DEMO {
+                    None
+                } else {
+                    Some(demangle(running))
+                };
+                scenes
+                    .borrow_mut()
+                    .demo(Some(demo), app.as_deref(), &mut self.narrate())?;
             }
         }
         let Some((pointer, name)) = started else {
             return Ok(false);
         };
-        let what = match name {
+        *self.app.borrow_mut() = name.clone();
+        let what = match &name {
             None => format!("the manager pointing at {pointer:#010x}"),
-            Some(name) => demangle(&name),
+            Some(name) => demangle(name),
         };
         (self.log)(&format!("app: another started, {what}"));
         // A battle's sides are said again on a key only while it lasts.
         self.announcements.borrow_mut().forget_sides();
+        if name.as_deref() == Some(BATTLE)
+            && let Some(opponents) = &self.opponents
+        {
+            opponents.borrow_mut().begin();
+        }
         Ok(true)
     }
 
@@ -582,7 +1403,7 @@ impl Profile for SunProfile {
 
     /// Poll dialogue. Returns whether a page was said.
     fn poll_dialogue(&self) -> Result<bool> {
-        self.phase("dialogue", || {
+        let said = self.phase("dialogue", || {
             let utils = self.utils.borrow().clone();
             let held = talk::windows(&*self.memory, &self.names, utils, &msgwin::CLASSES)?;
             let new: Vec<i64> = {
@@ -601,14 +1422,52 @@ impl Profile for SunProfile {
             }
             let shown = self.dialogue.borrow_mut().poll()?;
             self.announcements.borrow_mut().pages(&shown)
-        })
+        })?;
+        if said && let Some(opponents) = &self.opponents {
+            opponents.borrow_mut().paged();
+        }
+        // A first page waits for its speaker's name, so a scene follows the page as it is said.
+        if let Some(scenes) = &self.scenes {
+            let pages = self.announcements.borrow().said.clone();
+            for page in pages {
+                scenes.borrow_mut().heard(
+                    page.index,
+                    &page.text,
+                    self.zone.get(),
+                    &mut self.narrate(),
+                )?;
+            }
+        }
+        Ok(said)
     }
 
-    /// Poll the language choice. Returns whether it said anything.
-    fn poll_menus(&self, _discovery: &mut Discovery) -> Result<bool> {
-        let shown = self.phase("menus", || self.langselect.borrow_mut().poll())?;
+    /// Poll the language choice, a Poké Mart's list and the PC Box. Returns whether it said
+    /// anything.
+    fn poll_menus(&self) -> Result<bool> {
+        let (shown, shop_item, mut item) = self.phase("menus", || {
+            let shown = self.langselect.borrow_mut().poll()?;
+            let shop_item = self.shop.borrow_mut().poll()?;
+            let item = match &shop_item {
+                Some(item) => Some(item.clone()),
+                None => self.r#box.borrow_mut().poll()?,
+            };
+            Ok((shown, shop_item, item))
+        })?;
+        if let Some(shop_item) = shop_item {
+            let price = self.prices.borrow().get(&shop_item.label).cloned();
+            if let Some(price) = price.filter(|price| !price.is_empty()) {
+                // As ORAS says a Mart's row, "Potion $200": the price is on the item's row.
+                item = Some(Focus {
+                    label: format!("{} {price}", shop_item.label),
+                    ..shop_item
+                });
+            }
+        }
+        if let Some(item) = &item {
+            self.announcements.borrow_mut().focus(item, "menu", false);
+        }
         let Some(shown) = shown else {
-            return Ok(false);
+            return Ok(item.is_some());
         };
         if let Some(title) = &shown.title {
             (self.log)(&format!("screen shown: {title}"));
@@ -741,13 +1600,32 @@ impl Profile for SunProfile {
     }
 
     /// Whether a reader needs something only a sweep finds: the gauge behind an HP box on
-    /// screen, as in ORAS.
+    /// screen, as in ORAS, the shop's object behind a Mart's list, asked once a list, or the
+    /// layout of a Pokédex page nothing is read on, asked as it goes blank and every `REASK`
+    /// polls after, as the battle's gauges are: Rowlet's page was built after the two sweeps its
+    /// going blank brought.
     fn sweep_wanted(&self) -> Result<bool> {
+        if !self.blank.get() {
+            self.blank_asks.set(0);
+        } else if self.blank_asks.get() < MAX_ASKS * (REASK + 1) {
+            let due = self.blank_asks.get() % (REASK + 1) == 0;
+            self.blank_asks.set(self.blank_asks.get() + 1);
+            if due {
+                return Ok(true);
+            }
+        }
+        if self.shop_wanted.get() && !self.shop_asked.get() {
+            self.shop_asked.set(true);
+            return Ok(true);
+        }
+        if !self.shop_wanted.get() {
+            self.shop_asked.set(false);
+        }
         Ok(self.battle.borrow_mut().sweep_wanted())
     }
 
     /// Never: nothing of Sun and Moon's is timed so finely.
-    fn sweep_held(&self) -> bool {
+    fn sweep_held(&self, _now: f64) -> bool {
         false
     }
 

@@ -125,7 +125,7 @@ impl CursorPanes {
                 return Ok(None);
             }
         }
-        let name = self.panes.pane_name(group)?;
+        let name = self.layouts.pane_name(group)?;
         Ok(pane_words(&name))
     }
 
@@ -221,6 +221,7 @@ impl CursorPanes {
                             y,
                             anchor: pane,
                             root,
+                            worded: false,
                         },
                     ));
                 }
@@ -232,6 +233,7 @@ impl CursorPanes {
                 y,
                 anchor: 0,
                 root: 0,
+                worded: false,
             });
         };
         // `min(fits, key=...)`: the first of the least.

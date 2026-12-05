@@ -13,13 +13,13 @@ use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Category;
 use crate::games::common::field::keys::{
-    BASE_STATS, DEFAULT_CONTEXTS, ROUND_PLACE, TRAINING_ROUND,
+    BASE_STATS, DEFAULT_CONTEXTS, ROUND_PLACE, TIME, TRAINING_ROUND,
 };
 use crate::games::common::screen::ScreenText;
 use crate::games::common::touch::{ImageOf, Target};
 use crate::games::common::{lyt, pokemon};
 use crate::games::gen6::apps::FIELD;
-use crate::games::gen6::screens::distribution as d;
+use crate::games::gen6::pokeicon;
 use crate::games::gen6::subscreen::super_training;
 
 const PAGE: i64 = 0x08B00000;
@@ -56,10 +56,10 @@ fn paged(icons: i64) -> (super_training::TrainingPage, Rc<FakeMemory>, FakeClass
     let classes = FakeClasses::new(memory.clone());
     memory.u32(PAGE, &[classes.add(super_training::CLASS)]);
     memory.u32(PAGE + icons, &[ICON]);
-    memory.u32(ICON, &[classes.add(d::ICON_CLASS)]);
-    memory.u32(ICON + d::REPLACE, &[REPLACE]);
-    memory.u32(REPLACE, &[classes.add(d::REPLACE_CLASS)]);
-    memory.u32(REPLACE + d::TEXTURES, &[TABLE, 2]);
+    memory.u32(ICON, &[classes.add(pokeicon::ICON_CLASS)]);
+    memory.u32(ICON + pokeicon::REPLACE, &[REPLACE]);
+    memory.u32(REPLACE, &[classes.add(pokeicon::REPLACE_CLASS)]);
+    memory.u32(REPLACE + pokeicon::TEXTURES, &[TABLE, 2]);
     let param_class = classes.add(pokemon::PARAM_CLASS);
     for (i, species) in [255, 254].into_iter().enumerate() {
         let i = i as i64;
@@ -73,7 +73,10 @@ fn paged(icons: i64) -> (super_training::TrainingPage, Rc<FakeMemory>, FakeClass
         memory.u32(record_at, &[param]);
         memory.u32(record_at + super_training::INDEX, &[i]);
         memory.u32(TABLE + 4 * i, &[TEXTURES + 0x100 * i]);
-        memory.u32(TEXTURES + 0x100 * i + d::IMAGE, &[IMAGE + 0x1000 * i]);
+        memory.u32(
+            TEXTURES + 0x100 * i + pokeicon::IMAGE,
+            &[IMAGE + 0x1000 * i],
+        );
     }
     for (picture, image) in [
         (FIRST, IMAGE),
@@ -104,13 +107,15 @@ fn test_a_party_slot_is_named_by_the_member_whose_icon_it_draws_however_the_reco
     let found = page(super_training::ICONS);
     assert_eq!(
         (
-            found.name(FIRST, Some(FIELD)).unwrap(),
-            found.name(SECOND, Some(FIELD)).unwrap()
+            found.touched(FIRST, Some(FIELD)).unwrap(),
+            found.touched(SECOND, Some(FIELD)).unwrap()
         ),
         (Some("Breloom".to_string()), Some("Sceptile".to_string()))
     );
     assert_eq!(
-        found.name(FIRST, Some(super_training::SPARRING)).unwrap(),
+        found
+            .touched(FIRST, Some(super_training::SPARRING))
+            .unwrap(),
         None
     );
 }
@@ -120,8 +125,8 @@ fn test_xs_page_is_read_where_x_keeps_its_icons_and_records() {
     let found = page(crate::games::xy::game().training);
     assert_eq!(
         (
-            found.name(FIRST, Some(FIELD)).unwrap(),
-            found.name(SECOND, Some(FIELD)).unwrap()
+            found.touched(FIRST, Some(FIELD)).unwrap(),
+            found.touched(SECOND, Some(FIELD)).unwrap()
         ),
         (Some("Breloom".to_string()), Some("Sceptile".to_string()))
     );
@@ -131,7 +136,7 @@ fn test_xs_page_is_read_where_x_keeps_its_icons_and_records() {
 fn test_a_picture_drawing_another_image_is_not_named() {
     assert_eq!(
         page(super_training::ICONS)
-            .name(OTHER, Some(FIELD))
+            .touched(OTHER, Some(FIELD))
             .unwrap(),
         None
     );
@@ -528,7 +533,7 @@ fn keys(
     let (fake, drawn, panes) = drawing(&images);
     fake.memory.write(
         panes[panes.len() - 1] + fake.layouts.shape.name,
-        super_training::SHOT_PANE,
+        super_training::SHOT_PANE.as_bytes(),
     );
     let memory = FakeMemory::new();
     let sparring = Rc::new(RefCell::new(super_training::Round::new(
@@ -643,15 +648,18 @@ fn test_rs_table_follows_the_page_and_a_round() {
 }
 
 #[test]
-fn test_r_says_a_rounds_score_and_clock_as_last_read() {
+fn test_r_says_a_rounds_score_and_c_its_clock_as_last_read() {
     let mut sparring = rounds(Rc::new(Cell::new(0.0))).0;
     assert_eq!(sparring.numbers().unwrap(), "");
+    assert_eq!(sparring.time(), "");
     for _ in 0..2 {
         sparring
             .hear(&[score("34/50"), clock(88)].concat())
             .unwrap();
     }
-    assert_eq!(sparring.numbers().unwrap(), "34 of 50, 1:28 left");
+    assert_eq!(sparring.numbers().unwrap(), "34 of 50");
+    assert_eq!(sparring.time(), "1:28 left");
+    assert_eq!(DEFAULT_CONTEXTS[TRAINING_ROUND]["c"], TIME);
 }
 
 /// The first tutorial's round draws none (as_st_tutorial2).
@@ -1273,7 +1281,7 @@ fn test_c_says_how_far_up_and_across_the_pokemon_stands_from_where_it_started() 
     }
     assert_eq!(said, ["at the start", "7 up 2 left", "3 right", "1 down"]);
     assert_eq!(cueing(None, 0.6).0.place().unwrap(), "");
-    assert_eq!(DEFAULT_CONTEXTS[TRAINING_ROUND]["c"], ROUND_PLACE);
+    assert_eq!(DEFAULT_CONTEXTS[TRAINING_ROUND]["shift+c"], ROUND_PLACE);
 }
 
 fn fly(memory: &FakeMemory, z: f32, frames: i64, state: i64) {

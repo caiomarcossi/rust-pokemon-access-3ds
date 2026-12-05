@@ -1,6 +1,6 @@
 //! Screen announcing tests: what is said of screen text and cursors, and in what order.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -10,12 +10,13 @@ use super::fake_speech::Recorder;
 use crate::core::speech::{Category, Speech};
 use crate::games::common::announce::{Announcements, FOCUS_HEARD_POLLS, Focus, SPEAKER_POLLS};
 use crate::games::common::battle::Battler;
+use crate::games::common::clocks::{CLOCK_POLLS, Clocked, Clocks};
 use crate::games::common::cursors::shared::{CursorItem, CursorPoll};
 use crate::games::common::dialogue::{PageShown, Shown};
 use crate::games::common::screen::{ScreenPoll, ScreenText};
 use crate::games::common::screen_announce::{
-    ARRIVAL_MAX_POLLS, CURSOR_HEARD_POLLS, DETAIL_MAX_POLLS, DETAIL_POLLS, LABEL_POLLS,
-    PLACE_POLLS, REPEAT_POLLS, Scored, ScreenAnnouncer,
+    ARRIVAL_MAX_POLLS, CURSOR_HEARD_POLLS, DETAIL_MAX_POLLS, DETAIL_POLLS, Heard, LABEL_POLLS,
+    PLACE_POLLS, REPEAT_POLLS, ScreenAnnouncer,
 };
 use crate::py::{Log, Result};
 
@@ -56,8 +57,36 @@ fn piece_kw(r#box: i64, text: &str, x: f64, y: f64, root: i64, kw: Kw) -> Screen
     }
 }
 
-fn piece(r#box: i64, text: &str, x: f64, y: f64, root: i64) -> ScreenText {
+pub(crate) fn piece(r#box: i64, text: &str, x: f64, y: f64, root: i64) -> ScreenText {
     piece_kw(r#box, text, x, y, root, PLAIN)
+}
+
+/// The poll's words, all of them screen text's: `heard(poll, labels, reread, rewritten, turns)`.
+fn heard_with(
+    poll: &ScreenPoll,
+    labels: &HashSet<String>,
+    reread: &HashSet<i64>,
+    rewritten: &HashSet<i64>,
+    turns: bool,
+) -> Heard {
+    Heard {
+        labels: labels.clone(),
+        reread: reread.clone(),
+        rewritten: rewritten.clone(),
+        turns,
+        ..Heard::new(poll.texts.clone(), poll.on_screen.clone())
+    }
+}
+
+/// `heard(poll)`.
+fn heard(poll: &ScreenPoll) -> Heard {
+    heard_with(
+        poll,
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashSet::new(),
+        false,
+    )
 }
 
 /// `replace(p, changed=True)`.
@@ -84,7 +113,7 @@ fn set(items: &[i64]) -> IndexSet<i64> {
 
 /// `say`'s arguments, each Python's default unless a test gives it.
 #[derive(Default)]
-struct Args {
+pub(crate) struct Args {
     texts: Vec<ScreenText>,
     items: Vec<CursorItem>,
     on_screen: Vec<ScreenText>,
@@ -95,9 +124,16 @@ struct Args {
     moving: HashSet<i64>,
     rows: HashSet<i64>,
     subject: Option<Box<dyn Fn() -> Result<Option<String>>>>,
+    chosen: Option<IndexMap<i64, String>>,
+    title: Option<String>,
+    lead: HashSet<i64>,
+    reread: HashSet<i64>,
+    rewritten: HashSet<i64>,
+    chased: bool,
+    turns: bool,
 }
 
-fn args(texts: &[ScreenText], items: Vec<CursorItem>, on_screen: &[ScreenText]) -> Args {
+pub(crate) fn args(texts: &[ScreenText], items: Vec<CursorItem>, on_screen: &[ScreenText]) -> Args {
     Args {
         texts: texts.to_vec(),
         items,
@@ -110,76 +146,69 @@ fn labelled(words: &[&str]) -> HashSet<String> {
     words.iter().map(|word| word.to_string()).collect()
 }
 
-struct Screen {
+pub(crate) struct Screen {
     backend: Rc<Recorder>,
     announcer: ScreenAnnouncer,
 }
 
 impl Screen {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Screen::with(false)
     }
 
     fn with(pauses: bool) -> Self {
-        Screen::with_clock(pauses, None, false, None)
+        Screen::with_clocks(pauses, None)
     }
 
-    /// `Screen(pauses, tick, timed, playing)`.
-    fn with_clock(
-        pauses: bool,
-        tick: Option<Rc<dyn Fn()>>,
-        timed: bool,
-        playing: Option<Rc<dyn Fn() -> Result<bool>>>,
-    ) -> Self {
-        Screen::with_score(pauses, tick, timed, playing, None, false)
-    }
-
-    /// `Screen(pauses, tick, timed, playing, scored, score_said)`.
-    fn with_score(
-        pauses: bool,
-        tick: Option<Rc<dyn Fn()>>,
-        timed: bool,
-        playing: Option<Rc<dyn Fn() -> Result<bool>>>,
-        scored: Option<Scored>,
-        score_said: bool,
-    ) -> Self {
+    /// `Screen(pauses, clocks)`.
+    fn with_clocks(pauses: bool, clocks: Option<Box<dyn Clocked>>) -> Self {
         let backend = Recorder::new();
-        let announcer = ScreenAnnouncer::with_clock(
+        let announcer = ScreenAnnouncer::with_clocks(
             Rc::new(Speech::plain(backend.clone())),
             Rc::new(|_line: &str| {}),
             pauses,
-            tick,
-            Some(Rc::new(move || timed)),
-            playing,
-            scored,
-            score_said,
+            clocks,
         );
         Screen { backend, announcer }
     }
 
-    fn say(&mut self, given: Args) -> Vec<String> {
+    pub(crate) fn say(&mut self, given: Args) -> Vec<String> {
         let before = self.backend.spoken().len();
         let under: Vec<Vec<ScreenText>> =
             given.items.iter().map(|item| item.pieces.clone()).collect();
+        let poll = ScreenPoll {
+            texts: given.texts.clone(),
+            on_screen: given.on_screen.clone(),
+            left: given.left.clone(),
+            settling: given.settling.clone(),
+            message_lines: IndexSet::new(),
+        };
+        let words = Heard {
+            lead: given.lead.clone(),
+            ..heard_with(
+                &poll,
+                &given.labels,
+                &given.reread,
+                &given.rewritten,
+                given.turns,
+            )
+        };
         self.announcer
             .say(
-                &ScreenPoll {
-                    texts: given.texts.clone(),
-                    on_screen: given.on_screen.clone(),
-                    left: given.left.clone(),
-                    settling: given.settling.clone(),
-                    message_lines: IndexSet::new(),
-                },
+                &poll,
                 &CursorPoll {
                     items: given.items.clone(),
                     under,
                     lists: IndexMap::new(),
                     moving: given.moving.clone(),
                     rows: given.rows.clone(),
+                    chased: given.chased,
                 },
-                &given.labels,
+                &words,
                 given.roots.as_ref(),
                 given.subject.as_deref(),
+                given.chosen.as_ref(),
+                given.title.as_deref(),
             )
             .unwrap();
         self.backend.spoken()[before..].to_vec()
@@ -1113,6 +1142,49 @@ fn test_part_of_a_screen_coming_back_brings_back_the_rest_of_it() {
     );
 }
 
+/// ADR-0043: a summary page turned to is said as it opened, its words as they stand though
+/// none was written again (`reread`); a page changed with the Pokémon is said as a switch, its
+/// words as changed (`rewritten`).
+#[test]
+fn test_a_layout_reread_is_heard_whole_and_one_rewritten_as_changed() {
+    let (hp, value) = (
+        piece(1, "HP", 50.0, 85.0, SUMMARY),
+        piece(2, "20", 110.0, 85.0, SUMMARY),
+    );
+    let mut screen = Screen::new();
+    let shown = [hp.clone(), value.clone()];
+    screen.say(args(&[], vec![], &shown));
+    assert_eq!(screen.backend.spoken(), NOTHING);
+    screen.say(Args {
+        reread: HashSet::from([SUMMARY]),
+        ..args(&[], vec![], &shown)
+    });
+    assert_eq!(screen.backend.spoken(), ["HP 20"]);
+    // A switch: the first row said at once, the rest gathered, where words new to a screen up
+    // are said together.
+    let name = piece(3, "Mario", -150.0, -40.0, SUMMARY);
+    let switched = [
+        piece(2, "21", 110.0, 85.0, SUMMARY),
+        piece(3, "Luigi", -150.0, -40.0, SUMMARY),
+    ];
+    let mut said: Vec<String> = Vec::new();
+    for hint in [HashSet::new(), HashSet::from([SUMMARY])] {
+        let mut screen = Screen::new();
+        let first = [hp.clone(), value.clone(), name.clone()];
+        screen.say(args(&first, vec![], &first));
+        screen.say(Args {
+            rewritten: hint,
+            ..args(
+                &switched,
+                vec![],
+                &cat(&[std::slice::from_ref(&hp), &switched]),
+            )
+        });
+        said.push(screen.backend.spoken()[1].clone());
+    }
+    assert_eq!(said, ["HP 21 Luigi", "HP 21"]);
+}
+
 #[test]
 fn test_words_coming_back_where_words_are_leaving_come_alone() {
     // Each of Tile Puzzle's difficulty buttons, slid or swapped in for the last, came back to
@@ -1513,247 +1585,140 @@ fn test_a_changed_value_alone_in_its_group_takes_its_whole_row() {
     );
 }
 
-/// What is said of a clock shown with its first words and changed to each of the rest, a
-/// change every `polls` polls, or after each of them.
-///
-/// Python's `polls` is an int or a list; here it is always a list, `vec![5; n]` for the int.
-fn run_clock(screen: &mut Screen, texts: &[String], polls: &[usize]) -> Vec<String> {
-    let mut first = piece(1, &texts[0], -100.0, 100.0, PANEL);
-    let mut said = screen.say(args(&one(&first), vec![], &one(&first)));
-    assert_eq!(polls.len(), texts.len() - 1);
-    for (text, &gap) in texts[1..].iter().zip(polls) {
-        for _ in 0..gap - 1 {
-            said.extend(screen.on(&one(&first)));
-        }
-        first = ScreenText {
-            text: text.clone(),
-            changed: true,
-            with_layout: false,
-            ..first.clone()
-        };
-        said.extend(screen.say(args(&one(&first), vec![], &one(&first))));
-    }
-    said
+/// What the clocks were asked a poll: the words heard, the words that came or changed, the poll
+/// each layout's words came at, and whether the screen turns its rows.
+type Ask = (Vec<String>, Vec<String>, IndexMap<i64, i64>, bool);
+
+/// Clocks leaving the boxes given unsaid, keeping what they are asked: Python's `Asked`
+/// subclasses `Clocks`, whose `timed` it keeps, a game timing nothing.
+struct Asked {
+    left: Rc<RefCell<HashSet<i64>>>,
+    asked: Rc<RefCell<Vec<Ask>>>,
 }
 
-/// `run_clock` with a change every 5 polls, its default.
-fn run_clock_5(screen: &mut Screen, texts: &[String]) -> Vec<String> {
-    run_clock(screen, texts, &vec![5; texts.len() - 1])
+impl Clocked for Asked {
+    fn timed(&self) -> bool {
+        false
+    }
+
+    fn unsaid(
+        &mut self,
+        heard: &[ScreenText],
+        texts: &[ScreenText],
+        opened_at: &IndexMap<i64, i64>,
+        turns: bool,
+    ) -> Result<HashSet<i64>> {
+        self.asked.borrow_mut().push((
+            heard.iter().map(|p| p.text.clone()).collect(),
+            texts.iter().map(|p| p.text.clone()).collect(),
+            opened_at.clone(),
+            turns,
+        ));
+        Ok(self.left.borrow().clone())
+    }
 }
 
 fn words(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| text.to_string()).collect()
 }
 
+/// ADR-0013: what ticks, turns or scores is the clocks' (`common.clocks`), asked once a poll of
+/// the words screen text would say, a cursor's item and the list readers' labels left out, with
+/// every word that came or changed, the poll each layout's words came at and whether the screen
+/// turns its rows. What they leave unsaid is neither a change nor words come on screen: a clock's
+/// tick and a score changing in one poll are no rewrite of two rows.
 #[test]
-fn test_a_countdown_is_said_each_half_minute_at_10_and_its_last_5() {
-    // Berry Picker said "Time Left" every second for its whole minute (a player, 2026-10-26).
-    let ticks = Rc::new(RefCell::new(Vec::<i64>::new()));
-    let counting = ticks.clone();
-    let mut screen = Screen::with_clock(
+fn test_the_clocks_are_asked_once_a_poll_of_what_screen_text_would_say() {
+    let left: Rc<RefCell<HashSet<i64>>> = Rc::new(RefCell::new(HashSet::new()));
+    let asked: Rc<RefCell<Vec<Ask>>> = Rc::new(RefCell::new(Vec::new()));
+    let mut screen = Screen::with_clocks(
         false,
-        Some(Rc::new(move || counting.borrow_mut().push(1))),
-        true,
-        None,
+        Some(Box::new(Asked {
+            left: left.clone(),
+            asked: asked.clone(),
+        })),
     );
-    let countdown: Vec<String> = (0..=60)
-        .rev()
-        .map(|left| format!("Time Left: {left:02}"))
-        .collect();
-    let said = run_clock_5(&mut screen, &countdown);
+    let item = piece(1, "Bag", -100.0, 100.0, MENU);
+    let label = piece(2, "Potion", 0.0, 100.0, MENU);
+    let row = Kw { parent: 5, ..PLAIN };
+    let time = [
+        piece_kw(3, "Time Left:", -100.0, 0.0, PANEL, row),
+        piece_kw(4, "60", 0.0, 0.0, PANEL, row),
+    ];
+    let score = piece_kw(
+        5,
+        "SCORE 7",
+        -100.0,
+        -40.0,
+        PANEL,
+        Kw { parent: 6, ..PLAIN },
+    );
+    let everything = vec![
+        item.clone(),
+        label.clone(),
+        time[0].clone(),
+        time[1].clone(),
+        score.clone(),
+    ];
+    *left.borrow_mut() = HashSet::from([5]);
     assert_eq!(
-        said,
-        [
-            "Time Left: 60",
-            "Time Left: 30",
-            "Time Left: 10",
-            "Time Left: 05",
-            "Time Left: 04",
-            "Time Left: 03",
-            "Time Left: 02",
-            "Time Left: 01"
-        ]
+        screen.say(Args {
+            texts: everything.clone(),
+            items: vec![CursorItem::new(0x0C, vec![item.clone()], true)],
+            on_screen: everything,
+            labels: labelled(&["Potion"]),
+            turns: true,
+            ..Args::default()
+        }),
+        ["Bag", "Time Left: 60"]
     );
-    assert_eq!(ticks.borrow().len(), 60);
-}
-
-#[test]
-fn test_a_clock_counting_up_is_said_each_half_minute() {
-    let up: Vec<String> = (28..33)
-        .map(|seconds| format!("Time: 00:{seconds:02}"))
-        .collect();
-    let said = run_clock_5(&mut Screen::with_clock(false, None, true, None), &up);
-    assert_eq!(said, ["Time: 00:28", "Time: 00:30"]);
-}
-
-#[test]
-fn test_a_clock_still_ticks_past_a_missed_second_and_after_a_late_one() {
-    // Berry Picker's replay read 41 then 39 two seconds later, and 10 then 9 two polls after
-    // (as_amie_berry_picker); 31 to 29 passes the half minute, which is said.
-    let said = run_clock(
-        &mut Screen::with_clock(false, None, true, None),
-        &words(&[
-            "Time Left: 42",
-            "Time Left: 41",
-            "Time Left: 39",
-            "Time Left: 38",
-            "Time Left: 37",
-            "Time Left: 36",
-        ]),
-        &[5, 10, 5, 7, 2],
-    );
-    assert_eq!(said, ["Time Left: 42"]);
-    let said = run_clock(
-        &mut Screen::with_clock(false, None, true, None),
-        &words(&[
-            "Time Left: 33",
-            "Time Left: 32",
-            "Time Left: 31",
-            "Time Left: 29",
-        ]),
-        &[5, 5, 10],
-    );
-    assert_eq!(said, ["Time Left: 33", "Time Left: 29"]);
-}
-
-#[test]
-fn test_a_mark_is_said_once_as_a_second_won_back_bounces_the_clock_round_it() {
-    // Tile Puzzle's Unlimited gives a second back for a piece put home, and said "Time
-    // Remaining: 01:00" twice in a second (or_amie_tile_puzzle_unlimited). A clock jumping, as a
-    // finished puzzle's 28 seconds won back do, passes its marks afresh.
-    let bouncing: Vec<String> = ["01:02", "01:01", "01:00", "01:01", "01:00", "00:59"]
-        .iter()
-        .map(|seconds| format!("Time Remaining: {seconds}"))
-        .collect();
-    let said = run_clock(
-        &mut Screen::with_clock(false, None, true, None),
-        &bouncing,
-        &[5, 5, 3, 3, 5],
-    );
-    assert_eq!(said, ["Time Remaining: 01:02", "Time Remaining: 01:00"]);
-    let jumping: Vec<String> = [31, 30]
-        .into_iter()
-        .chain((30..=58).rev())
-        .map(|seconds| format!("Time Remaining: 00:{seconds}"))
-        .collect();
-    let said = run_clock_5(&mut Screen::with_clock(false, None, true, None), &jumping);
     assert_eq!(
-        said,
-        [
-            "Time Remaining: 00:31",
-            "Time Remaining: 00:30",
-            "Time Remaining: 00:58",
-            "Time Remaining: 00:30"
-        ]
+        *asked.borrow(),
+        vec![(
+            words(&["Time Left:", "60", "SCORE 7"]),
+            words(&["Bag", "Potion", "Time Left:", "60", "SCORE 7"]),
+            IndexMap::new(),
+            true
+        )]
     );
-}
-
-#[test]
-fn test_numbers_are_the_plays_while_the_player_plays() {
-    // At each piece put home Unlimited said its total and the gain it popped up, "Puzzle No. 2,
-    // 102 Points", "+2 Points" (or_amie_tile_puzzle_unlimited): nothing is said of a swap, the
-    // total only as a puzzle starts and once it is solved. Words are said.
-    let playing = Rc::new(Cell::new(false));
-    let asked = playing.clone();
-    let mut screen = Screen::with_clock(false, None, true, Some(Rc::new(move || Ok(asked.get()))));
-    let in_panel = Kw { parent: 5, ..PLAIN };
-    let puzzle = piece_kw(1, "Puzzle No. 2", -100.0, 20.0, PANEL, in_panel);
-    let total = piece_kw(2, "100 Points", 0.0, 20.0, PANEL, in_panel);
-    let both = [puzzle.clone(), total.clone()];
-    assert_eq!(
-        screen.say(args(&both, vec![], &both)),
-        ["Puzzle No. 2 100 Points"]
-    );
-    playing.set(true);
-    let more = ScreenText {
-        text: "102 Points".into(),
+    *left.borrow_mut() = HashSet::from([4]);
+    let ticked = ScreenText {
+        text: "59".to_string(),
         changed: true,
         with_layout: false,
-        ..total.clone()
+        ..time[1].clone()
     };
-    let alone = Kw {
+    let scored = ScreenText {
+        text: "SCORE 8".to_string(),
+        changed: true,
         with_layout: false,
-        ..PLAIN
+        ..score.clone()
     };
-    let gain = [
-        piece_kw(3, "+", 44.0, 0.0, PANEL, alone),
-        piece_kw(5, "2 Points", 50.0, 0.0, PANEL, alone),
-    ];
-    let question = piece(4, "Quit the puzzle?", 0.0, -50.0, MENU);
+    let now = vec![item, label, time[0].clone(), ticked.clone(), scored.clone()];
+    let mut said = screen.say(Args {
+        texts: vec![ticked, scored],
+        on_screen: now.clone(),
+        labels: labelled(&["Potion"]),
+        ..Args::default()
+    });
+    for _ in 0..DETAIL_MAX_POLLS {
+        said.extend(screen.say(Args {
+            on_screen: now.clone(),
+            labels: labelled(&["Potion"]),
+            ..Args::default()
+        }));
+    }
+    assert_eq!(said, ["SCORE 8"]);
     assert_eq!(
-        screen.say(args(
-            &cat(&[
-                std::slice::from_ref(&more),
-                &gain,
-                std::slice::from_ref(&question)
-            ]),
-            vec![],
-            &cat(&[&[puzzle.clone(), more.clone()], &gain, &[question]]),
-        )),
-        ["Quit the puzzle?"]
+        asked.borrow()[1],
+        (
+            words(&["59", "SCORE 8"]),
+            words(&["59", "SCORE 8"]),
+            IndexMap::from([(MENU, 1), (PANEL, 1)]),
+            false
+        )
     );
-    playing.set(false);
-    let solved = ScreenText {
-        text: "202 Points".into(),
-        ..more
-    };
-    assert_eq!(
-        screen.say(args(&one(&solved), vec![], &[puzzle, solved.clone()])),
-        ["Puzzle No. 2 202 Points"]
-    );
-}
-
-/// Head It's score, combo and "MISS!" came at every ball, a second apart, and queued behind
-/// the balls' names; its combo, one up each second, ticked as a clock and was said at 30 (spike
-/// 273's `--again`). Its chances left are said (players, 2026-11-04).
-#[test]
-fn test_a_games_score_is_left_unsaid_and_is_never_a_clock() {
-    let ticks = Rc::new(Cell::new(0));
-    let ticked = ticks.clone();
-    let mut screen = Screen::with_score(
-        false,
-        Some(Rc::new(move || ticked.set(ticked.get() + 1))),
-        true,
-        None,
-        Some(Rc::new(|p: &ScreenText| Ok([1, 2].contains(&p.r#box)))),
-        false,
-    );
-    let combos: Vec<String> = (28..33).map(|hits| format!("{hits}-HIT COMBO")).collect();
-    assert_eq!(run_clock_5(&mut screen, &combos), Vec::<String>::new());
-    let missed = piece(2, "MISS!", 0.0, 0.0, PANEL);
-    let chances = piece(3, "Chances:2", -100.0, 80.0, PANEL);
-    let both = [missed, chances];
-    assert_eq!(screen.say(args(&both, vec![], &both)), ["Chances:2"]);
-    assert_eq!(ticks.get(), 0);
-}
-
-/// `[pa3ds.amie] head_it_score`: the combo once while hits keep coming within 3 s, and again
-/// after a pause or once it starts over.
-#[test]
-fn test_a_games_score_asked_for_is_said_once_while_it_keeps_going_up() {
-    let ticks = Rc::new(Cell::new(0));
-    let ticked = ticks.clone();
-    let mut screen = Screen::with_score(
-        false,
-        Some(Rc::new(move || ticked.set(ticked.get() + 1))),
-        true,
-        None,
-        Some(Rc::new(|p: &ScreenText| Ok(p.r#box == 1))),
-        true,
-    );
-    let combos: Vec<String> = [
-        "3-HIT COMBO",
-        "4-HIT COMBO",
-        "5-HIT COMBO",
-        "6-HIT COMBO",
-        "3-HIT COMBO",
-    ]
-    .iter()
-    .map(|combo| combo.to_string())
-    .collect();
-    let said = run_clock(&mut screen, &combos, &[5, 5, 20, 5]);
-    assert_eq!(said, ["3-HIT COMBO", "6-HIT COMBO", "3-HIT COMBO"]);
-    assert_eq!(ticks.get(), 0);
+    assert_eq!(asked.borrow().len() as i64, 2 + DETAIL_MAX_POLLS);
 }
 
 #[test]
@@ -1778,46 +1743,26 @@ fn test_words_coming_back_while_a_game_times_the_player_come_alone() {
             },
         )
     };
+    let on_screen = cat(&[&rules, std::slice::from_ref(&gain)]);
+    let timed = Clocks::with(
+        Rc::new(|_line: &str| {}),
+        None,
+        Some(Rc::new(|| true)),
+        None,
+        None,
+        false,
+    );
     assert_eq!(
-        Screen::with_clock(false, None, true, None).say(args(
+        Screen::with_clocks(false, Some(Box::new(timed))).say(args(
             &one(&gain),
             vec![],
-            &cat(&[&rules, std::slice::from_ref(&gain)]),
+            &on_screen
         )),
         ["+28 Seconds"]
     );
-}
-
-#[test]
-fn test_no_number_is_a_clock_outside_a_game_that_times_the_player() {
-    // Taken for a clock wherever it ticked, the battle Bag's page, the Mart's counts, money, a
-    // save screen's minute and the PC Box's name went unsaid as the player changed them
-    // (as_cave_of_origin, or_mart, or_pc_box_buttons and others).
-    let countdown: Vec<String> = (56..=60)
-        .rev()
-        .map(|left| format!("Time Left: {left}"))
-        .collect();
-    assert_eq!(run_clock_5(&mut Screen::new(), &countdown), countdown);
-}
-
-#[test]
-fn test_a_number_changing_by_one_off_a_seconds_beat_is_said() {
-    // A score going up by one a poll after it came, or a play time a minute after, is no clock.
     assert_eq!(
-        run_clock(
-            &mut Screen::with_clock(false, None, true, None),
-            &words(&["SCORE 7", "SCORE 8"]),
-            &[1]
-        ),
-        ["SCORE 7", "SCORE 8"]
-    );
-    assert_eq!(
-        run_clock(
-            &mut Screen::with_clock(false, None, true, None),
-            &words(&["Play time: 14", "Play time: 15"]),
-            &[300]
-        ),
-        ["Play time: 14", "Play time: 15"]
+        Screen::new().say(args(&one(&gain), vec![], &on_screen)),
+        ["How to Play Time: 00:47 +28 Seconds"]
     );
 }
 
@@ -1956,6 +1901,66 @@ fn test_a_count_alone_under_a_cursor_is_said_after_what_names_it() {
     );
 }
 
+/// The Berry Blender writes the berry's name as its cursor moves, read the poll after, and the
+/// count waited a poll more; L and R turn the Pokéblock Kit between the Case and the Blender, and
+/// the count it was left on came back alone, "15" (or_pokeblock_kit).
+#[test]
+fn test_a_count_is_said_once_its_panel_names_it_and_with_it_as_it_comes_back() {
+    let mut screen = Screen::new();
+    let grouped = Kw {
+        parent: 0x200,
+        ..PLAIN
+    };
+    let cheri = vec![piece(1, "15", -118.0, 45.0, MENU)];
+    let name = piece_kw(2, "Cheri Berry", -190.0, -35.0, PANEL, grouped);
+    let words = piece_kw(
+        4,
+        "A Berry to be consumed by Pokémon.",
+        -180.0,
+        -83.0,
+        PANEL,
+        grouped,
+    );
+    let mut said = screen.say(args(
+        &[changed(&name)],
+        vec![CursorItem::new(0x0C, cheri.clone(), false)],
+        &cat(&[&cheri, &[name.clone(), words.clone()]]),
+    ));
+    for _ in 0..DETAIL_POLLS {
+        said.extend(screen.on(&cat(&[&cheri, &[name.clone(), words.clone()]])));
+    }
+    assert_eq!(said, ["Cheri Berry 15, A Berry to be consumed by Pokémon."]);
+    // The next berry's name is read the poll after the move, and said with it.
+    let figy = vec![piece(5, "15", -90.0, 45.0, MENU)];
+    let figy_name = ScreenText {
+        text: "Figy Berry".to_string(),
+        changed: true,
+        ..name.clone()
+    };
+    let mut said = screen.say(args(
+        &[],
+        vec![CursorItem::new(0x0C, figy.clone(), false)],
+        &cat(&[&figy, &[name.clone(), words.clone()]]),
+    ));
+    said.extend(screen.say(args(
+        std::slice::from_ref(&figy_name),
+        vec![],
+        &cat(&[&figy, &[figy_name.clone(), words.clone()]]),
+    )));
+    assert_eq!(said, ["Figy Berry 15, A Berry to be consumed by Pokémon."]);
+    // Turned away and back, its cursor opens on the berry it was left on, its panel unchanged.
+    let mut said = screen.on(&[figy_name.clone(), words.clone()]);
+    said.extend(screen.say(args(
+        &[],
+        vec![CursorItem::new(0x0C, figy.clone(), true)],
+        &cat(&[&figy, &[figy_name.clone(), words.clone()]]),
+    )));
+    for _ in 0..DETAIL_POLLS {
+        said.extend(screen.on(&cat(&[&figy, &[figy_name.clone(), words.clone()]])));
+    }
+    assert_eq!(said, ["Figy Berry 15, A Berry to be consumed by Pokémon."]);
+}
+
 #[test]
 fn test_a_cursor_on_its_way_elsewhere_drops_its_details_unsaid() {
     // The Box's pointer is held two polls on each slot before it is said, and Party 1's details
@@ -1979,6 +1984,75 @@ fn test_a_cursor_on_its_way_elsewhere_drops_its_details_unsaid() {
     );
     assert_eq!(screen.on(&everything), NOTHING);
     assert_eq!(screen.on(&everything), NOTHING);
+}
+
+/// Polled every tick as the PC Box's pointer set off, the summary turned to the slot's Pokémon a
+/// poll before the slot was said, and was read first: "Windsong", then "Party 4" (heard in play,
+/// 2026-11-17).
+#[test]
+fn test_what_changes_while_a_cursor_is_on_its_way_is_said_after_its_item() {
+    let mut screen = Screen::new();
+    let slot = vec![piece(1, "Party 4", -120.0, 70.0, MENU)];
+    let in_panel = Kw {
+        parent: 0x200,
+        ..PLAIN
+    };
+    let name = piece_kw(2, "Windsong", -190.0, -35.0, PANEL, in_panel);
+    let level = piece_kw(3, "Lv.30", -100.0, -35.0, PANEL, in_panel);
+    let everything = cat(&[&slot, &[name.clone(), level.clone()]]);
+    let mut said = screen.say(Args {
+        moving: HashSet::from([0x0C]),
+        ..args(&[changed(&name), changed(&level)], vec![], &everything)
+    });
+    assert_eq!(said, NOTHING);
+    said.extend(screen.say(args(
+        &[],
+        vec![CursorItem::new(0x0C, slot.clone(), false)],
+        &everything,
+    )));
+    for _ in 0..DETAIL_POLLS {
+        said.extend(screen.on(&everything));
+    }
+    assert_eq!(said, ["Party 4", "Windsong Lv.30"]);
+}
+
+/// The Battle Box turned its summary to bubbles as its byte moved, the pointer not yet off the
+/// slot before, and "bubbles" was said before "BATTLE BOX 2", then again as its details
+/// (or_battle_box): the last slot's details are no longer its either.
+#[test]
+fn test_what_changes_as_a_cursors_source_moves_is_said_after_its_item() {
+    let mut screen = Screen::new();
+    let before = vec![piece(1, "BATTLE BOX 4, empty", -120.0, 70.0, MENU)];
+    let slot = vec![piece(1, "BATTLE BOX 2", -120.0, 70.0, MENU)];
+    let in_panel = Kw {
+        parent: 0x200,
+        ..PLAIN
+    };
+    let name = piece_kw(2, "bubbles", -190.0, -35.0, PANEL, in_panel);
+    let level = piece_kw(3, "Lv.33", -100.0, -35.0, PANEL, in_panel);
+    screen.say(args(
+        &[],
+        vec![CursorItem::new(0x0C, before.clone(), false)],
+        &before,
+    ));
+    let everything = cat(&[&slot, &[name.clone(), level.clone()]]);
+    let mut said = screen.say(Args {
+        chased: true,
+        ..args(&[name.clone(), level.clone()], vec![], &everything)
+    });
+    assert_eq!(said, NOTHING);
+    said.extend(screen.say(Args {
+        chased: true,
+        ..args(
+            &[],
+            vec![CursorItem::new(0x0C, slot.clone(), false)],
+            &everything,
+        )
+    }));
+    for _ in 0..DETAIL_POLLS {
+        said.extend(screen.on(&everything));
+    }
+    assert_eq!(said, ["BATTLE BOX 2", "bubbles Lv.33"]);
 }
 
 #[test]
@@ -2147,6 +2221,81 @@ fn test_an_items_details_leave_out_the_item_and_a_title_said_already() {
     assert_eq!(
         bag_move(&mut screen, "Calm Mind", &tm, &tm),
         ["Calm Mind", "TMs & HMs TM04 Calms its spirit."]
+    );
+}
+
+/// Changing pockets said "Potion", then "MEDICINE" with the count and description, and an
+/// empty pocket's name came 0.27 to 0.41 s after it changed (spike 297). The Bag's pocket, from
+/// its own objects (`gen6.screens.bag`), is said first, the item queued behind it with menus
+/// set to interrupt, and the top screen's title, written after, is not said again.
+#[test]
+fn test_a_title_from_the_screens_objects_comes_before_its_item_and_is_said_once() {
+    let mut screen = Screen::new();
+    screen.announcer = ScreenAnnouncer::new(
+        Rc::new(Speech::new(
+            screen.backend.clone(),
+            HashSet::from([Category::Key, Category::Menu]),
+            None,
+        )),
+        Rc::new(|_line: &str| {}),
+    );
+    let potion = vec![piece(1, "Potion", 8.0, 90.0, MENU)];
+    assert_eq!(
+        screen.say(Args {
+            title: Some("MEDICINE".to_string()),
+            ..args(
+                &[],
+                vec![CursorItem::new(0x0C, potion.clone(), false)],
+                &potion
+            )
+        }),
+        ["MEDICINE", "Potion"]
+    );
+    let in_panel = |panel: i64| Kw {
+        with_layout: false,
+        panel,
+        ..PLAIN
+    };
+    let top = vec![
+        ScreenText {
+            plain: true,
+            changed: true,
+            ..piece_kw(20, "MEDICINE", -20.0, 110.0, PANEL, in_panel(20))
+        },
+        ScreenText {
+            changed: true,
+            ..piece_kw(
+                22,
+                "A spray for wounds.",
+                -150.0,
+                -15.0,
+                PANEL,
+                in_panel(22),
+            )
+        },
+    ];
+    let everything = cat(&[&potion, &top]);
+    let mut said = screen.say(args(&top, vec![], &everything));
+    for _ in 0..DETAIL_POLLS {
+        said.extend(screen.on(&everything));
+    }
+    assert_eq!(said, ["A spray for wounds."]);
+    assert_eq!(screen.backend.interrupting(), ["MEDICINE"]);
+    let tms = ScreenText {
+        text: "TMs & HMs".to_string(),
+        ..top[0].clone()
+    };
+    assert_eq!(
+        screen.say(Args {
+            title: Some("TMs & HMs".to_string()),
+            ..Args::default()
+        }),
+        ["TMs & HMs"]
+    );
+    assert_eq!(
+        screen.say(args(&one(&tms), vec![], &one(&tms))),
+        NOTHING,
+        "an empty pocket's title, on screen"
     );
 }
 
@@ -2529,6 +2678,250 @@ fn test_an_item_of_another_list_keeps_no_details_from_this_ones_moves() {
     }
 }
 
+/// The Bag's top screen: the item's name and count in one group, its description below.
+fn bag_top(name: &str, count: &str, about: &str, changed: bool) -> Vec<ScreenText> {
+    let at = |r#box, text, x, y, parent| ScreenText {
+        changed,
+        ..piece_kw(r#box, text, x, y, PANEL, Kw { parent, ..PLAIN })
+    };
+    vec![
+        at(30, name, -150.0, 60.0, 20),
+        at(31, count, 60.0, 60.0, 20),
+        at(32, about, -150.0, 20.0, 21),
+    ]
+}
+
+/// `{0x0C: name}`: the list's cursor's cursor source.
+fn chosen_0c(name: &str) -> Option<IndexMap<i64, String>> {
+    Some(IndexMap::from([(0x0C, name.to_string())]))
+}
+
+/// The Bag says which item it has chosen (`gen6.screens.bag`): once its top screen names it,
+/// nothing is waited for but words still being written.
+#[test]
+fn test_a_cursor_sources_details_come_the_poll_after_the_screen_names_its_item() {
+    let mut screen = Screen::new();
+    let rows = [
+        piece(1, "Poké Ball", -120.0, 70.0, MENU),
+        piece(2, "Potion", -120.0, 50.0, MENU),
+    ];
+    let potion = vec![rows[1].clone()];
+    let top = bag_top("Potion", "12", "A spray-type medicine.", true);
+    let everything = cat(&[&rows, &top]);
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("Potion"),
+            ..args(
+                &top,
+                vec![CursorItem::new(0x0C, potion, false)],
+                &everything
+            )
+        }),
+        ["Potion"]
+    );
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("Potion"),
+            ..args(&[], vec![], &everything)
+        }),
+        ["12, A spray-type medicine."]
+    );
+}
+
+/// Changing pockets quickly, the top screen was written for the pocket's first item before
+/// the one the cursor came to: its count and description were said as that one's (spike 197).
+#[test]
+fn test_a_cursor_sources_details_wait_while_the_screen_names_another_item() {
+    let mut screen = Screen::new();
+    let rows = [
+        piece(1, "Poké Ball", -120.0, 70.0, MENU),
+        piece(2, "Potion", -120.0, 50.0, MENU),
+    ];
+    let potion = vec![rows[1].clone()];
+    let stale = bag_top(
+        "Poké Ball",
+        "7",
+        "A device for catching wild Pokémon.",
+        true,
+    );
+    let everything = cat(&[&rows, &stale]);
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("Potion"),
+            ..args(
+                &stale,
+                vec![CursorItem::new(0x0C, potion, false)],
+                &everything
+            )
+        }),
+        ["Potion"]
+    );
+    let heard: Vec<Vec<String>> = (0..3)
+        .map(|_| {
+            screen.say(Args {
+                chosen: chosen_0c("Potion"),
+                ..args(&[], vec![], &everything)
+            })
+        })
+        .collect();
+    assert_eq!(heard, vec![Vec::<String>::new(); 3]);
+    let top = bag_top("Potion", "12", "A spray-type medicine.", true);
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("Potion"),
+            ..args(&top, vec![], &cat(&[&rows, &top]))
+        }),
+        ["12, A spray-type medicine."]
+    );
+}
+
+/// The TM pocket's top screen writes "TM39 Rock Tomb" where the item is "TM39": its details
+/// waited their most polls and were lost when the cursor moved sooner
+/// (or_tm_steel_wing_wingull).
+#[test]
+fn test_a_cursor_sources_item_is_named_among_the_words_written() {
+    let mut screen = Screen::new();
+    let rows = [
+        piece(1, "Rock Tomb", -120.0, 70.0, MENU),
+        piece(2, "Cut", -120.0, 50.0, MENU),
+    ];
+    let tomb = vec![rows[0].clone()];
+    let under = |r#box, text, y, parent| {
+        changed(&piece_kw(
+            r#box,
+            text,
+            -150.0,
+            y,
+            PANEL,
+            Kw { parent, ..PLAIN },
+        ))
+    };
+    let top = [
+        under(30, "TM39 Rock Tomb", 60.0, 20),
+        under(32, "Boulders are hurled.", 20.0, 21),
+    ];
+    let everything = cat(&[&rows, &top]);
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("TM39"),
+            ..args(&top, vec![CursorItem::new(0x0C, tomb, false)], &everything)
+        }),
+        ["Rock Tomb"]
+    );
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("TM39"),
+            ..args(&[], vec![], &everything)
+        }),
+        ["TM39, Boulders are hurled."]
+    );
+}
+
+/// Moving up from Max Revive onto Revive as Max Revive's details are still being written, the
+/// top screen names Max Revive, whose words end with "Revive": its count and description would
+/// be said as Revive's.
+#[test]
+fn test_a_cursor_sources_item_is_not_named_by_a_longer_name_ending_in_it() {
+    let mut screen = Screen::new();
+    let rows = [
+        piece(1, "Revive", -120.0, 70.0, MENU),
+        piece(2, "Max Revive", -120.0, 50.0, MENU),
+    ];
+    let stale = bag_top(
+        "Max Revive",
+        "2",
+        "Revives a fainted Pokémon and restores all its HP.",
+        true,
+    );
+    let everything = cat(&[&rows, &stale]);
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("Revive"),
+            ..args(
+                &stale,
+                vec![CursorItem::new(0x0C, vec![rows[0].clone()], false)],
+                &everything
+            )
+        }),
+        ["Revive"]
+    );
+    let heard: Vec<Vec<String>> = (0..3)
+        .map(|_| {
+            screen.say(Args {
+                chosen: chosen_0c("Revive"),
+                ..args(&[], vec![], &everything)
+            })
+        })
+        .collect();
+    assert_eq!(heard, vec![Vec::<String>::new(); 3]);
+    let top = bag_top(
+        "Revive",
+        "6",
+        "Revives a fainted Pokémon and restores half its HP.",
+        true,
+    );
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("Revive"),
+            ..args(&top, vec![], &cat(&[&rows, &top]))
+        }),
+        ["6, Revives a fainted Pokémon and restores half its HP."]
+    );
+}
+
+/// An item taken up with Y moves its cursor onto the same item, and the top screen, which
+/// names it already, is not written again: its details waited their most polls
+/// (or_bag_manual_sorting).
+#[test]
+fn test_a_cursor_sources_item_chosen_again_is_named_by_the_screen_as_it_stands() {
+    let mut screen = Screen::new();
+    let rows = [
+        piece(1, "Poké Ball", -120.0, 70.0, MENU),
+        piece(2, "Potion", -120.0, 50.0, MENU),
+    ];
+    let top = bag_top("Potion", "12", "A spray-type medicine.", true);
+    let everything = cat(&[&rows, &top]);
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("Potion"),
+            ..args(
+                &top,
+                vec![CursorItem::new(0x0C, vec![rows[1].clone()], false)],
+                &everything
+            )
+        }),
+        ["Potion"]
+    );
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("Potion"),
+            ..args(&[], vec![], &everything)
+        }),
+        ["12, A spray-type medicine."]
+    );
+    let standing = bag_top("Potion", "12", "A spray-type medicine.", false);
+    let carried = [piece(3, "Potion", -120.0, 30.0, MENU)];
+    let everything = cat(&[&rows[..1], &carried, &standing]);
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("Potion"),
+            ..args(
+                &[],
+                vec![CursorItem::new(0x0C, carried.to_vec(), false)],
+                &everything
+            )
+        }),
+        ["Potion"]
+    );
+    assert_eq!(
+        screen.say(Args {
+            chosen: chosen_0c("Potion"),
+            ..args(&[], vec![], &everything)
+        }),
+        ["12, A spray-type medicine."]
+    );
+}
+
 #[test]
 fn test_details_wait_for_words_being_written_no_longer_than_their_most_polls() {
     let mut screen = Screen::new();
@@ -2649,19 +3042,22 @@ fn test_words_under_a_cursor_that_settle_after_it_spoke_are_not_said_again() {
     screen.say(args(&[], items, &one(&potion)));
     let under = vec![vec![potion.clone()]];
     let before = screen.backend.spoken().len();
+    let poll = ScreenPoll {
+        texts: one(&potion),
+        on_screen: one(&potion),
+        ..ScreenPoll::default()
+    };
     screen
         .announcer
         .say(
-            &ScreenPoll {
-                texts: one(&potion),
-                on_screen: one(&potion),
-                ..ScreenPoll::default()
-            },
+            &poll,
             &CursorPoll {
                 under,
                 ..CursorPoll::default()
             },
-            &HashSet::new(),
+            &heard(&poll),
+            None,
+            None,
             None,
             None,
         )
@@ -3021,21 +3417,24 @@ fn listed(
     let under: Vec<Vec<ScreenText>> = items.iter().map(|item| item.pieces.clone()).collect();
     let lists: IndexMap<i64, HashSet<i64>> =
         IndexMap::from([(MART, rows.iter().map(|p| p.r#box).collect())]);
+    let poll = ScreenPoll {
+        texts: texts.to_vec(),
+        on_screen: on_screen.to_vec(),
+        ..ScreenPoll::default()
+    };
     screen
         .announcer
         .say(
-            &ScreenPoll {
-                texts: texts.to_vec(),
-                on_screen: on_screen.to_vec(),
-                ..ScreenPoll::default()
-            },
+            &poll,
             &CursorPoll {
                 items: items.to_vec(),
                 under,
                 lists,
                 ..CursorPoll::default()
             },
-            &HashSet::new(),
+            &heard(&poll),
+            None,
+            None,
             None,
             None,
         )
@@ -3658,6 +4057,10 @@ fn test_one_row_changing_alone_is_said_at_once() {
         piece(2, "0:13", 50.0, 0.0, OPTIONS),
     ];
     screen.say(args(&time, vec![], &time));
+    // A minute on, long past a clock's second.
+    for _ in 0..2 * CLOCK_POLLS.end {
+        screen.on(&time);
+    }
     let now = vec![time[0].clone(), rewritten(&time[1], "0:14")];
     assert_eq!(
         screen.say(args(&one(&now[1]), vec![], &now)),
@@ -3792,6 +4195,25 @@ fn test_a_cursor_sliding_into_place_as_it_opens_is_said_once() {
             &moved
         )),
         ["Contest Costume"]
+    );
+}
+
+/// The name entry's number row was said late, each digit held as a count naming nothing, in
+/// Omega Ruby and X alike (heard in play, 2026-11-17).
+#[test]
+fn test_a_keys_digit_is_said_as_the_cursor_moves_onto_it() {
+    let mut screen = Screen::new();
+    let five = vec![piece(1, "5", -40.0, 80.0, MENU)];
+    assert_eq!(
+        screen.say(args(
+            &[],
+            vec![CursorItem {
+                key: true,
+                ..CursorItem::new(0x0C, five.clone(), false)
+            }],
+            &five
+        )),
+        ["5"]
     );
 }
 
@@ -4021,4 +4443,39 @@ fn test_each_side_is_kept_as_last_said_until_another_app_starts() {
     announcements.forget_sides();
     assert_eq!(announcements.sides(true), None);
     assert_eq!(announcements.sides(false), None);
+}
+
+/// Trainer's Eye's card, rewritten as the area turned, cut off the area's name under
+/// `interrupt`, "Route 114", then "Kindler Bernie" (or_areanav_trainers_bug, heard in play).
+#[test]
+fn test_a_rewrite_just_after_a_title_waits_behind_it() {
+    let mut screen = Screen::new();
+    screen.announcer = ScreenAnnouncer::new(
+        Rc::new(Speech::new(
+            screen.backend.clone(),
+            HashSet::from([Category::Key, Category::Menu]),
+            None,
+        )),
+        Rc::new(|_line: &str| {}),
+    );
+    let card = [
+        piece(1, "Kindler Bernie", -100.0, 100.0, PANEL),
+        piece(2, "Strategy", -100.0, 70.0, PANEL),
+        piece(3, "Burn it all down!", -100.0, 40.0, PANEL),
+    ];
+    screen.on(&card);
+    let rewritten: Vec<ScreenText> = card
+        .iter()
+        .map(|p| ScreenText {
+            changed: true,
+            with_layout: false,
+            ..p.clone()
+        })
+        .collect();
+    let said = screen.say(Args {
+        title: Some("Route 114".to_string()),
+        ..args(&rewritten, vec![], &card)
+    });
+    assert_eq!(said[..2], ["Route 114", "Kindler Bernie"]);
+    assert_eq!(screen.backend.interrupting(), ["Route 114"]);
 }

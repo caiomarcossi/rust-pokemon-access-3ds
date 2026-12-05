@@ -1,42 +1,47 @@
-//! The ORAS profile's use of the game's own words: a place said on arriving, the rival, where
-//! an exit leads, and the PC.
+//! The gen 6 profile: the field's voices, P's ways and touch mode's targets logged, the rival and
+//! where an exit leads named by the game's words, the PC, and what each game sweeps for.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use super::fake_memory::{CODE, FakeMemory};
-use super::fake_rom::TmpDir;
+use super::fake_memory::{CODE, FakeClasses, FakeMemory};
 use super::fake_speech::Recorder;
-use super::fake_words::words_in;
 use super::test_field::{
-    Given, HOUSE, PC_TILE, POOCHYENA, ROUTE, ROUTE_BLOCK, TABLE, TOWN, TOWN_BLOCK, TOWN_CHUNK,
-    Town, border, dex_nav, field_reader, game,
+    FILE, HOLDER, PC_TILE, POOCHYENA, ROUTE_BLOCK, TOWN, TOWN_BLOCK, TOWN_CHUNK, Town, border, game,
 };
 use crate::core::bcsar::Sound;
 use crate::core::clips::Clips;
 use crate::core::config::{Amie, Tables};
+use crate::core::discovery::Found;
 use crate::core::loudness::Loudness;
 use crate::core::memory::{Cache, Memory};
 use crate::core::names::Names;
 use crate::core::rtti::ClassNames;
-use crate::core::speech::Speech;
+use crate::core::speech::{Category, Speech};
+use crate::games::common::dialogue::{PageShown, Shown, TextWritten};
 use crate::games::common::field::keys::{ENEMY_SIDE, ITEM_NEXT, MODE_TOGGLE, OUR_SIDE, PATHFIND};
-use crate::games::common::field::things::{Interactable, WARP_SOURCE};
 use crate::games::common::session::Ways;
 use crate::games::common::touch::Target;
-use crate::games::gen6::apps::{BATTLE, DEMO, FIELD};
-use crate::games::gen6::field::mapblock;
-use crate::games::gen6::field::mmodel::PLAYER_INDEX;
-use crate::games::gen6::field::zonetable::{INFO_NAME, INFO_SIZE};
-use crate::games::gen6::game::{Game, OwnApp};
-use crate::games::gen6::profile::{CUE_SOUND, Gen6Profile, Options};
+use crate::games::gen6::apps::{BATTLE, DEMO, FIELD, MANAGER_CLASS};
+use crate::games::gen6::feedback::{CUE_SOUND, FeedbackSounds, Plays};
+use crate::games::gen6::field::features::Tracked;
+use crate::games::gen6::field::landform::{Here, Landform, gen6};
+use crate::games::gen6::field::voice::{Said, Speaking};
+use crate::games::gen6::field::{dowsing, mapblock};
+use crate::games::gen6::game::Game;
+use crate::games::gen6::own::{Kit, Own};
+use crate::games::gen6::profile::{AfterForget, Gen6Profile, HELD_MOST, Options, STILL};
 use crate::games::gen6::rom::archives::{GameText, no_text};
+use crate::games::gen6::screens::summary::SUMMARY;
+use crate::games::gen6::screens::{partyicons, reminder, rows};
 use crate::games::oras::field::hidden::PLAYER_WORK_CLASS;
+use crate::games::oras::own::Oras;
 use crate::games::{gen6::gflheap, oras::field::sky};
 use crate::games::{oras, xy};
-use crate::py::{Log, Result};
+use crate::py::{Log, PySet, Result};
 
 const WORK_OBJECT: i64 = 0x7A;
 const MAY: i64 = 0x13A;
@@ -89,7 +94,7 @@ impl Cache for Phased {
     }
 }
 
-fn no_log() -> Log {
+pub(crate) fn no_log() -> Log {
     Rc::new(|_: &str| {})
 }
 
@@ -103,7 +108,7 @@ fn profile(
 }
 
 /// `profile(town, text, named, log, game)`: Python's `game` defaults to `oras.GAME`.
-fn profile_of(
+pub(crate) fn profile_of(
     town: &Town,
     text: GameText,
     named: Option<Rc<Names>>,
@@ -136,136 +141,104 @@ fn names(shipped: &[(&str, &str)]) -> Rc<Names> {
     Rc::new(Names::new(Some(&shipped), None, None, None, None).unwrap())
 }
 
-/// The game turns the place's name when the place changes, not the zone: walking out of a house
-/// into its own town arrives nowhere (spike 87).
-#[test]
-fn test_the_place_is_said_on_arriving_and_not_on_walking_into_a_building() {
-    let town = Town::new();
-    let (made, backend) = profile(&town, GameText::new(places(), trainers()), None, no_log());
-    made.poll_field().unwrap();
-    assert_eq!(backend.spoken(), ["Littleroot Town"]);
-    town.model(0, HOUSE, PLAYER_INDEX, 0xAC, (5, 5));
-    made.poll_field().unwrap();
-    town.model(0, TOWN, PLAYER_INDEX, 0xAC, (94, 172));
-    made.poll_field().unwrap();
-    assert_eq!(backend.spoken(), ["Littleroot Town"]);
-    town.model(0, TOWN, PLAYER_INDEX, 0xAC, (99, 150));
-    made.poll_field().unwrap();
-    assert_eq!(backend.spoken(), ["Littleroot Town", "Route 101"]);
+/// A landform's watch that speaks, a numbered line each time it is asked: a game's own field
+/// voice, as ORAS's decorating cursor is.
+struct Talker {
+    asked: Cell<i64>,
 }
 
-/// ADR-0042: a part of a place in parts is said as the player walks into it, from another
-/// place or the next part, and not on walking out of a house back into it; and an exit into a
-/// part says the part, the way out of a house of the place too ("way out to
-/// South Side" said nothing of where). Here the town's two zones are given parts of their own.
-#[test]
-fn test_a_part_of_a_place_is_said_walking_into_it_and_by_the_exits_into_it() {
-    let tmp_path = TmpDir::new();
-    words_in(
-        tmp_path.path(),
-        &format!(
-            "part-{TOWN:#x} = Northern {{ $place }}\npart-{ROUTE:#x} = Southern {{ $place }}\n"
-        ),
-        "oras",
-        "en",
-        "zones.ftl",
-    );
-    let town = Town::new();
-    let (made, backend) = profile(&town, GameText::new(places(), trainers()), None, no_log());
-    made.poll_field().unwrap();
-    assert_eq!(backend.spoken(), ["Northern Littleroot Town"]);
-    town.model(0, HOUSE, PLAYER_INDEX, 0xAC, (5, 5));
-    made.poll_field().unwrap();
-    let door = Interactable {
-        zone: Some(TOWN),
-        ..Interactable::new("exits", "door", (5, 6))
-    };
-    assert_eq!(
-        made.navigator
-            .borrow()
-            .destination(&door, HOUSE)
-            .unwrap()
-            .as_deref(),
-        Some("Northern Littleroot Town")
-    );
-    town.model(0, TOWN, PLAYER_INDEX, 0xAC, (94, 172));
-    made.poll_field().unwrap();
-    assert_eq!(backend.spoken(), ["Northern Littleroot Town"]);
-    let edge = Interactable {
-        zone: Some(ROUTE),
-        ..Interactable::new("exits", "edge", (95, 159))
-    };
-    assert_eq!(
-        made.navigator
-            .borrow()
-            .destination(&edge, TOWN)
-            .unwrap()
-            .as_deref(),
-        Some("Southern Route 101")
-    );
-    town.model(0, TOWN, PLAYER_INDEX, 0xAC, (99, 150));
-    made.poll_field().unwrap();
-    assert_eq!(
-        backend.spoken(),
-        ["Northern Littleroot Town", "Southern Route 101"]
-    );
+impl Tracked for Talker {
+    fn classes(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    fn track(&self, _found: &Found) -> Result<()> {
+        Ok(())
+    }
+
+    fn speaking(self: Rc<Self>) -> Option<Rc<dyn Speaking>> {
+        Some(self)
+    }
 }
 
-/// ADR-0042: a thing standing in another part of the player's place says the part; one in the
-/// player's own part, an exit into that part, and a place of no parts say nothing more.
+impl Speaking for Talker {
+    fn said(&self, _here: &Here) -> Result<Option<Said>> {
+        self.asked.set(self.asked.get() + 1);
+        let words = format!("game {}", self.asked.get());
+        Ok(Some(Said {
+            words: words.clone(),
+            category: Category::Menu,
+            logged: words,
+        }))
+    }
+}
+
+/// A landform read through `Talker`. Python's keeps the talker it is given; a landform here is
+/// shared between threads and keeps none, so it makes one for the one field reader that asks.
+#[derive(Debug)]
+struct Talking;
+
+impl Landform for Talking {
+    fn watch(
+        &self,
+        _memory: Rc<dyn Memory>,
+        _image: &[u8],
+        _text: &GameText,
+    ) -> Option<Rc<dyn Tracked>> {
+        Some(Rc::new(Talker {
+            asked: Cell::new(0),
+        }))
+    }
+}
+
+/// The field's voices are polled in the order the profile writes down: gen 6's own, the
+/// Dowsing Machine's lights, then the game's own, as ORAS's decorating cursor, each logged and
+/// said as it says. The lights are read while nothing says where the player is, as they were
+/// before the field's voices, and say a colour read on that poll and the next; the game's say
+/// nothing then.
 #[test]
-fn test_a_thing_of_another_part_is_said_with_its_part() {
-    let tmp_path = TmpDir::new();
-    words_in(
-        tmp_path.path(),
-        &format!(
-            "part-{TOWN:#x} = Northern {{ $place }}\npart-{ROUTE:#x} = Southern {{ $place }}\n"
-        ),
-        "oras",
-        "en",
-        "zones.ftl",
-    );
-    let mut town = Town::new();
-    let both = vec![TOWN, ROUTE];
-    town.reader = field_reader(
-        town.memory.clone(),
-        Given {
-            parts: IndexMap::from([(TOWN, both.clone()), (ROUTE, both.clone())]),
-            ..Given::default()
-        },
-        Game {
-            hidden: Some(dex_nav),
-            ..game()
-        },
-    );
-    town.memory.u16(TABLE + ROUTE * INFO_SIZE + INFO_NAME, 170);
-    let (made, _) = profile(&town, GameText::new(places(), trainers()), None, no_log());
+fn test_the_field_voices_say_gen_6s_first_then_the_games() {
+    let (process, work, record) = (0x08C65224, 0x08248DD4, 0x0828B748);
+    let town = Town::of(Game {
+        landforms: [gen6(), vec![Arc::new(Talking) as Arc<dyn Landform>]].concat(),
+        ..game()
+    });
+    town.memory.u32(process + dowsing::WORK, &[work]);
+    town.memory.u32(work + oras::DOWSING, &[record]);
+    town.memory.u32(record + dowsing::PARENT, &[work]);
+    town.memory.u32(record + dowsing::LEVEL, &[2]);
+    let logged: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let log: Log = {
+        let logged = logged.clone();
+        Rc::new(move |line: &str| logged.borrow_mut().push(line.to_string()))
+    };
+    let (made, backend) = profile(&town, GameText::new(places(), trainers()), None, log);
+    {
+        let mut apps = made.apps.borrow_mut();
+        apps.running = Some(FIELD.to_string());
+        apps.process = Some(process);
+    }
     made.poll_field().unwrap();
-    let ball = Interactable::new("items", "item ball", (95, 140));
-    assert_eq!(
-        made.part_of(&ball, TOWN).unwrap().as_deref(),
-        Some("Southern Littleroot Town")
-    );
-    let here = Interactable {
-        cell: (95, 170),
-        ..ball.clone()
-    };
-    assert_eq!(made.part_of(&here, TOWN).unwrap(), None);
-    let edge = Interactable {
-        zone: Some(ROUTE),
-        ..Interactable::new("exits", "edge", (99, 159))
-    };
-    assert_eq!(made.part_of(&edge, TOWN).unwrap(), None);
-    town.reader = field_reader(
-        town.memory.clone(),
-        Given::default(),
-        Game {
-            hidden: Some(dex_nav),
-            ..game()
-        },
-    );
-    made.set_field(town.reader.clone());
-    assert_eq!(made.part_of(&ball, TOWN).unwrap(), None);
+    made.poll_field().unwrap();
+    town.memory.u32(record + dowsing::LEVEL, &[4]);
+    town.memory.u32(HOLDER, &[0]);
+    made.poll_field().unwrap();
+    town.memory.u32(HOLDER, &[FILE]);
+    made.poll_field().unwrap();
+    let said = ["game 1", "dowsing green", "game 2", "dowsing red", "game 3"];
+    let lines: Vec<String> = logged
+        .borrow()
+        .iter()
+        .filter(|line| line.starts_with("field game") || line.starts_with("field dowsing"))
+        .cloned()
+        .collect();
+    assert_eq!(lines, said.map(|words| format!("field {words}")));
+    let spoken: Vec<String> = backend
+        .spoken()
+        .into_iter()
+        .filter(|words| said.contains(&words.as_str()))
+        .collect();
+    assert_eq!(spoken, said);
 }
 
 /// ADR-0041: what P says of each thing listed is logged where a tape replay asks for it, read
@@ -411,13 +384,44 @@ fn test_r_in_a_battle_before_its_sides_are_drawn_says_so_and_not_no_battle() {
     );
 }
 
-/// AreaNav's words still say it, a moment later, as they always have.
+/// The summary's Exp. Points, a number beside a bar on the top screen, were taken for an
+/// enemy's level whose gauge no sweep finds, and a whole sweep was asked for every poll, each
+/// 1.1 s with nothing read meanwhile: 25 in 27 s (or_menus).
 #[test]
-fn test_without_the_rom_no_place_is_said_from_the_field() {
+fn test_the_battle_reader_asks_for_a_sweep_only_while_a_battle_runs() {
     let town = Town::new();
-    let (made, backend) = profile(&town, no_text(), None, no_log());
-    made.poll_field().unwrap();
-    assert!(backend.spoken().is_empty());
+    let (made, _) = profile(&town, no_text(), None, no_log());
+    // Python monkeypatches the battle reader to want a sweep, and the apps' to want none: here
+    // the reader waits for a level's gauge, and the apps know their manager.
+    made.battle.borrow_mut().wanted = PySet::of([0x100]);
+    let manager = 0x08F00000;
+    let classes = FakeClasses::starting(town.memory.clone(), 0x00180000);
+    town.memory.u32(manager, &[classes.add(MANAGER_CLASS)]);
+    made.apps.borrow_mut().track([manager]).unwrap();
+    made.apps.borrow_mut().running = Some(SUMMARY.to_string());
+    assert!(!made.sweep_wanted().unwrap());
+    made.apps.borrow_mut().running = Some(BATTLE.to_string());
+    assert!(made.sweep_wanted().unwrap());
+}
+
+/// ADR-0034: a whole sweep waits while a cursor moves. The Bag's own, 1.5 s after it starts,
+/// read nothing else for 1.2 s as the player began moving down its list: the first item of
+/// Medicine went without its details (spike 297).
+#[test]
+fn test_a_moving_cursor_holds_the_whole_sweep_off_until_it_is_still_for_three_seconds_at_most() {
+    let (made, _) = profile(&Town::new(), no_text(), None, no_log());
+    assert!(!made.sweep_held(10.0));
+    made.moving.set(true);
+    assert!(made.sweep_held(10.0));
+    assert!(made.sweep_held(10.0 + STILL - 0.1));
+    assert!(!made.sweep_held(10.0 + STILL));
+    let mut held: Vec<bool> = Vec::new();
+    for step in 0..10 {
+        made.moving.set(true);
+        held.push(made.sweep_held(20.0 + step as f64 * 0.5));
+    }
+    let expected: Vec<bool> = (0..10).map(|step| step as f64 * 0.5 < HELD_MOST).collect();
+    assert_eq!(held, expected);
 }
 
 /// Spike 89: the rival's work object is drawn as SUPPORT_F_RS or SUPPORT_M_RS, and the ROM
@@ -455,47 +459,11 @@ fn test_without_the_rom_the_rival_is_what_shipped() {
     assert_eq!(named.sprite(MAY).as_deref(), Some("May"));
 }
 
-/// The ROM names the building behind warp 0; sign 0 on the same map is not that building
-/// (the wally.ctm replay of 2026-09-23 read Petalburg's signs as its Gym, Mart and Center).
+/// The profile hands the navigator the game's place names (`PlaceNames`), which it says an exit
+/// with and the listing's log names it by: the gap north of Littleroot leads to Route 101, and
+/// the town's doors to no other place.
 #[test]
-#[allow(clippy::identity_op)]
-fn test_the_roms_door_name_is_a_doors_and_never_a_signs() {
-    let town = Town::new();
-    let named = names(&[]);
-    let text = GameText {
-        doors: IndexMap::from([((TOWN, 0), "Pokémon Center".to_string())]),
-        ..GameText::new(places(), trainers())
-    };
-    profile(&town, text, Some(named.clone()), no_log());
-    assert_eq!(
-        named.place(TOWN, WARP_SOURCE | 0).as_deref(),
-        Some("Pokémon Center")
-    );
-    assert_eq!(named.place(TOWN, 0), None);
-}
-
-/// Lumiose's five gates were each "warp to Lumiose Gate".
-#[test]
-#[allow(clippy::identity_op)]
-fn test_a_warp_into_a_gate_is_called_the_gate_and_the_place_beyond_it() {
-    let town = Town::new();
-    let named = names(&[]);
-    let text = GameText {
-        gates: IndexMap::from([((TOWN, 0), (170, 204))]),
-        ..GameText::new(places(), trainers())
-    };
-    profile(&town, text, Some(named.clone()), no_log());
-    assert_eq!(
-        named.place(TOWN, WARP_SOURCE | 0).as_deref(),
-        Some("Littleroot Town to Route 101")
-    );
-}
-
-/// Nothing said the gap north of Littleroot leads to Route 101. The
-/// place is the zone table's index for each side and the ROM's word for it; the house behind the
-/// first door shares the town's place, and the second door's zone has no place at all.
-#[test]
-fn test_an_exit_into_another_place_is_said_with_it_and_a_door_of_the_town_is_not() {
+fn test_the_navigator_and_the_listings_log_say_where_an_exit_leads() {
     let town = Town::new();
     let logged: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let log: Log = {
@@ -514,20 +482,6 @@ fn test_an_exit_into_another_place_is_said_with_it_and_a_door_of_the_town_is_not
     assert!(logged.borrow().iter().any(|line| {
         line.starts_with("field exits: ") && line.contains("edge to zone 0x17 (Route 101) ")
     }));
-}
-
-#[test]
-fn test_without_the_rom_an_exit_is_only_what_it_is() {
-    let town = Town::new();
-    let (made, _) = profile(&town, no_text(), None, no_log());
-    let labels: Vec<String> = town
-        .r#where()
-        .unwrap()
-        .of("exits")
-        .iter()
-        .map(|item| made.navigator.borrow().label(item, TOWN).unwrap())
-        .collect();
-    assert_eq!(labels, ["door", "door", "path"]);
 }
 
 /// The profile hands the field the word the PC's own lines share (`archives.PC_LINES`).
@@ -664,28 +618,26 @@ fn test_every_gen_6_game_sweeps_for_its_heaps_and_only_oras_for_the_dexnav() {
 fn test_soaring_the_way_the_player_faces_is_said_once_a_turn_stops() {
     let town = Town::new();
 
-    fn soaring(
-        memory: Rc<dyn Memory>,
-        _text: &GameText,
-        speech: Rc<Speech>,
-        log: Log,
-    ) -> Result<Option<Rc<dyn OwnApp>>> {
+    /// Python's `Soaring(Oras)`: ORAS's own, its soaring over Littleroot alone.
+    fn soaring(kit: &Kit) -> Rc<dyn Own> {
+        let mut oras = Oras::new(kit);
         let littleroot = sky::Place::new(
             "Littleroot Town",
             sky::TOWNS,
             0x6,
             vec![(-4000.0, 8000.0, -2000.0, 10000.0)],
         );
-        Ok(Some(Rc::new(sky::Soaring::new(
-            memory,
+        oras.apps = vec![Rc::new(sky::Soaring::new(
+            kit.memory.clone(),
             vec![littleroot],
-            speech,
-            log,
-        ))))
+            kit.speech.clone(),
+            kit.log.clone(),
+        ))];
+        Rc::new(oras)
     }
 
     let game = Game {
-        apps: vec![soaring],
+        own: soaring,
         ..oras::game().clone()
     };
     let (made, backend) = profile_of(
@@ -759,7 +711,12 @@ fn test_head_its_cue_is_the_games_exclamation_once_the_setting_is_on() {
                     },
                     ..Tables::default()
                 }),
-                feedback_sounds: Some(sounds.clone()),
+                sounds: Some(Rc::new(FeedbackSounds::new(
+                    no_log(),
+                    Rc::new(Speech::plain(Recorder::new())),
+                    Some(sounds.clone() as Rc<dyn Plays>),
+                    None,
+                ))),
                 ..Options::default()
             },
         );
@@ -768,39 +725,40 @@ fn test_head_its_cue_is_the_games_exclamation_once_the_setting_is_on() {
     }
 }
 
-/// One model draws both of Route 111's fossils, and the game names them only as the item
-/// taken: west the Root Fossil, east the Claw Fossil, listed under items (a player's report,
-/// spike 233). Their names are the ROM's, in the player's language.
+/// Move to forget gives way to the screen it was opened from, whose opening is left unsaid
+/// under the game's question or its news of the move: until the page after that one, or a list
+/// or a choice to answer, or the field (or_move_reminder).
 #[test]
-fn test_route_111s_fossils_are_called_the_items_they_are_from_the_rom() -> Result<()> {
-    use crate::games::common::field::things::{MODEL_SOURCE, place_source};
-    use crate::games::gen6::profile::game_place;
-
-    let mut items = vec![String::new(); 101];
-    items[99] = "Wurzelfossil".to_string();
-    items[100] = "Klauenfossil".to_string();
-    let text = GameText {
-        items,
-        ..GameText::default()
-    };
-    let mut called = Vec::new();
-    for record in [3, 4, 5] {
-        called.push(game_place(
-            &text,
-            &oras::game().items_at,
-            None,
-            0x23,
-            place_source(MODEL_SOURCE, record)?,
-        ));
+fn test_back_from_move_to_forget_lasts_until_a_page_after_the_first_or_an_answer() {
+    let after = AfterForget::default();
+    assert!(!after.back());
+    after.started(Some(rows::FORGET), reminder::REMEMBER);
+    assert!(after.back());
+    // Written text is no page; the question is the first.
+    after.paged(&[Shown::Text(TextWritten {
+        window: 1,
+        text: "Altaria".to_string(),
+    })]);
+    after.paged(&[Shown::Page(PageShown::new(
+        2,
+        0,
+        "Give up trying to make Altaria remember a move?",
+    ))]);
+    assert!(after.back());
+    after.paged(&[Shown::Page(PageShown::new(
+        2,
+        1,
+        "Altaria did not learn Dragon Pulse.",
+    ))]);
+    assert!(!after.back());
+    after.started(Some(rows::FORGET), partyicons::BAG);
+    after.started(Some(partyicons::BAG), BATTLE);
+    assert!(after.back());
+    after.answered();
+    assert!(!after.back());
+    for started in [FIELD, rows::FORGET] {
+        after.started(Some(rows::FORGET), reminder::REMEMBER);
+        after.started(Some(reminder::REMEMBER), started);
+        assert!(!after.back(), "{started}");
     }
-    assert_eq!(
-        called,
-        [
-            Some("Wurzelfossil".to_string()),
-            Some("Klauenfossil".to_string()),
-            None
-        ]
-    );
-    assert!(oras::game().pickups.contains(&oras::FOSSIL));
-    Ok(())
 }

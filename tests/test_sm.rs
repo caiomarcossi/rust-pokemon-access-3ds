@@ -16,14 +16,21 @@ use crate::core::memory::{Memory, RpcMemory};
 use crate::core::rpc::{MAX_READ, Process, Rpc, UdpRpc};
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
+use crate::core::words::{self, ENGLISH, Words};
 use crate::games::common::announce::{Focus, SPEAKER_POLLS};
+use crate::games::common::cursors::shared::{CursorItem, CursorPoll};
 use crate::games::common::msgwin as common_msgwin;
+use crate::games::common::screen::ScreenText;
+use crate::games::common::screen_order::{in_rows, join};
 use crate::games::common::session::Profile;
 use crate::games::sm::heaps::{self, Blocks, Heaps};
 use crate::games::sm::langselect::{self, LangSelectReader, Shown};
-use crate::games::sm::profile::SunProfile;
+use crate::games::sm::profile::{
+    SunProfile, chart_stats, counted_rows, cursors_off, labelled_rows, stat_rows, words_apart,
+};
+use crate::games::sm::shop::{self, ShopReader};
 use crate::games::sm::text::SunText;
-use crate::games::sm::{apps, msgwin, talk};
+use crate::games::sm::{SUN_LAYOUT, ULTRA_LAYOUT, VersionLayout, apps, field, msgwin, talk};
 use crate::py::Result;
 
 const TABLE: i64 = 0x08000000;
@@ -438,11 +445,17 @@ const DRAW: i64 = 0x302EF5B0;
 /// The language choice's upper screen, and a reader of it with file 51's words.
 struct Choosing {
     memory: Rc<FakeMemory>,
+    language: i64,
     reader: LangSelectReader,
 }
 
 impl Choosing {
     fn new() -> Choosing {
+        Choosing::laid_out(SUN_LAYOUT)
+    }
+
+    /// `Choosing(layout)`.
+    fn laid_out(layout: VersionLayout) -> Choosing {
         let memory = FakeMemory::new();
         let draw_class = FakeClasses::new(memory.clone()).add(langselect::CLASS);
         memory.u32(DRAW, &[draw_class]);
@@ -456,16 +469,21 @@ impl Choosing {
             memory.clone(),
             Rc::new(ClassNames::new(memory.clone(), CODE)),
             Some(Rc::new(text)),
+            layout,
         );
         reader.track([DRAW], false);
-        Choosing { memory, reader }
+        Choosing {
+            memory,
+            language: layout.chosen_language,
+            reader,
+        }
     }
 
     fn show(&mut self, screen: i64, language: i64, choice: i64) -> Option<Shown> {
         self.memory
             .write(DRAW + langselect::SCREEN, &[screen as u8]);
         self.memory
-            .write(DRAW + langselect::LANGUAGE, &[language as u8, choice as u8]);
+            .write(DRAW + self.language, &[language as u8, choice as u8]);
         self.reader.poll().unwrap()
     }
 }
@@ -504,6 +522,13 @@ fn test_the_language_list_says_its_title_the_language_under_its_cursor_and_its_h
 }
 
 #[test]
+fn test_ultra_sun_s_language_choice_keeps_its_language_four_bytes_on() {
+    let mut choosing = Choosing::laid_out(ULTRA_LAYOUT);
+    let shown = choosing.show(langselect::LIST, 2, 0);
+    assert!(shown.is_some_and(|shown| shown.focus.label == "French"));
+}
+
+#[test]
 fn test_the_confirmation_says_the_language_chosen_and_then_each_choice_moved_to() {
     let mut choosing = Choosing::new();
     choosing.show(langselect::LIST, 0, 0);
@@ -532,6 +557,338 @@ fn test_nothing_is_said_once_the_choice_is_gone() {
     choosing.show(langselect::LIST, 0, 0);
     choosing.memory.u32(DRAW, &[0]);
     assert_eq!(choosing.show(langselect::LIST, 1, 0), None);
+}
+
+/// Ultra Sun's `ShopDraw` keeps the item at +0xc4 (spike 317); moving says the next one.
+#[test]
+fn test_a_mart_s_list_says_the_item_under_its_cursor_by_its_number() {
+    let memory = FakeMemory::new();
+    memory.u32(DRAW, &[FakeClasses::new(memory.clone()).add(shop::CLASS)]);
+    let mut items = vec![String::new(); 4];
+    items.push("Poké Ball".to_string());
+    items.extend(vec![String::new(); 12]);
+    items.extend(["Potion".to_string(), "Antidote".to_string()]);
+    let mut reader = ShopReader::new(
+        memory.clone(),
+        Rc::new(ClassNames::new(memory.clone(), CODE)),
+        Some(Rc::new(SunText {
+            files: IndexMap::from([(shop::ITEM_NAMES, items)]),
+        })),
+        ULTRA_LAYOUT.shop_item,
+    );
+    reader.track([DRAW], false);
+    let item = DRAW + 0xC4;
+    let focus = |label: &str, opened: bool| Focus {
+        source: DRAW,
+        label: label.to_string(),
+        index: 0,
+        count: 0,
+        opened,
+    };
+    memory.write(item, &4u16.to_le_bytes());
+    assert_eq!(reader.poll().unwrap(), Some(focus("Poké Ball", true)));
+    assert_eq!(reader.poll().unwrap(), None);
+    memory.write(item, &18u16.to_le_bytes());
+    assert_eq!(reader.poll().unwrap(), Some(focus("Antidote", false)));
+    assert_eq!(reader.showing().as_deref(), Some("Antidote"));
+    memory.u32(DRAW, &[0]);
+    assert_eq!(reader.poll().unwrap(), None);
+    assert_eq!(reader.showing(), None);
+}
+
+/// A list cursor stood over the HP box as the battle opened, "Rockruff7" said before "A wild
+/// Pikipek appeared!" (Kukui's tutorial); the box is the battle reader's.
+#[test]
+fn test_no_cursor_is_said_over_words_another_reader_says() {
+    let name = ScreenText {
+        panel: 9,
+        ..ScreenText::new(1, "Rockruff", false)
+    };
+    let level = ScreenText {
+        panel: 9,
+        ..ScreenText::new(2, "7", false)
+    };
+    let fight = ScreenText::new(3, "Fight", false);
+    let polled = CursorPoll {
+        items: vec![
+            CursorItem::new(0x10, vec![name.clone(), level.clone()], true),
+            CursorItem::new(0x20, vec![fight.clone()], true),
+        ],
+        under: vec![vec![name, level], vec![fight.clone()]],
+        ..CursorPoll::default()
+    };
+    let off = cursors_off(polled, |piece| piece.panel == 9);
+    let pieces: Vec<Vec<ScreenText>> = off.items.iter().map(|item| item.pieces.clone()).collect();
+    assert_eq!(pieces, [vec![fight.clone()]]);
+    assert_eq!(off.under, [vec![fight]]);
+}
+
+/// Every row's words hang from one pane: taken by the pane, every item read $100, the last
+/// row's (spike 318, Route 1's Mart, Poké Ball $200 and Paralyze Heal $300 on screen).
+#[test]
+fn test_a_mart_s_item_is_priced_by_the_row_its_price_shares_on_screen() {
+    let at = |text: &str, row: f64| -> ScreenText {
+        ScreenText {
+            row,
+            parent: 0x31A1AA14,
+            ..ScreenText::new(0, text, false)
+        }
+    };
+    let names = [
+        at("Poké Ball", 90.0),
+        at("Paralyze Heal", 30.0),
+        at("Awakening", 10.0),
+    ];
+    let prices = [at("$200", 90.5), at("$300", 30.5), at("$100", 10.5)];
+    assert_eq!(
+        shop::priced(&names, &prices),
+        IndexMap::from([
+            ("Poké Ball".to_string(), "$200".to_string()),
+            ("Paralyze Heal".to_string(), "$300".to_string()),
+            ("Awakening".to_string(), "$100".to_string()),
+        ])
+    );
+    assert!(shop::priced(&names, &[]).is_empty());
+}
+
+fn drawn(r#box: i64, text: &str, left: f64, row: f64, parent: i64) -> ScreenText {
+    ScreenText {
+        left,
+        right: left + 6.0 * text.chars().count() as f64,
+        row,
+        glyph: 12.0,
+        root: 0x31900000,
+        parent,
+        ..ScreenText::new(r#box, text, false)
+    }
+}
+
+/// Rowlet's Pokédex entry, its rows closer than a glyph (spike 318).
+#[test]
+fn test_a_word_and_a_number_drawn_touching_are_said_apart_and_a_level_mark_is_not() {
+    let (height, value) = (
+        drawn(1, "Height", 0.0, 50.0, 1),
+        drawn(2, "1'00\"", 37.0, 50.0, 1),
+    );
+    let (weight, mass) = (
+        drawn(3, "Weight", 0.0, 42.0, 1),
+        drawn(4, "3.3 lbs.", 38.0, 42.0, 1),
+    );
+    let (number, name) = (
+        drawn(5, "001", 100.0, 80.0, 1),
+        drawn(6, "Rowlet", 118.0, 80.0, 1),
+    );
+    let (mark, level) = (drawn(7, "L", 200.0, 80.0, 1), drawn(8, "5", 206.0, 80.0, 1));
+    let pieces = [height, value, weight, mass, number, name, mark, level];
+    let apart = words_apart(
+        pieces
+            .iter()
+            .map(|piece| (piece.r#box, piece.clone()))
+            .collect(),
+    );
+    let joined: Vec<String> = [(1, 2), (3, 4), (5, 6), (7, 8)]
+        .iter()
+        .map(|(a, b)| join(&[apart[a].clone(), apart[b].clone()], false))
+        .collect();
+    assert_eq!(
+        joined,
+        ["Height 1'00\"", "Weight 3.3 lbs.", "001 Rowlet", "L5"]
+    );
+}
+
+/// Rowlet to Lv. 11 on Route 1 (spike 318): six rows, a group each, the gains and then the
+/// totals; while the rows slid in, only "HP" was said.
+#[test]
+fn test_a_level_up_s_stats_are_read_whole_once_they_have_slid_in() {
+    let names = ["HP", "Attack", "Defense", "Sp. Atk", "Sp. Def", "Speed"];
+    let at = |r#box: i64, text: &str, left: f64, right: f64, row: f64, parent: i64| ScreenText {
+        left,
+        right,
+        row,
+        glyph: 12.0,
+        root: 0x303394E8,
+        parent,
+        ..ScreenText::new(r#box, text, false)
+    };
+    let panel = |values: &[&str], gains: &[&str], lefts: &[f64]| -> Vec<ScreenText> {
+        let mut out: Vec<ScreenText> = Vec::new();
+        for (i, ((name, value), &left)) in names.iter().zip(values).zip(lefts).enumerate() {
+            let i = i as i64;
+            let (row, parent) = (67.0 - 21.0 * i as f64, 0x303950CC + 0x2250 * i);
+            out.push(at(10 * i + 1, name, left, left + 30.0, row, parent));
+            out.push(at(10 * i + 2, value, left + 70.0, left + 85.0, row, parent));
+            if !gains.is_empty() {
+                out.push(at(
+                    10 * i + 3,
+                    gains[i as usize],
+                    left + 68.0,
+                    left + 85.0,
+                    row,
+                    parent,
+                ));
+            }
+        }
+        out
+    };
+
+    let mut gained = panel(
+        &["35", "14", "16", "17", "16", "16"],
+        &["+ 3", "+ 1", "+ 1", "+ 1", "+ 1", "+ 1"],
+        &[89.0; 6],
+    );
+    // The party slot's name and level share the panel's layout.
+    gained.push(at(90, "Rowlet", -197.0, -160.0, -85.0, 0x303475D8));
+    gained.push(at(91, "10", -93.0, -80.0, -86.0, 0x303475D8));
+    let found = stat_rows(&gained).expect("the panel");
+    assert_eq!(
+        found.0,
+        "HP 35 + 3, Attack 14 + 1, Defense 16 + 1, Sp. Atk 17 + 1, Sp. Def 16 + 1, Speed 16 + 1"
+    );
+    let totals = stat_rows(&panel(
+        &["38", "15", "17", "18", "17", "17"],
+        &[],
+        &[92.0; 6],
+    ))
+    .expect("the totals");
+    assert_eq!(
+        totals.0,
+        "HP 38, Attack 15, Defense 17, Sp. Atk 18, Sp. Def 17, Speed 17"
+    );
+    assert!(
+        stat_rows(&panel(
+            &["35"; 6],
+            &[],
+            &[60.0, 50.0, 116.0, 148.0, 55.0, 83.0]
+        ))
+        .is_none()
+    );
+    // A party's slots, a name and a level each, in two columns, are no stats.
+    let party = panel(
+        &["10", "8", "7", "9", "6", "5"],
+        &[],
+        &[89.0, 200.0, 89.0, 200.0, 89.0, 200.0],
+    );
+    assert!(stat_rows(&party).is_none());
+}
+
+/// Ultra Sun's summary of Rowlet (spike 318): the names are pictures, two side by side read as
+/// one, each a row off its number; the numbers were said bare, "9/24 13 13 12 10 11".
+#[test]
+fn test_the_summary_s_stats_round_their_chart_are_read_by_name_in_the_game_s_order() {
+    let root = 0x3035EFD4;
+    let names: Vec<String> = ["HP", "Attack", "Defense", "Sp. Atk", "Sp. Def", "Speed"]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let at = |r#box: i64, text: &str, left: f64, right: f64, row: f64, picture: bool| ScreenText {
+        left,
+        right,
+        row,
+        glyph: 14.0,
+        root,
+        parent: 0x3035F0A8,
+        picture,
+        ..ScreenText::new(r#box, text, false)
+    };
+    let texts = vec![
+        at(1, "Exp. Points", -198.0, -116.0, -20.0, false),
+        at(2, "223", -30.0, -8.0, -40.0, false),
+        at(3, "9", 86.0, 93.0, 62.0, false),
+        at(4, "/", 94.0, 102.0, 62.0, false),
+        at(5, "24", 103.0, 118.0, 62.0, false),
+        at(6, "13", 134.0, 149.0, 22.0, false),
+        at(7, "10", 134.0, 149.0, -12.0, false),
+        at(8, "13", 47.0, 62.0, 22.0, false),
+        at(9, "12", 47.0, 62.0, -12.0, false),
+        at(10, "11", 90.0, 106.0, -52.0, false),
+        at(11, "HP", 66.0, 130.0, 82.0, true),
+        at(12, "Sp. Atk/Attack", 30.0, 166.0, 42.0, true),
+        at(13, "Sp. Def/Defense", 30.0, 166.0, -32.0, true),
+        at(14, "Speed", 66.0, 130.0, -72.0, true),
+    ];
+    let read: Vec<String> = labelled_rows(&chart_stats(&texts, &names))
+        .into_iter()
+        .map(|piece| piece.text)
+        .collect();
+    assert!(
+        read.contains(
+            &"HP 9/24, Attack 13, Defense 10, Sp. Atk 13, Sp. Def 12, Speed 11".to_string()
+        )
+    );
+    assert!(
+        join(&in_rows(labelled_rows(&chart_stats(&texts, &names))), false)
+            .starts_with("Exp. Points 223")
+    );
+    assert_eq!(chart_stats(&texts[..5], &names), texts[..5]);
+}
+
+/// The PC Box's summary as Route 1's Center drew it (spike 318): labels built first, values
+/// after, two stat columns on one set of rows, HP's 15/33 a group of its own, the moves a group
+/// each beside the values of Nature and Ability.
+#[test]
+fn test_the_pc_box_summary_reads_each_value_after_its_label() {
+    let (stats, hp, moves) = (0x1338, 0xE530, 0x1B510);
+    let pieces: [(&str, i64, f64, f64); 14] = [
+        ("Name", stats, -198.0, 64.0),
+        ("HP", stats, -198.0, -1.0),
+        ("Attack", stats, -198.0, -21.0),
+        ("Sp. Atk", stats, -77.0, -1.0),
+        ("Nature", stats, -198.0, -66.0),
+        ("/", stats, -128.0, -1.0),
+        ("15", hp, -143.0, -1.0),
+        ("33", hp, -107.0, -1.0),
+        ("13", stats, -107.0, -21.0),
+        ("16", stats, 3.0, -1.0),
+        ("Rowlet", stats, -27.0, 64.0),
+        ("Timid", stats, -20.0, -66.0),
+        ("Moves Learned", stats, 54.0, -25.0),
+        ("Leafage", moves, 146.0, -66.0),
+    ];
+    let texts: Vec<ScreenText> = pieces
+        .iter()
+        .enumerate()
+        .map(|(n, &(text, parent, left, row))| ScreenText {
+            left,
+            right: left + 7.5 * text.chars().count() as f64,
+            row,
+            glyph: 12.0,
+            root: 0x30AECA7C,
+            parent,
+            ..ScreenText::new(n as i64 + 1, text, false)
+        })
+        .collect();
+    assert_eq!(
+        join(&in_rows(labelled_rows(&texts)), false),
+        "Name Rowlet HP 15/33 Attack 13 Sp. Atk 16 Nature Timid Moves Learned Leafage"
+    );
+}
+
+#[test]
+fn test_the_pokedex_menu_s_counts_are_said_caught_and_seen_as_it_opens() {
+    words::r#use(Some(Rc::new(
+        Words::new(
+            ENGLISH,
+            Some(&field::names()),
+            IndexMap::new(),
+            Rc::new(|_line: &str| {}),
+        )
+        .unwrap(),
+    )));
+    let rows = [
+        drawn(1, "Alola Pokédex", 0.0, 90.0, 1),
+        drawn(2, "1", 120.0, 90.0, 1),
+        drawn(3, "10", 150.0, 90.0, 1),
+        drawn(4, "Pokédex Evaluation", 0.0, 20.0, 2),
+    ];
+    let texts: Vec<String> = counted_rows(&rows)
+        .unwrap()
+        .into_iter()
+        .map(|piece| piece.text)
+        .collect();
+    assert_eq!(
+        texts,
+        ["Alola Pokédex", "1 caught", "10 seen", "Pokédex Evaluation"]
+    );
 }
 
 /// A sweep of the blocks just allocated says what is new and nothing of what is gone: taken as

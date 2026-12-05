@@ -30,9 +30,14 @@ the Game Boy games. Nothing here is taken from its code.
 
 - **Omega Ruby and Alpha Sapphire**: the most complete.
 - **X and Y**: most of what Omega Ruby has, with some screens still silent.
-- **Sun and Moon**: dialogue, menus and screens, the name entry keyboard, battles, and the map's
+- **Sun and Moon**: dialogue, menus and screens, the name entry keyboard, battles, a Poké Mart's
+  buy list, the PC Box's slots, and the map's
   doors, signs, people and items, with pathfinding. Trainers, signs, the things you can check and
   many buildings' doors are called by the game's own words.
+- **Ultra Sun and Ultra Moon**: read as Sun and Moon are, and checked so far in the opening, up
+  to your first Pokémon on Route 1 and its Pokémon Center: dialogue with who is speaking,
+  choices, menus, the Bag, the party, a wild battle, a Poké Mart's buy list, and the map's doors,
+  things and people, with pathfinding.
 
 ## What it says
 
@@ -46,37 +51,60 @@ the Game Boy games. Nothing here is taken from its code.
   side's Pokémon with its name, gender, level and HP. Your HP is said exactly, the enemy's as a
   percentage, because a bar is all the game shows. A move's category, power, accuracy and
   description on the move info screen, where the four moves are said by number, and when a move
-  is to be forgotten.
-- **The PC Box, the party, the Bag and the Pokédex**, the habitat map included. The PC Box says its mode
-  as Start and Select change it.
+  is to be forgotten. In the Bag, a pocket's page as you turn to it, then the item. Choosing a
+  move's target in a horde, a shiny Pokémon is said so: "Shiny Zigzagoon".
+- **The PC Box, the party, the Bag and the Pokédex**, the habitat map included. A Pokémon's
+  summary says each page as you turn to it, then the button under it if it has one, and as you
+  switch Pokémon its name, level and item and only the page you are on. In Check Moves each move
+  is said in the words of the page you are on: its type and PP, or its contest kind. The PC Box
+  says its mode as Start and Select change it, and each box's name as the box turns, by the name
+  you gave it. The Pokédex's first choices say the one you move onto, in X and Y each region
+  with its count. Its list says each entry as you move onto it, and a
+  jump of a page only where it lands; X and Y's by its number and name, "004 Fennekin". In
+  search and sort, each field is said with its name, "COLOR ---", "NAME A", and one left blank
+  by its name alone, "TYPE". Search by shape says each body shape the game draws as a
+  silhouette in pa3ds's words, "Quadruped", "Multi-winged", and SHAPE its chosen one, "SHAPE
+  Finned".
 - **The fitting room** in X and Y's boutiques: each category, and each item with its colour and
   price.
-- **Contests and the Pokéblock Kit**: each move with its appeal and jamming, each entrant's
-  place, and your berries and blocks with how many you have.
-- **The Bag's own sort**: an item carried with Y, and the two it would land between.
+- **A Poké Mart's count**, to buy or to sell, with its price, each time it changes: hold a key and
+  every number is said as it passes, each cutting off the last. A jump of a page through the
+  Mart's list with left or right says only the item it lands on.
+- **Contests and the Pokéblock Kit**: each move with its appeal and jamming, the entrant whose
+  portrait you move onto, before their moves, each entrant's place, and your berries and blocks
+  with how many you have.
+- **The Bag's own sort**: an item picked up with Y, said as you pick it up, and at each step the
+  two it would land between.
 - **The Y button's menu**: each registered key item with the way that uses it, "up Mach Bike".
 - **Where you are**: the place name when you arrive somewhere new.
 - **The map**: exits, interactables (signs and the like), people, items, berry spots, obstacles
   and more, each with its direction and distance, and the way to any of them on foot.
 - **The touch screen**: the buttons on the bottom screen where the game needs a touch, which
-  touch mode can tap for you: the PokéNav's and PlayNav's apps, the AreaNav's places,
-  Pokémon-Amie and Super Training.
+  touch mode can tap for you: the PokéNav's and PlayNav's apps, the PSS, the AreaNav's places,
+  Pokémon-Amie and Super Training. A PSS profile's History, a row of icons on the screen, is said
+  as how many times each is shown: "History Battle 3 times, Trade once".
 - **Pokémon-Amie** ([its own page](manual/amie.md)): the arrow keys move a stylus over your
   Pokémon, saying the part it is on, and touch mode pets that part; beckoning, high fives and
   Poké Puffs; your Pokémon's numbers, and what it is doing, each animation in a sentence of its
   own. In Berry Picker which berry each Pokémon wants, in Head It which Pokémon each ball falls
   at, and in Tile Puzzle where each tile's piece belongs, each game with keys of its own.
-- **The AreaNav**: each place, and the Pokémon seen there, as the DexNav says them.
+- **The AreaNav, the Town Map and the Fly map**: each place as the cursor comes onto it, even
+  one it glides straight through, then what is there and what it is like, with a tone as the
+  cursor moves. In the AreaNav, the Pokémon
+  seen there, as the DexNav says them, and in Trainer's Eye, Berry Trees and Secret Bases the
+  area first as you switch to it, then each row without it: each berry with its time since
+  planting, each trainer with their card.
 - **The DexNav**: the area's Pokémon, which are met on the water or by fishing, and which you
   have caught, searching, and a hidden Pokémon's details.
 - **The Dowsing Machine**, **soaring** on Latios or Latias, and **Secret Bases**, decorating
-  them included, and other players' bases named as the game names them.
+  them included, a category of decorations you have none of said empty, and other players'
+  bases named as the game names them.
 - **Pictures the game never names**: the boy and the girl to choose from as a game begins, and
   the Trainer Passport's photos in Sun and Moon, described in pa3ds's own words.
 - **Scenes without words**, described unless the `descriptions` setting is turned off: many in
-  Omega Ruby and Alpha Sapphire, the story's in X and Y, and one in Sun so far. Pokémon-Amie's
-  Tile Puzzle says which of your Pokémon stand where in each picture it draws, and where the
-  picture is set.
+  Omega Ruby and Alpha Sapphire, the story's in X and Y, the opening's in Sun and Ultra Sun, and
+  the rescue on Mahalo Trail's bridge in Sun, so far. Pokémon-Amie's Tile Puzzle says which of your Pokémon stand where in each picture it
+  draws, and where the picture is set.
 - **Footsteps** where Omega Ruby, Alpha Sapphire, X and Y play none, as on streets, floors and in
   caves: the game's own step sound, as loud as the game and Azahar would play it.
 

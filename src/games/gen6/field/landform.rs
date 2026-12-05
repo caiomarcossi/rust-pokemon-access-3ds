@@ -2,11 +2,14 @@
 //!
 //! A landform says what it works out once a map from plain data, the ROM's chunks and the zone it
 //! is in (`found`), what of it is listed (`listed`), and what it gives the ground the search walks:
-//! its traversal or its rules (`laid`). Gen 6's own, which every game's chunks can hold, are
-//! `GEN6`; a game's `Game.landforms` starts from them and adds its own, as X's climbing walls. The
-//! field reader works each out once a map and keeps it (`FieldReader._found`); it names one only
-//! where more than the ground reads it: who rides and what they smash, the boulders' holes, and the
-//! belts' switch.
+//! its traversal or its rules (`laid`). One that changes as the player walks, as Fortree Gym's
+//! doors turn, reads it through a **watch** of its own, an object a sweep finds (`watch`): the
+//! field reader builds each once, sweeps for its classes and hands it back (`Here.watch`), as a
+//! landform is one instance shared by every reader and keeps nothing. Gen 6's own, which every
+//! game's chunks can hold, are `GEN6`; a game's `Game.landforms` starts from them and adds its own,
+//! as X's climbing walls. The field reader works each out once a map and keeps it
+//! (`FieldReader._found`); it names one only where more than the ground reads it: who rides and
+//! what they smash, the boulders' holes, and the belts' switch.
 //!
 //! Bound by:
 //! - ADR-0006: a landform names no game's kinds; a game's own data is given to it on its `Game`.
@@ -38,6 +41,7 @@ use crate::games::common::field::things::{
 };
 use crate::games::common::field::vines::{End, Vines, paired};
 use crate::games::gen6::field::conveyors::GymFloor;
+use crate::games::gen6::field::features::Tracked;
 use crate::games::gen6::field::rail::Rails;
 use crate::games::gen6::field::terrain::Terrain;
 use crate::games::gen6::field::zonedata::{
@@ -47,6 +51,7 @@ use crate::games::gen6::field::zonetable::{
     INFO_KIND, INFO_MATRIX, INFO_NAME, INFO_PARENT, INFO_SIZE, NAME_MASK, UNDERWATER, ZONE_LIMIT,
     ZoneTable,
 };
+use crate::games::gen6::rom::archives::GameText;
 use crate::py::{self, Error, Result};
 
 pub const SLOPE: &str = "slope";
@@ -57,9 +62,7 @@ pub const BUMPY_SLOPE: &str = "bumpy slope";
 pub const BIKE_RAIL: &str = "rail";
 
 /// What a hole a big boulder drops into is called, listed under obstacles with the boulders until
-/// one fills it (spike 202): its cells are of a kind of their own
-/// (`chunk.HOLE`). A hole in a Secret Base's floor is one too: the game names it only in the Solid
-/// Board's description, "You can place this over holes to cross over them", never where it is.
+/// one fills it (spike 202): its cells are of a kind of their own (`chunk.HOLE`).
 pub const HOLE: &str = "hole";
 
 /// What a patch of the deep water Dive goes down through is called: the game draws it darker than
@@ -188,8 +191,19 @@ pub struct Here<'a> {
     pub turned: Box<dyn Fn((&'static str, i64), i64) -> Result<Option<Vec<u8>>> + 'a>,
     /// What a Gym's module turns and shuts (`maps.gym_floor`).
     pub gym_floor: Option<&'a GymFloor>,
+    /// The watch a landform built (`Landform.watch`), None for one without.
+    #[allow(clippy::type_complexity)]
+    pub watch: Box<dyn Fn(&dyn Landform) -> Option<Rc<dyn Tracked>> + 'a>,
     pub terrain: &'a Terrain,
     pub zones: &'a ZoneTable,
+    /// The cell tables of the chunks loaded now, for what a landform reads off the map as it is
+    /// now rather than off the ROM's chunks: a Secret Base's crumbled cliff and holes.
+    pub chunks: Box<dyn Fn() -> Result<Vec<Rc<Chunk>>> + 'a>,
+    /// The zone the field map puts a cell in, None where it puts none or is not read.
+    pub zone_at: Box<dyn Fn(Cell) -> Result<Option<i64>> + 'a>,
+    /// What the furniture record in a cell is called as the field lists it, None where none
+    /// stands: a Secret Base's PC and flag, under its decorating cursor.
+    pub furniture: Box<dyn Fn(Cell) -> Result<Option<String>> + 'a>,
 }
 
 /// One kind of special ground. `found` is worked out once a map and must read no memory: a tape
@@ -198,6 +212,19 @@ pub struct Here<'a> {
 ///
 /// `Send` and `Sync` because a `Game` lives in a `static`.
 pub trait Landform: Any + Debug + Send + Sync {
+    /// What it reads the game through as the player walks, an object of the game's a sweep
+    /// finds, given the executable's `image` and the ROM's `text`; built once by the field
+    /// reader, which sweeps for its classes, and handed back to `listed` and `laid`
+    /// (`Here.watch`). None for none.
+    fn watch(
+        &self,
+        _memory: Rc<dyn Memory>,
+        _image: &[u8],
+        _text: &GameText,
+    ) -> Option<Rc<dyn Tracked>> {
+        None
+    }
+
     /// What it works out of `matrix`, given back to `listed` and `laid`.
     fn found(&self, _matrix: &Matrix) -> Result<Found> {
         Ok(Rc::new(()))
@@ -239,6 +266,17 @@ pub fn as_form<T: 'static>(form: &Arc<dyn Landform>) -> Option<&T> {
     (form.as_ref() as &dyn Any).downcast_ref::<T>()
 }
 
+/// A landform's watch as `T`, where it is one: Python's `isinstance`.
+pub fn as_watch<T: 'static>(watch: &dyn Tracked) -> Option<&T> {
+    (watch as &dyn Any).downcast_ref::<T>()
+}
+
+/// A landform by its identity, which keys its watch: Python's `id`, as one holding a mapping
+/// does not hash.
+pub fn identity(form: &dyn Landform) -> usize {
+    form as *const dyn Landform as *const () as usize
+}
+
 /// The cell nearest the player, the first of those as near.
 pub fn nearest(cells: impl IntoIterator<Item = Cell>, player: Cell) -> Cell {
     cells
@@ -264,6 +302,28 @@ pub fn spread(cells: &[Cell]) -> (Cell, (i64, i64)) {
 /// The four cells a step from this one.
 pub fn beside(cell: Cell) -> [Cell; 4] {
     pathfind::STEPS.map(|(_, (dx, dz))| (cell.0 + dx, cell.1 + dz))
+}
+
+/// `cells` in groups of those that touch side to side, the group with the first cell first.
+pub fn touching(cells: &HashSet<Cell>) -> Vec<Vec<Cell>> {
+    let mut left: BTreeSet<Cell> = cells.iter().copied().collect();
+    let mut out: Vec<Vec<Cell>> = Vec::new();
+    while let Some(&first) = left.iter().next() {
+        let mut group: Vec<Cell> = Vec::new();
+        left.remove(&first);
+        let mut edge = vec![first];
+        while let Some(cell) = edge.pop() {
+            group.push(cell);
+            let (x, z) = cell;
+            for near in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+                if left.remove(&near) {
+                    edge.push(near);
+                }
+            }
+        }
+        out.push(group);
+    }
+    out
 }
 
 /// Each patch of cells side by side of one kind, the rails' kinds counting as one, its first cell
@@ -1102,8 +1162,10 @@ impl Landform for Climbing {
 /// X's Shalour City Gym's (`grind.GrindRails`, spike 247). Not listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grinding {
-    /// A cell of a rail, blocked.
-    pub rail: i64,
+    /// The kinds of a rail's cells, blocked.
+    ///
+    /// Python's is a frozenset, only tested: a slice here.
+    pub rail: &'static [i64],
     /// The cell past a rail's end that it is skated onto from, open.
     pub end: i64,
 }

@@ -7,7 +7,25 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 
 - **Some touch-screen apps are only partly read**: the DexNav, Super Training and the PSS.
   Turning a PlayNav page with its arrows says nothing of the new page.
+- **The PSS**: the people shown under Friends, Acquaintances and Passersby are not offered by
+  touch mode until you open their list; the PSS Settings do not say which kinds of people are
+  ticked. "Yes" may be said on its own as the question about connecting to the Internet opens or closes. The
+  O-Power list shows six powers at once, and touch mode offers only those six: the 3DS's L and R
+  buttons turn its page to the rest.
+- **Battling another player in the PSS**: the battle's "Battle Time" and "Command Time" are
+  read from the pictures they are drawn as, checked in Alpha Sapphire and Y so far. As the question whether to
+  forfeit opens, the cursor can say "poke" for a moment before "Yes".
+- **Registering each other as friends** after a trade or battle never finishes in Azahar: both
+  games wait for good, and only restarting Azahar gets out. Choose "Do not register".
 - **X, Y, Sun and Moon** are read less completely than Omega Ruby and Alpha Sapphire.
+- **Games translated by fans**, such as the Chinese Omega Ruby, are supported where possible,
+  but not as fully as the official games, which pa3ds is built and checked on. Where a
+  translation changed how the game keeps something in its memory, pa3ds may say less there, or
+  now and then the wrong thing, such as the wrong box's name.
+- **The Pokédex's type picker** is read whole as it opens, its first types before the one under
+  the cursor.
+- **Switching two Pokémon in your party** can now and then say only part of a Pokémon's line as
+  the two swap, such as "L51" alone.
 
 ## Pokémon-Amie
 
@@ -42,16 +60,15 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 ## The PC Box
 
 - **An empty Battle Box** reads as the box behind it.
-- **Carrying a Pokémon**, the slot it is over says who is in it, except in a box that has the
-  same name as another box.
+- **Turning to the Battle Box** can say "BATTLE BOX" twice.
+- **"Choose a mark."** is said again each time you move between CONFIRM and CANCEL on the marks
+  screen.
 - **Opening the Box** the first time after starting Azahar may say "Normal Pokérus Paralysis"
   before the first Pokémon: the empty summary the game shows for a moment, held on screen while
   Azahar loads what the Box needs for the first time.
 
 ## Omega Ruby and Alpha Sapphire
 
-- **Sorting the Bag with Y**: picking an item up is said only at your first step, as "moving"
-  and the item.
 - **In the Y button's menu**, what Select and Start do is not said.
 - **A scene you skip** goes undescribed from there, and a description waits while the emulator is
   paused.
@@ -80,6 +97,9 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 
 ## X and Y
 
+- **The Pokédex's Start and Select** turn to the Central, Coastal and Mountain Pokédexes, and
+  which one you turned to is not said: the game draws its name as a picture. The counts change
+  with it, "SEEN 82".
 - **A scene you skip** goes undescribed from there, and a description waits while the emulator is
   paused.
 - **Cyllage Gym's climbs** have been tried on one wall, the one nearest the entrance. On the walls
@@ -117,8 +137,8 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
   After Wulfric is beaten, the ice slide up the middle has not been tried with `P`.
 - **Riding on Routes 9 and 17**: getting off and smashing a rock have not been tried with `P`.
 - **Rails outside Shalour Gym**, on Routes 5, 13 and 18 and in Dendemille and Couriway Towns, are
-  found the same way and nobody has tried them. A rail broken in the middle, as Route 5's over the
-  water is, is not taken by `P`.
+  found the same way and nobody has tried them. Route 5's rail over the water has a notch the
+  walkthroughs say to build up speed for; `P` does not say so, and has not been tried on it.
 - **The Pokémon League's Radiant Chamber**: the way up to the Champion is listed as an elevator,
   the round glass platform, and `P` walks you onto it. The door it takes you to is not listed,
   since it stands in the wall. `P` onto the platform has not been tried in the game yet.
@@ -129,13 +149,37 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 
 ## Sun and Moon
 
-- **Your save's language** cannot be read: set it yourself (see [Languages](languages.md)).
-- **How many Pokémon a trainer has** is not told as their battle opens: `trainer_party` works in
-  Omega Ruby, Alpha Sapphire, X and Y only.
 - **Townspeople are named by how they look**, "Old woman", "Clerk", "Little boy": the game has
   no word for them, so pa3ds chose one from their clothes and what they say, and one can be
   wrong. A few people, about 15 in the whole game, are still "person".
 - **Some doors are only "door"**: every plain house, which the game never names, and a few
   buildings its map does not place, such as the Trainers' School and the Thrifty Megamart.
+- **A scene spot does not say what it is**: the story's next place and a place the story turns
+  you back from are both "scene spot". A scene the story starts in other ways, by talking to
+  someone or by the time of day, has no spot.
+- **The compass turns with the camera**: where the camera swings as you walk a bend, north turns
+  a quarter at a time, and a way said a few steps before can point the other way. Press `P`
+  again after a turn.
+- **The PC Box** says each slot as the cursor comes to it, "row 1, column 6, Slowpoke" or "Party
+  1, Rowlet" or "row 1, column 5, empty", and then the Pokémon's whole summary on the top screen
+  at once, each value after its label, ending with its name and level. While you carry a
+  Pokémon, a slot says what it held when the cursor last passed it with nothing carried, and only
+  its place if it has not been passed since the box was turned to.
+- **The Pokédex's list** says each entry where the cursor lands, "Rowlet 001", "????? 012", a
+  moment after it gets there. An entry's page is read whole as it opens.
+- **Hidden items**, listed with `hidden_items = "all"`: whether one leaves the list once you
+  have found it has not been tried, nor where you stand to pick one up; `P` says "here" anywhere
+  within the patch of ground the game gives it.
 - **A board can run its two lines together** where its second line has no quotation marks:
   "Hau'oli Police Station Keep our roads safe!".
+
+## Ultra Sun and Ultra Moon
+
+- **Checked only in the opening**: the language choice, your house and Route 1 up to your
+  first Pokémon, a wild battle and Hau's, and Route 1's Pokémon Center: dialogue, choices, the
+  map and pathfinding, the menu, the Options screen, the Bag, the party, the summary, battles,
+  the nurse and the Poké Mart's counter and buy list. The other menus are read as in Sun and
+  Moon but not yet checked.
+- **Ultra Moon** has not been tried at all: it is read as Ultra Sun.
+- **Only the opening cutscene is described** with `descriptions` on, in English.
+- Everything listed for Sun and Moon above applies too.

@@ -38,7 +38,7 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 
 use crate::core::config::{self, Config, Value};
-use crate::core::keyfile;
+use crate::core::folders;
 use crate::core::words::{ENGLISH, Words, own};
 use crate::py::{self, Result};
 use crate::ux::dialog::{
@@ -57,17 +57,6 @@ pub const PAGES: [(&str, &str); 8] = [
     ("settings-page-amie", "pa3ds.amie"),
     ("settings-page-training", "pa3ds.training"),
     ("settings-page-extras", "pa3ds.extras"),
-];
-/// Where `config.Tables` keeps each table.
-pub const ON_CONFIG: [(&str, &str); 8] = [
-    ("pa3ds", "general"),
-    ("pa3ds.ui", "ui"),
-    ("pa3ds.audio", "audio"),
-    ("pa3ds.navigation", "navigation"),
-    ("pa3ds.touch", "touch"),
-    ("pa3ds.amie", "amie"),
-    ("pa3ds.extras", "extras"),
-    ("pa3ds.training", "training"),
 ];
 
 pub const CHECK: &str = "check";
@@ -158,7 +147,7 @@ pub fn fields() -> Vec<Field> {
 /// The language list's choices, (folder, what it is called): the game's own first, "", then
 /// each language pa3ds has words in, by its own name.
 pub fn languages() -> Result<Vec<(String, String)>> {
-    let common = keyfile::data_path()?.join("common");
+    let common = folders::data_path()?.join("common");
     let found: Vec<String> = if common.is_dir() {
         let mut found = Vec::new();
         for path in std::fs::read_dir(&common)? {
@@ -206,7 +195,7 @@ pub fn choices(name: &str) -> Result<Vec<(String, String)>> {
 /// Each setting's value, by its name in the file.
 pub fn values(settings: &Config) -> IndexMap<String, Value> {
     use crate::core::config::Table;
-    let tables: IndexMap<&str, Vec<(&str, Value)>> = ON_CONFIG
+    let tables: IndexMap<&str, Vec<(&str, Value)>> = config::TABLES
         .iter()
         .map(|(table, on)| {
             let held = match *on {
@@ -827,7 +816,7 @@ mod win {
         let initial = match typed_in {
             Some(typed_in) if typed_in.is_dir() => typed_in,
             _ => {
-                let app = keyfile::app_path()?;
+                let app = folders::app_path()?;
                 app.parent().map(Path::to_path_buf).unwrap_or(app)
             }
         };

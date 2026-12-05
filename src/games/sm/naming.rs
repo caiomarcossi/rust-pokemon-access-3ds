@@ -15,8 +15,8 @@ use crate::core::rom::{Rom, lz11_limit};
 use crate::core::words::{current, own};
 use crate::games::common::field::things::{FURNITURE_SOURCE, WARP_SOURCE, place_source};
 use crate::games::common::garc::{garc_spans, message_lines, plain};
-use crate::games::gen6::rom::people::{MODEL_NAMES, SPECIES_TAG};
-use crate::games::gen6::rom::script::{self, Script};
+use crate::games::common::pawn::{self as script, Script};
+use crate::games::common::species_tags::{MODEL_NAMES, SPECIES_TAG};
 use crate::games::sm::field::CELL;
 use crate::games::sm::text::SunText;
 use crate::games::sm::zones::{self, SunZones};
@@ -24,11 +24,10 @@ use crate::py::{self, Result};
 
 const FIELD_MODELS: &str = "a/2/0/0";
 const BATTLE_MODELS: &str = "a/0/9/4";
-const SPECIES: i64 = 60;
-const TRAINER_NAMES: i64 = 110;
-const TRAINER_CLASSES: i64 = 111;
+const SPECIES: i64 = 55;
+const TRAINER_NAMES: i64 = 105;
+const TRAINER_CLASSES: i64 = 106;
 const TRAINER_DATA: &str = "a/1/0/6";
-const TRAINER_SCRIPT_BASE: i64 = 1000;
 const BATTLE_FILES: i64 = 9;
 // Hashed native identifier in Ultra's AMX native table, measured from the ROM's message wrapper.
 const SHOW_MESSAGE: i64 = 0xFD1CF919;
@@ -377,7 +376,7 @@ fn trainer_names(
     for area in zones.areas.values() {
         for part in &area.trainers {
             for record in part {
-                let id = record.script - TRAINER_SCRIPT_BASE;
+                let id = record.kind;
                 let Some((data, name)) = usize::try_from(id)
                     .ok()
                     .and_then(|id| trainers.get(id).zip(names.get(id)))

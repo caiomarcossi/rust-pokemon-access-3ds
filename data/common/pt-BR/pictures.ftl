@@ -142,6 +142,31 @@ dexnav-stars = { $count ->
     [one] { $count } estrela
    *[other] { $count } estrelas
 }
+
+texture-pss_menu_icon = menu do PSS
+texture-wifi_change_icon = conexão com a internet
+texture-return_pss = voltar
+texture-delete_pss = excluir
+texture-nameinput2_lower-icon_delete = maiúsculas
+button-unavailable = indisponível
+history-times = { $what } { $count ->
+    [one] uma vez
+   *[other] { $count } vezes
+}
+texture-search_icon06 = Sem corpo
+texture-search_icon10 = Com pernas
+texture-search_icon14 = Com nadadeiras
+texture-search_icon12 = Insetoide
+texture-search_icon03 = Quadrúpede
+texture-search_icon11 = Com vários pares de asas
+texture-search_icon13 = Com vários corpos
+texture-search_icon08 = Com tentáculos
+texture-search_icon04 = Sem membros
+texture-search_icon09 = Bípede com cauda
+texture-search_icon05 = Bípede sem cauda
+texture-search_icon07 = Alado
+texture-search_icon02 = Serpentino
+texture-search_icon01 = Com braços
 # Those games' stars with half a star after the whole ones: "4 and a half stars".
 stars-and-a-half = { $count ->
     [0] meia estrela

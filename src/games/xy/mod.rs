@@ -9,11 +9,11 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use indexmap::IndexMap;
 
-use crate::core::keyfile::data_path;
+use crate::core::folders::data_path;
 use crate::core::pathfind;
 use crate::games::common::field::ground::{CUT, ROCK_SMASH, STRENGTH};
 use crate::games::gen6::anchors::Chain;
@@ -23,12 +23,12 @@ use crate::games::gen6::field::landform::{
     ArrowTiles, Climbing, Conveyors, Grinding, Landform, Rides, Strands, TurningFloor, Vining, gen6,
 };
 use crate::games::gen6::field::{camera, mapblock, mmodel};
-use crate::games::gen6::game::{Data, FurnitureKind, Game};
+use crate::games::gen6::game::{CursorShapes, Data, FurnitureKind, Game};
 use crate::games::gen6::rom::layout::{RomLayout, TownFacilities, owned};
-use crate::games::gen6::screens::buttons;
-use crate::games::gen6::subscreen::{amie, berry_picker};
+use crate::games::gen6::screens::{bag, boxes, buttons, pokedex, rows, summary, townmap};
+use crate::games::gen6::subscreen::{amie, berry_picker, pss_profile};
 use crate::games::xy::garden::FurfrouChase;
-use crate::games::xy::intro::IntroReader;
+use crate::games::xy::own::Xy;
 use crate::py::PySet;
 
 /// X's own words, for what the game does not say itself (ADR-0040): beside its scenes, a folder a
@@ -155,6 +155,20 @@ pub const GOODS_NAMES: i64 = 92;
 /// Ball at 4, which the title screen's film throws (x_intro_and_title_screen). File 98 holds the same
 /// lines, and 95 and 97 the plurals.
 pub const ITEM_NAMES: i64 = 96;
+/// The Bag's pockets' names from its first line, ITEMS to KEY ITEMS in the order the Bag numbers
+/// them, as ORAS's file 163: found by its lines, for the pocket said as it changes (spike 297 on
+/// x_field_bag).
+pub const POCKET_NAMES: i64 = 139;
+/// The pockets' names drawn as the Bag's title, no label: said as the pocket changes, and left
+/// out of the item's details after it, as ORAS's (`oras.BAG_PLAIN`).
+pub const BAG_PLAIN: (i64, [i64; 5]) = (POCKET_NAMES, [0, 1, 2, 3, 4]);
+/// The Town Map, `townmap_lower`: its archive opens with its panes' names as Omega Ruby's map's
+/// does (`oras.MAP_PANES`), a touch area's index among them in base 36, Dendemille Town's 46 `1a`,
+/// and a row of the town list keeps it at +0x04.
+pub const MAP_PANES: (&str, i64, i64) = ("a/0/6/9", 0, 0x04);
+/// Search and sort's labels, ORDER, NAME, TYPE, COLOR and SHAPE, as Omega Ruby's
+/// (`oras.ZUKAN_SEARCH`).
+pub const ZUKAN_SEARCH: (i64, [i64; 5]) = (3, [29, 30, 31, 32, 33]);
 /// Pokémon-Amie's Berry Picker's berries, as ORAS's (`oras.BERRY_PICKER`); not seen in X.
 pub fn berry_picker() -> &'static (i64, IndexMap<&'static str, i64>) {
     static BERRY_PICKER: OnceLock<(i64, IndexMap<&'static str, i64>)> = OnceLock::new();
@@ -276,6 +290,24 @@ pub const TEXTURE_ARCHIVES: [&str; 112] = [
 /// each tagged as its battle models in `a/0/0/7` are, Fletchling's `pm0753` (spike 218).
 /// "Affection", "Fullness" and "Enjoyment", in Pokémon-Amie's text (spike 287).
 pub const AMIE_NUMBERS: (i64, i64) = (93, 14);
+/// The types' names, Normal at 0, which a type's icon is said by (`games.oras.TYPE_NAMES`).
+pub const TYPE_NAMES: i64 = 17;
+/// STATUS, PHYSICAL, SPECIAL, the summary's words, in the category icons' order.
+pub const MOVE_CATEGORIES: (i64, i64) = (127, 17);
+/// English to Korean, the Pokédex's language tabs' words. Each of the three is the lines of Omega
+/// Ruby's file found in X's text and Y's, in every language alike (2026-11-18); unread until then,
+/// X said no type, category or language tab. X's text has no status conditions' words.
+pub const LANGUAGE_NAMES: (i64, i64) = (85, 6);
+/// A PSS profile's History, as Omega Ruby's (`oras.HISTORY_ICONS`), the PSS's text file 57.
+pub fn history_icons() -> (i64, IndexMap<String, i64>) {
+    (
+        57,
+        pss_profile::HISTORY
+            .iter()
+            .map(|&(texture, line)| (texture.to_string(), line))
+            .collect(),
+    )
+}
 pub fn rom() -> &'static RomLayout {
     static ROM: OnceLock<RomLayout> = OnceLock::new();
     ROM.get_or_init(|| RomLayout {
@@ -305,12 +337,19 @@ pub fn rom() -> &'static RomLayout {
         training_gains: Some((42, 59)),
         goods: Some(GOODS_NAMES),
         items: Some(ITEM_NAMES),
+        pockets: Some((POCKET_NAMES, 0)),
+        plain: vec![(BAG_PLAIN.0, BAG_PLAIN.1.to_vec())],
+        search_labels: vec![(ZUKAN_SEARCH.0, ZUKAN_SEARCH.1.to_vec())],
+        map_panes: Some((MAP_PANES.0.to_string(), MAP_PANES.1, MAP_PANES.2)),
         sounds: Some(SOUND_ARCHIVE.to_string()),
         cries: Some(CRIES.to_string()),
         textures: TEXTURE_ARCHIVES
             .iter()
             .map(|path| path.to_string())
             .collect(),
+        types: Some(TYPE_NAMES),
+        categories: Some(MOVE_CATEGORIES),
+        languages: Some(LANGUAGE_NAMES),
         touch_words: [
             training_bags(),
             training_regimens(),
@@ -329,6 +368,7 @@ pub fn rom() -> &'static RomLayout {
             )
         })
         .collect(),
+        texture_words: vec![history_icons()],
         ..RomLayout::new(
             "X and Y",
             text_archives(),
@@ -385,6 +425,15 @@ pub const KIRAKIRA2: i64 = 0x2042;
 /// the player stopped at (32, 50) under a "!" and a wild battle began, "A wild Onix appeared!"; after
 /// fleeing, up walked them straight through (32, 49) to (32, 37) (spike 239, x_glittering_cave).
 pub const ENEMY3D: i64 = 0x95;
+/// The things drawn that answer nothing, every record of each running shared script 0x7d0, which
+/// shows nothing: `BOSSGLASSES`, `CLOCHE`, `TABLE` and `O_MODEL01` to `03`, 48 in Lumiose, Cyllage,
+/// Laverre and Anistar's buildings, Shabboneau Castle and the Team Flare Secret HQ (spike 219).
+/// `O_MODEL02` and `03` stand on Café Soleil's tables, 18 over the floor, one beside each sitter,
+/// and were listed as an "object" each that A did nothing at. Blockers (`Game.blockers`):
+/// never listed, and in the way, as a model is.
+///
+/// Python's is a frozenset; an array here, collected where a set is wanted.
+pub const PROPS: [i64; 6] = [0x203F, 0x2040, 0x2041, 0x2043, 0x2044, 0x2045];
 
 /// The bit of a cell's word on a strand of Santalune Gym's web (zone 0x38, chunk file 344 of
 /// `a/0/4/1`): the floor is open cells along strands, many running diagonally, two cells touching
@@ -492,11 +541,16 @@ pub fn climbing() -> Climbing {
 /// (30, 49) crosses it at (40, 55), a cell of both on two floors. Six invisible blockers stand on
 /// the end cells (17, 39..41) and (63, 39..41), the bridge that is put together as the four trainers
 /// are beaten, never seen. X has 0x8b and 0x8c on Route 5, Route 13, Route 18, Dendemille Town and
-/// Couriway Town too, never seen; Route 5's rail over the water, (695..707, 455), is broken in the
-/// middle by (701, 455), `0x90000021`, blocked, and is no rail: 0x90 is in one other cell of X's,
-/// mid-rail on Route 13 (spike 247).
+/// Couriway Town too, never seen. Kinds 0x8d to 0x90, blocked, are rail cells too, one here and
+/// there in the chains of Route 5 and Route 13 alone, the only zones with any: 0x8d and 0x8e where a
+/// rail runs north and south, 0x8f and 0x90 east and west, straight or at a bend, with a rail's end
+/// past each end of the chain. Route 5's rail over the water, (695..707, 455), the one walkthroughs
+/// say has a notch to build up speed for, runs through 0x90 at (701, 455), and the rail down to the
+/// pocket holding TM01 through 0x8f at its bend, (690, 472). Taken for 0x8c, each was a chain broken
+/// in two, and P never reached the TM. What the game does on them
+/// is not measured.
 pub const GRINDING: Grinding = Grinding {
-    rail: 0x8C,
+    rail: &[0x8C, 0x8D, 0x8E, 0x8F, 0x90],
     end: 0x8B,
 };
 
@@ -766,7 +820,7 @@ pub const DOORS: [i64; 3] = [0x0201, 0x0F01, 0x3600];
 /// Gyms of Santalune, Laverre, Anistar, Snowbelle, Shalour, Cyllage and Coumarine, Prism Tower's
 /// four, Shabboneau Castle, Ambrette Aquarium, Kiloude Station, the Battle Maison, the Battle Chateau
 /// and the Poké Ball Factory's inner building. Left out, and said by their high byte as every kind
-/// not here is (`FieldReader._warp`): `0x0202` and `0x0203` "way out", and `0x0300`, `0x0302` and
+/// not here is (`Records.warp`): `0x0202` and `0x0203` "way out", and `0x0300`, `0x0302` and
 /// `0x0303`, which lead into houses and between outdoor zones alike, "door", or "path" between two
 /// zones of the open air (ADR-0042).
 ///
@@ -793,15 +847,24 @@ pub fn warps() -> &'static IndexMap<i64, String> {
 /// The Pokémon-Amie menu's PLAY, DECORATE and SWITCH, pictures of their words that X's text has no
 /// line for: named by `pictures.ftl` and offered beside the menu's close, as ORAS's text names them.
 /// Named only by a picture's words, they were taken for part of close and left out (spike 228,
-/// x_super_train3).
+/// x_super_train3). And search by shape's silhouettes, Omega Ruby's textures (spike 311 on
+/// x_pokedex_search_shapes).
 ///
 /// Python's is a frozenset of strings, which it iterates in an order of its own: an `IndexSet` here
-/// (`docs/porting.md`); it only adds to a dict looked up by image.
-pub const WORDED: [&str; 3] = [
-    "kwg_button01.bclim",
-    "kwg_button02.bclim",
-    "kwg_button03.bclim",
-];
+/// (`docs/porting.md`); it only adds to a dict looked up by image. A `LazyLock`, as a `const` cannot
+/// join the buttons to `pokedex::SHAPES`.
+pub static WORDED: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    [
+        [
+            "kwg_button01.bclim",
+            "kwg_button02.bclim",
+            "kwg_button03.bclim",
+        ]
+        .as_slice(),
+        pokedex::SHAPES.as_slice(),
+    ]
+    .concat()
+});
 /// Where X's Pokémon-Amie page, `FM_Kawaigari`, keeps its Pokémon's number: 0x28 before ORAS's,
 /// as its Super Training page is, Frogadier's 657 (spike 228, x_super_train2).
 pub const AMIE: i64 = 0x124;
@@ -863,7 +926,7 @@ pub fn game() -> &'static Game {
             (CRACKED_WALL, ROCK_SMASH),
         ]),
         dowsing: Some(DOWSING),
-        blockers: HashSet::from([STOPPER]),
+        blockers: [STOPPER].into_iter().chain(PROPS).collect(),
         ambushes: HashSet::from([TOBI_KUSA]),
         lurkers: HashSet::from([ENEMY3D]),
         pickups: HashSet::from([KIRAKIRA2]),
@@ -993,10 +1056,15 @@ pub fn game() -> &'static Game {
         amie_player: AMIE_PLAYER,
         field_menu: FIELD_MENU,
         worded: WORDED.iter().map(|texture| texture.to_string()).collect(),
-        box_mode: Some((0x24, 0x21)),
-        registered: Some(0x0E),
+        cursors: CursorShapes {
+            rows: Some(rows::XY),
+            bag: Some(bag::XY),
+            summary: Some(summary::XY),
+            r#box: Some(boxes::GEN6),
+            map_view: Some(townmap::XY),
+        },
         camera: camera::X,
-        opening: Some(|memory, _language| Box::new(IntroReader::new(memory))),
+        own: Xy::of,
         zone_record: 0xE4,
         anchors: anchors(),
         ..Game::new("X and Y", [X, Y], DATA, rom().clone(), DRAWN)
@@ -1005,3 +1073,5 @@ pub fn game() -> &'static Game {
 
 pub mod garden;
 pub mod intro;
+
+pub mod own;

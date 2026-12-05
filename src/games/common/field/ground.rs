@@ -608,9 +608,10 @@ impl Ground {
     /// of its own or not: three of Rusturf Tunnel's ten rocks
     /// have a sign under them and a script, and are the rocks Rock Smash breaks to join the
     /// tunnel's halves, the only way through it to Verdanturf Town (spike 137). `solid` is
-    /// cells something stands in that is not listed, with how high it stands where known: a
-    /// Secret Base's desks and chairs, which the cell table has as open floor (spike 154), and
-    /// the game's invisible blockers (spike 167). A move model drawn as a sprite in `through`
+    /// cells something stands in that is not listed, with how high it stands where known
+    /// (`stood`): a Secret Base's desks and chairs, which the cell table has as open floor
+    /// (spike 154), and the game's invisible blockers (spike 167). A move model drawn as a
+    /// sprite in `through`
     /// neither stands in its cells nor is stepped round: Glittering Cave's lurking Pokémon,
     /// walked through once its battle is over (spike 239). A listed trigger in `crossed`
     /// is walked over: Dewford Gym's switches, and so is a belt (`landform.Belts`). So is a
@@ -647,24 +648,17 @@ impl Ground {
                 }
             }
         }
-        let models: Vec<&Interactable> = listed
-            .iter()
-            .copied()
-            .filter(|item| item.move_model)
-            .collect();
-        let mut standing: IndexSet<Cell> = solid.keys().copied().collect();
-        for item in &models {
-            standing.extend(item.cells());
-        }
-        standing.shift_remove(&r#where.cell);
         let mut heights: IndexMap<Cell, Vec<Option<f64>>> = IndexMap::new();
-        let from_models = models.iter().map(|item| (item.cells(), item.height));
-        let from_solid = solid.iter().map(|(&cell, &height)| (vec![cell], height));
-        for (cells, height) in from_models.chain(from_solid) {
-            for cell in cells {
-                heights.entry(cell).or_default().push(height);
+        for item in &listed {
+            if item.move_model {
+                for cell in item.cells() {
+                    heights.entry(cell).or_default().push(item.height);
+                }
             }
         }
+        // `frozenset(heights) - {where.cell}`.
+        let mut standing: IndexSet<Cell> = heights.keys().copied().collect();
+        standing.shift_remove(&r#where.cell);
         let mut stepped: IndexSet<Cell> = IndexSet::new();
         for item in &listed {
             let place = item.place_kind();
@@ -708,7 +702,8 @@ impl Ground {
             heights,
             stacked,
             ..Ground::default()
-        };
+        }
+        .stood(&solid, r#where.cell);
         if panels.is_empty() {
             return Ok(ground);
         }
@@ -721,6 +716,26 @@ impl Ground {
         }
         ground.teleports = teleports;
         Ok(ground)
+    }
+
+    /// This ground with something standing in each cell of `solid` that is not listed, with
+    /// how high it stands where known, and nobody in the `player`'s own cell: what `of` does
+    /// with its `solid`, for what is known to stand only as the ground is laid.
+    pub fn stood(&self, solid: &IndexMap<Cell, Option<f64>>, player: Cell) -> Ground {
+        if solid.is_empty() {
+            return self.clone();
+        }
+        let mut heights = self.heights.clone();
+        for (&cell, &height) in solid {
+            heights.entry(cell).or_default().push(height);
+        }
+        let mut standing = self.standing.clone();
+        standing.extend(solid.keys().copied().filter(|&cell| cell != player));
+        Ground {
+            standing,
+            heights,
+            ..self.clone()
+        }
     }
 
     /// This ground under `where`, with the kinds only a player riding crosses, `rides`, and
@@ -1749,6 +1764,8 @@ impl Ground {
                 break;
             }
         }
+        let past = self.past_bodies(item, &cells, &beside)?;
+        beside.extend(past);
         if item.place_kind() == Some(WATER_SOURCE) {
             for &cell in &cells {
                 if self.open_at(cell, item.height)? {
@@ -1757,6 +1774,44 @@ impl Ground {
             }
         }
         Ok(beside)
+    }
+
+    /// Cells further out than the nearest ring `goals` found, on a side whose cells out to
+    /// them are all someone's body or a prop (`standing`): the game stops the player against
+    /// it and talks across it. Sophocles in Festival Plaza's doorway is a record at (84, 101) and
+    /// his body fills (84, 102); the nearest open cell was (84, 100), in the castle behind him,
+    /// and P said "no path" to him from (84, 103), where the game had stopped the player and A
+    /// spoke to him. A wall ends a side: no way ends across one.
+    fn past_bodies(
+        &self,
+        item: &Interactable,
+        cells: &[Cell],
+        found: &IndexMap<Cell, Option<&'static str>>,
+    ) -> Result<IndexMap<Cell, Option<&'static str>>> {
+        let mut past: IndexMap<Cell, Option<&'static str>> = IndexMap::new();
+        for &cell in cells {
+            for (direction, (dx, dz)) in pathfind::STEPS {
+                if item.way_in.is_some_and(|way| way != direction) {
+                    continue;
+                }
+                for out in 1..=self.reach {
+                    let near = (cell.0 - dx * out, cell.1 - dz * out);
+                    if cells.contains(&near) {
+                        break;
+                    }
+                    if out > 1 && self.by(near, item.height)? {
+                        if !found.contains_key(&near) {
+                            past.insert(near, Some(direction));
+                        }
+                        break;
+                    }
+                    if !self.standing.contains(&near) {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(past)
     }
 
     /// Whether a way to a thing may end in the cell beside it: never on a mat out, which a

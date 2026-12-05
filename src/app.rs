@@ -22,11 +22,12 @@ use std::sync::{Arc, mpsc};
 
 use indexmap::IndexMap;
 
+use crate::core::azahar::emulator_config;
 use crate::core::clips::Clips;
-use crate::core::config::{Audio, CRYING, Tables};
+use crate::core::config::{Audio, Tables};
 use crate::core::discovery::{CODE_SPAN, Discovery};
+use crate::core::folders::data_path;
 use crate::core::heaps::Block;
-use crate::core::keyfile::{data_path, emulator_config};
 use crate::core::keys::Hotkeys;
 use crate::core::loudness::Loudness;
 use crate::core::memory::{self, Memory};
@@ -35,7 +36,7 @@ use crate::core::rtti::demangle;
 use crate::core::snapshot::{self, PAGE};
 use crate::core::speech::{Category, Speech};
 use crate::core::tones::Tones;
-use crate::core::touch::{self, SharedLog, TouchServer};
+use crate::core::touch::{SharedLog, TouchServer};
 use crate::core::words::own;
 use crate::games::catalog;
 use crate::games::common::field::keys::{
@@ -111,6 +112,9 @@ pub struct Settings {
     /// Azahar's `qt-config.ini`, where it lists the ROMs it has opened (`config.Config.emulator`).
     /// None is the one in AppData.
     pub emulator: Option<PathBuf>,
+    /// The port touch mode serves its taps on, which Azahar's touch device asks
+    /// (`--touch-port`). None is `TouchServer`'s own.
+    pub touch_port: Option<i64>,
     /// Log touch mode's targets as they change, every screen poll: a replay presses no key of
     /// pa3ds's, so without it nothing touch mode offers is on a tape (ADR-0041). On for replays,
     /// never for a player.
@@ -142,6 +146,7 @@ impl Default for Settings {
             captures: None,
             restarted: false,
             emulator: None,
+            touch_port: None,
             census: false,
             ways: None,
         }
@@ -723,15 +728,7 @@ fn session(
                 _ => None,
             },
             cries: match &loudness {
-                Some(loudness)
-                    if audio.feedback_sounds > 0.0
-                        && [
-                            &settings.tables.amie.berry_picker_style,
-                            &settings.tables.amie.head_it_style,
-                        ]
-                        .iter()
-                        .any(|style| CRYING.contains(&style.as_str())) =>
-                {
+                Some(loudness) if audio.feedback_sounds > 0.0 => {
                     Some(Rc::new(Clips::new(loudness.clone(), audio.feedback_sounds)))
                 }
                 _ => None,
@@ -951,7 +948,7 @@ fn session(
             }
             // Held while a timed round would lose to its second of reading nothing else,
             // Head It's balls falling, and swept as it ends.
-            let whole = !profile.sweep_held() && sweeping.due(started);
+            let whole = !profile.sweep_held(started) && sweeping.due(started);
             // A class in a DLL has no vtable until the game loads it, and an app brings the
             // code it runs: the map blocks' is in the field's, and in Sun each app's classes
             // are in a module of its own, as the language choice's are.
@@ -995,7 +992,7 @@ fn session(
                 swept = found.heap.keys().copied().collect();
                 profile.track(&found)?;
                 (session.adopt)(&found)?;
-                if let Some(said) = (session.language)()
+                if let Some(said) = (session.language)()?
                     && said != language
                 {
                     log(&format!(
@@ -1042,7 +1039,7 @@ fn session(
             profile.poll_footsteps()?;
             profile.poll_guidance()?;
             profile.poll_pointers()?;
-            if profile.poll_menus(&mut discovery)? {
+            if profile.poll_menus()? {
                 screen.wait(time::monotonic());
             }
             poll_screen()
@@ -1122,7 +1119,7 @@ fn touch_server(
         // A line sent once the session has ended and dropped its end has no one to read it.
         let _ = told.send(line.to_string());
     });
-    match TouchServer::new(shared, touch::PORT) {
+    match TouchServer::new(shared, settings.touch_port) {
         Ok(server) => Ok(Some(server)),
         Err(error) if error.is(Kind::OsError) => {
             log(&error.message);

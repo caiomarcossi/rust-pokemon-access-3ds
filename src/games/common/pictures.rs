@@ -58,10 +58,14 @@ pub const PREVIOUS: &str = "top-bar-previous";
 /// What the ◀ and ▶ in the top bar's corners do: the PlayNav's pages and the sub-screen
 /// tutorial's. Both draw `button.bclim`, a ◀, and the right one is mirrored by its material, not
 /// by any pane float (spike 198, omega_ruby_bottom-screen1), so the picture's words are `BUTTON` for
-/// both and only its side of the screen tells them apart (`common.touch`). The ROM's other
+/// both and only its side of the screen tells them apart (`common.touch_targets`). The ROM's other
 /// `button.bclim` are plates, a battle's 250 by 40 and a rounded corner in Super Training's
 /// archive, and a `button` anywhere but that bar stays one.
 pub const NEXT: &str = "top-bar-next";
+/// The PSS menu's arrow, a ▶ beside its right edge on its first page and a ◀ beside its left on
+/// its second, which turns the page: said `PREVIOUS` or `NEXT` by its side, as the top bar's are,
+/// where it was "arrow" (or_pss_singleplayer).
+pub const ARROW: &str = "arrow_button";
 
 /// Words a texture name spells otherwise, for a picture no file names. A file name is ASCII, so
 /// `pokemon_button.bclim` loses the accent the game itself writes everywhere else ("Choose a
@@ -158,6 +162,10 @@ pub const HIDDEN_ABILITY: &str = "dexnav-hidden-ability";
 /// Said after a Pokémon the DexNav shows in colour, caught, where the rest are its silhouettes:
 /// only the caught are said so.
 pub const CAUGHT: &str = "dexnav-caught";
+/// Said after a button the game shows greyed, its button switched off and its picture faded, where
+/// a tap does nothing: another player's Battle, Trade and O-Power in the PSS, offline
+/// (or_pss_singleplayer_2). Offered so, a player learns what is there; left out, they never would.
+pub const UNAVAILABLE: &str = "button-unavailable";
 
 /// `DRAWN.get(texture)`.
 pub fn drawn(texture: &str) -> Option<&'static str> {

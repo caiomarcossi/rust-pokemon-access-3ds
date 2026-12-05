@@ -48,6 +48,7 @@ use crate::core::keyfile;
 use crate::core::toml;
 use crate::core::touch;
 use crate::core::words::own;
+use crate::core::{azahar, folders};
 use crate::py::{self, Result};
 
 pub const FILE_NAME: &str = "config.toml";
@@ -172,7 +173,7 @@ pub struct Audio {
     pub tones: f64,
     pub footsteps: f64,
     /// A tone at each tick of a game's clock, which is said only at its marks
-    /// (`screen_announce`, `tones.ticking`); off until a player asks.
+    /// (`common.clocks`, `tones.ticking`); off until a player asks.
     pub ticks: f64,
     /// The game's own sounds for what a key has done: its touch sounds as a drag is picked up and
     /// let go of, in place of "holding" and "let go on", which slowed a timed game,
@@ -481,8 +482,8 @@ impl Table for Extras {
 }
 
 /// The settings file's tables as read, carried whole from the file to the readers, each
-/// taking its own: a new table is a class here and its reader, with nothing between to copy it
-/// through (the deepening round, 2026-10-30).
+/// taking its own: a new table is a class here, its field and its line in `TABLES`, and its
+/// reader, with nothing between to copy it through (the deepening round, 2026-10-30).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Tables {
     pub general: General,
@@ -546,18 +547,26 @@ pub const CHOICES: [(&str, &[&str]); 7] = [
     ),
 ];
 
-/// The tables of the file, in the order it writes them: each is a settings dataclass, and
-/// `defaults` is what `kind()` holds.
-pub const TABLES: [&str; 8] = [
-    "pa3ds",
-    "pa3ds.ui",
-    "pa3ds.audio",
-    "pa3ds.navigation",
-    "pa3ds.touch",
-    "pa3ds.amie",
-    "pa3ds.training",
-    "pa3ds.extras",
+/// Each table of the file by its name, in the file's order, the settings dialog's pages': where
+/// `Tables` keeps it, and its class. A new table is a line here, its class and its field.
+///
+/// The class is no value a Rust array holds: `defaults` gives what `kind()` holds by the
+/// table's name, and `prepare` reads each into its own type.
+pub const TABLES: [(&str, &str); 8] = [
+    ("pa3ds", "general"),
+    ("pa3ds.ui", "ui"),
+    ("pa3ds.audio", "audio"),
+    ("pa3ds.navigation", "navigation"),
+    ("pa3ds.touch", "touch"),
+    ("pa3ds.amie", "amie"),
+    ("pa3ds.training", "training"),
+    ("pa3ds.extras", "extras"),
 ];
+
+/// Whether `TABLES` has a table of this name: Python's `name in TABLES`.
+fn is_table(name: &str) -> bool {
+    TABLES.iter().any(|(table, _)| *table == name)
+}
 /// Settings that moved, (new table, setting) -> (old table, setting): to `[pa3ds.audio]`
 /// (2026-10-18), `drag_sounds` named `feedback_sounds` and touch mode's own to `[pa3ds.touch]`
 /// (2026-10-29), and `feedback_style` made one a game (2026-11-04). The player's value is carried
@@ -694,7 +703,7 @@ pub struct Config {
 /// `<pa3ds>/user/config.toml`, or under `home` instead.
 pub fn config_path(home: Option<&Path>) -> Result<PathBuf> {
     let home = match home {
-        None => keyfile::home_path()?,
+        None => folders::home_path()?,
         Some(home) => home.to_path_buf(),
     };
     Ok(home.join(FILE_NAME))
@@ -711,7 +720,7 @@ pub fn render() -> Result<String> {
             .to_string(),
         "# back.".to_string(),
     ];
-    for name in TABLES {
+    for (name, _) in TABLES {
         lines.extend(["".to_string(), format!("[{name}]")]);
         for (setting, value, said) in settings(name)? {
             lines.extend(setting_lines(setting, &value, &said));
@@ -765,7 +774,11 @@ pub fn fill(text: &str) -> Result<(String, Vec<String>)> {
     let parsed = toml::parse(text).0;
     let mut text = text.to_string();
     let mut added: Vec<String> = Vec::new();
-    for table in TABLES.into_iter().chain([EMULATOR_SECTION]) {
+    for table in TABLES
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain([EMULATOR_SECTION])
+    {
         let named: Vec<&str> = have
             .get(table)
             .map(|pairs| pairs.iter().map(|(name, _)| name.as_str()).collect())
@@ -799,7 +812,11 @@ pub fn fill(text: &str) -> Result<(String, Vec<String>)> {
 /// (`[pa3ds.ui] tones` was left behind after it moved to `[pa3ds.audio]`, and `[pa3ds.touch]` and
 /// `[pa3ds.amie]` came after `[azahar]`).
 pub fn tidy(text: &str, azahar_lacks: &[String]) -> (String, Vec<String>) {
-    let order: Vec<&str> = TABLES.into_iter().chain([EMULATOR_SECTION]).collect();
+    let order: Vec<&str> = TABLES
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain([EMULATOR_SECTION])
+        .collect();
     let mut kept: Vec<(String, Vec<String>)> = Vec::new();
     let mut removed: Vec<String> = Vec::new();
     for (name, rows) in toml::blocks(text, &[]) {
@@ -807,7 +824,7 @@ pub fn tidy(text: &str, azahar_lacks: &[String]) -> (String, Vec<String>) {
             removed.push(format!("[{name}]"));
             continue;
         }
-        let has: Vec<&str> = if TABLES.contains(&name.as_str()) {
+        let has: Vec<&str> = if is_table(&name) {
             defaults(&name).into_iter().map(|(each, _)| each).collect()
         } else {
             Vec::new()
@@ -865,10 +882,7 @@ fn carried(
     let Some((old_table, old_setting)) = old else {
         return default;
     };
-    let mut found = parsed.clone();
-    for key in old_table.split('.') {
-        found = toml::table(found.get(key));
-    }
+    let found = under(parsed, old_table);
     let value = found.get(old_setting);
     if let Value::Float(_) = default {
         match value {
@@ -884,6 +898,16 @@ fn carried(
         Some(value) if same_kind(value, &default) => value_of(value).unwrap_or(default),
         _ => default,
     }
+}
+
+/// A table of the parsed file by its dotted name, `pa3ds.ui`: None where it has none, here an
+/// empty table, as `toml.table` makes of None.
+fn under(parsed: &IndexMap<String, ::toml::Value>, table: &str) -> IndexMap<String, ::toml::Value> {
+    let mut found = parsed.clone();
+    for key in table.split('.') {
+        found = toml::table(found.get(key));
+    }
+    found
 }
 
 /// What a setting does, as a sentence in comment lines short enough for a terminal.
@@ -1029,7 +1053,7 @@ fn table<T: Table>(
     let fields = defaults.fields();
     let mut kept: Vec<(&str, Value)> = Vec::new();
     for (setting, value) in found {
-        if TABLES.contains(&format!("{name}.{setting}").as_str()) {
+        if is_table(&format!("{name}.{setting}")) {
             continue;
         }
         match fields.iter().find(|(field, _)| *field == setting.as_str()) {
@@ -1054,6 +1078,22 @@ fn table<T: Table>(
     defaults
 }
 
+/// The table `Tables` keeps as `attribute`, read from the parsed file under its name in
+/// `TABLES` (`table`): one turn of Python's loop over `Tables`' fields.
+fn placed<T: Table>(
+    loaded: &IndexMap<String, ::toml::Value>,
+    attribute: &str,
+    path: &Path,
+    notes: &mut Vec<String>,
+) -> T {
+    let name = TABLES
+        .iter()
+        .find(|(_, on)| *on == attribute)
+        .map(|(name, _)| *name)
+        .expect("every field of `Tables` has its line in `TABLES`");
+    table(&under(loaded, name), name, path, notes)
+}
+
 /// `[pa3ds.ui] language` as the settings file says it, or "": read before anything is said,
 /// `prepare`'s own sentence among it, so that it is said in that language.
 pub fn ui_language(home: Option<&Path>) -> Result<String> {
@@ -1067,7 +1107,7 @@ pub fn ui_language(home: Option<&Path>) -> Result<String> {
 /// Read the settings file, writing it the first time, and patch Azahar's settings.
 ///
 /// `write` off reads and reports without touching either file. `running` says Azahar is open,
-/// when its config is left alone (`keyfile.save`).
+/// when its config is left alone (`azahar.save`).
 pub fn prepare(
     home: Option<&Path>,
     emulator: Option<&Path>,
@@ -1137,12 +1177,26 @@ pub fn prepare(
             ));
         }
         if filled != text {
-            loaded = toml::parse(&filled).0;
+            let (refilled, broken) = toml::parse(&filled);
+            if !broken.is_empty() {
+                // `fill` and `tidy` go a line at a time, and know no dotted key: under
+                // `azahar.made_up = 1` the `[azahar]` added declares that table twice.
+                notes.push(format!(
+                    "{} is left as it was, as what pa3ds would add to it does not read back: \
+                     {broken}",
+                    py::path_str(&path)
+                ));
+                filled = text.clone();
+            } else {
+                loaded = refilled;
+            }
         }
     }
 
-    let ours = toml::table(loaded.get("pa3ds"));
-    let mut general: General = table(&ours, "pa3ds", &path, &mut notes);
+    // In `Tables`' order, which the notes have always come in, `[pa3ds.extras]`'s before
+    // `[pa3ds.training]`'s though the file has them the other way round. Python loops over
+    // `Tables`' fields; here each is a type of its own, read in that order (`placed`).
+    let mut general: General = placed(&loaded, "general", &path, &mut notes);
     // `not general.poll_rate > 0` is also true of a NaN, which no comparison orders.
     if general.poll_rate.is_nan() || general.poll_rate <= 0.0 {
         let rate = General::default().poll_rate;
@@ -1153,13 +1207,8 @@ pub fn prepare(
         ));
         general.poll_rate = rate;
     }
-    let ui: Ui = table(&toml::table(ours.get("ui")), "pa3ds.ui", &path, &mut notes);
-    let mut audio: Audio = table(
-        &toml::table(ours.get("audio")),
-        "pa3ds.audio",
-        &path,
-        &mut notes,
-    );
+    let ui: Ui = placed(&loaded, "ui", &path, &mut notes);
+    let mut audio: Audio = placed(&loaded, "audio", &path, &mut notes);
     let volumes = [
         audio.tones,
         audio.footsteps,
@@ -1180,36 +1229,11 @@ pub fn prepare(
             feedback_sounds: or_default(audio.feedback_sounds, default.feedback_sounds),
         };
     }
-    let navigation: Navigation = table(
-        &toml::table(ours.get("navigation")),
-        "pa3ds.navigation",
-        &path,
-        &mut notes,
-    );
-    let touch: Touch = table(
-        &toml::table(ours.get("touch")),
-        "pa3ds.touch",
-        &path,
-        &mut notes,
-    );
-    let amie: Amie = table(
-        &toml::table(ours.get("amie")),
-        "pa3ds.amie",
-        &path,
-        &mut notes,
-    );
-    let extras: Extras = table(
-        &toml::table(ours.get("extras")),
-        "pa3ds.extras",
-        &path,
-        &mut notes,
-    );
-    let training: Training = table(
-        &toml::table(ours.get("training")),
-        "pa3ds.training",
-        &path,
-        &mut notes,
-    );
+    let navigation: Navigation = placed(&loaded, "navigation", &path, &mut notes);
+    let touch: Touch = placed(&loaded, "touch", &path, &mut notes);
+    let amie: Amie = placed(&loaded, "amie", &path, &mut notes);
+    let extras: Extras = placed(&loaded, "extras", &path, &mut notes);
+    let training: Training = placed(&loaded, "training", &path, &mut notes);
 
     let mut wanted: IndexMap<String, Value> = IndexMap::new();
     for (name, value) in toml::table(loaded.get(EMULATOR_SECTION)) {
@@ -1228,13 +1252,13 @@ pub fn prepare(
     let mut folder = general.azahar_folder.clone();
     if emulator.is_none()
         && folder.is_empty()
-        && let Some(found) = keyfile::found_portable()?
+        && let Some(found) = azahar::found_portable()?
     {
         folder = py::path_str(&found);
         notes.push(format!("a portable Azahar found at {folder}"));
     }
     let config = match emulator {
-        None => keyfile::emulator_config(&folder)?,
+        None => azahar::emulator_config(&folder)?,
         Some(emulator) => emulator.to_path_buf(),
     };
     notes.push(format!(
@@ -1242,28 +1266,32 @@ pub fn prepare(
         py::path_str(&config)
     ));
     if !wanted.is_empty() {
-        let emulated = keyfile::read_config(&config, &mut notes);
+        let emulated = azahar::read_config(&config, &mut notes);
         if !emulated.is_empty() {
             // Of `[azahar]`, what neither pa3ds ships nor Azahar has goes, as `tidy` takes out a
             // setting of pa3ds's own it no longer has.
             let shipped = azahar();
-            let lacking: Vec<String> = keyfile::lacks(&emulated, wanted.keys().map(String::as_str))
+            let lacking: Vec<String> = azahar::lacks(&emulated, wanted.keys().map(String::as_str))
                 .into_iter()
                 .filter(|name| !shipped.contains_key(name.as_str()))
                 .collect();
             if !lacking.is_empty() && !filled.is_empty() && problem.is_empty() {
                 let removed;
                 (filled, removed) = tidy(&filled, &lacking);
-                notes.push(format!(
-                    "took out of {}, which Azahar has no setting for: {}",
-                    py::path_str(&path),
-                    removed.join(", ")
-                ));
+                // A dotted key (`azahar.made_up = 1`) is no line `tidy` takes out: noted only
+                // once gone, or it would be noted at every start.
+                if !removed.is_empty() {
+                    notes.push(format!(
+                        "took out of {}, which Azahar has no setting for: {}",
+                        py::path_str(&path),
+                        removed.join(", ")
+                    ));
+                }
                 wanted.retain(|name, _| !lacking.contains(name));
             }
-            let (patched, changed) = keyfile::patch_settings(&emulated, &wanted);
+            let (patched, changed) = azahar::patch_settings(&emulated, &wanted);
             notes.extend(changed);
-            saved = keyfile::save(&config, &emulated, &patched, write, running, &mut notes);
+            saved = azahar::save(&config, &emulated, &patched, write, running, &mut notes);
         } else {
             // An Azahar never started has no settings yet: said, or its RPC server stays off
             // unheard.

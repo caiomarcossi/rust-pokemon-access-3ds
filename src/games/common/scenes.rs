@@ -29,7 +29,10 @@
 //!
 //! Sun's demos keep their number (`App::AppDemo::AppDemoProc` +0x24), so a scene
 //! of Sun's is found by it, `demo = 6` for the chase after Kukui's call, in no zone and after no
-//! line.
+//! line. The field plays demos of its own, numbered apart (`Field::Demo::FieldDemoProc` +0x38): a
+//! scene over one names the app as well, `demo = 7` with `app = "Field::Demo::FieldDemoProc"`.
+//! What the field shows between two lines of a talk follows a line of Sun's story text, as ORAS's
+//! do, `story:38:5`.
 //!
 //! When each beat is said is a game's `scenes.toml`, every language's; what it says is the message
 //! of its `id` in the language's `scenes.ftl` (ADR-0040), English's where the language has none.
@@ -164,7 +167,8 @@ pub struct Scene {
     pub demo: Option<i64>,
     pub trigger: Option<i64>,
     /// The app that plays it, by its class, `movie::MovieProc`: said as the app starts, and let
-    /// go as any other starts.
+    /// go as any other starts; with a `demo`, said over that demo of the app's, where the app numbers
+    /// its demos apart from the game's others.
     pub app: Option<String>,
 }
 
@@ -257,7 +261,8 @@ pub type Word = Rc<dyn Fn(&str, i64) -> Option<String>>;
 /// `trigger = 0`, or as its demo starts, `demo = 6`, where the game numbers them, or as the app
 /// that plays it starts, `app = "movie::MovieProc"`. A scene whose lines or names the ROM does not
 /// have is left out, and logged. A scene with a `title` is the running `title`'s alone: one
-/// version's, said at a line in a zone the other version shares.
+/// version's, said at a line in a zone the other version shares; a list of titles is those
+/// versions', Sun's and Moon's intro beside the Ultra games' own.
 pub fn load(
     text: &str,
     line: Line,
@@ -267,8 +272,24 @@ pub fn load(
 ) -> Result<Vec<Scene>> {
     let mut scenes: Vec<Scene> = Vec::new();
     for table in tables(toml::parse(text).0.get("scene")) {
-        // `isinstance(only, int)`, a bool among them, as `int_of` reads it.
-        if title.is_some_and(|title| int_of(table.get("title")).is_some_and(|only| only != title)) {
+        // `[only] if isinstance(only, int) else only if isinstance(only, list) else []`, a bool
+        // an int as `int_of` reads it.
+        let titles: Vec<Value> = match table.get("title") {
+            Some(only @ (Value::Integer(_) | Value::Boolean(_))) => vec![only.clone()],
+            Some(Value::Array(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        // `title not in titles`: a list's `==`, which an int keeps with a bool or a float of its
+        // value.
+        let among = |title: i64| {
+            titles.iter().any(|one| match one {
+                Value::Integer(number) => *number == title,
+                Value::Boolean(truth) => *truth as i64 == title,
+                Value::Float(number) => *number == title as f64,
+                _ => false,
+            })
+        };
+        if title.is_some_and(|title| !titles.is_empty() && !among(title)) {
             continue;
         }
         // `[after] if isinstance(after, str) else after if isinstance(after, list) else []`.
@@ -724,16 +745,17 @@ impl Scenes {
         Ok(())
     }
 
-    /// A scene of the game's own has started, by its number where the game keeps one: a beat
-    /// waiting for it comes, or else the scene said over it starts.
-    pub fn demo(&mut self, number: Option<i64>, say: Say) -> Result<()> {
+    /// A scene of the game's own has started, by its number where the game keeps one and the
+    /// app playing it where that app numbers its demos apart: a beat waiting for it comes, or
+    /// else the scene said over it starts.
+    pub fn demo(&mut self, number: Option<i64>, app: Option<&str>, say: Say) -> Result<()> {
         if self.waiting().is_some_and(|beat| beat.demo) {
             self.came(say)?;
         } else if let Some(number) = number
             && let Some(found) = self
                 .scenes
                 .iter()
-                .position(|scene| scene.demo == Some(number))
+                .position(|scene| scene.demo == Some(number) && scene.app.as_deref() == app)
         {
             self.start(found, say)?;
         }
@@ -751,10 +773,9 @@ impl Scenes {
         {
             self.scene = None;
         }
-        let found = self
-            .scenes
-            .iter()
-            .position(|scene| scene.app.as_deref() == Some(app) && scene.zone == zone);
+        let found = self.scenes.iter().position(|scene| {
+            scene.app.as_deref() == Some(app) && scene.demo.is_none() && scene.zone == zone
+        });
         if let Some(found) = found {
             self.start(found, say)?;
         }

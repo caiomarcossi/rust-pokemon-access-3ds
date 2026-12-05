@@ -24,11 +24,11 @@ pa3ds now for them to take effect; otherwise they take effect the next time pa3d
 | `unfocused` | `false` | Keep saying what the game shows while another window is in front. |
 | `language` | `""` | The language of pa3ds's own words: `en`, `fr`, `de`, `es`, `it`, `ja`, `ko`, `pt-BR`, `zh-CN` or `zh-TW`. Empty follows your save. See [Languages](languages.md). |
 | `descriptions` | `true` | Describe the scenes the game shows without words, and Tile Puzzle's picture, said as "Narration:". |
-| `trainer_party` | `"text"` | As a trainer's battle opens, after "You are challenged by", how many Pokémon they have, from the balls the game shows: `"text"` says "2 Pokémon", `"beeps"` plays a beep for each, as loud as `tones`, and `"off"` neither. Not in Sun and Moon yet. |
+| `trainer_party` | `"text"` | As a trainer's battle opens, after "You are challenged by", how many Pokémon they have, from the balls the game shows: `"text"` says "2 Pokémon", `"beeps"` plays a beep for each, as loud as `tones`, and `"off"` neither. |
 | **`[pa3ds.audio]`** | | How loud pa3ds's own sounds are, beside the game's. Each follows Azahar's volume: 1 as loud as the game, 0.5 half as loud, 1.5 louder, 0 none. |
 | `tones` | `1.0` | The short tone as the map's cursor or touch mode moves: higher the further up, panned the further right. Also the tone as the way up walks you turns. |
 | `footsteps` | `1.0` | pa3ds's footsteps, where the game plays none. |
-| `ticks` | `0.0` | A short tone at each second of a game's clock, as in Pokémon-Amie's games. The clock is said each half minute and in its last seconds either way. Off as it ships. |
+| `ticks` | `0.0` | A short tone at each second of a game's clock, as in Pokémon-Amie's games, the time to choose your team before a battle with another player, and the battle's Command Time. The clock is said each half minute and in its last seconds either way. Off as it ships. |
 | `feedback_sounds` | `1.0` | The game's own short sounds for what a key has done: the PC Box's sounds for picking up and putting down a Pokémon, as touch mode picks up a drag and lets go, and the game's error sound for a key with nothing to do, as a berry Berry Picker's round does not have; and Head It's cue. At 0, pa3ds says them instead: "holding", "let go on" and what was wrong, and plays no cue. It was called `drag_sounds` before. |
 | **`[pa3ds.navigation]`** | | |
 | `positions` | `true` | Say where a thing is in the list: "door, 1 of 3". |
@@ -72,14 +72,16 @@ in a way pa3ds cannot otherwise put into words. Each is off until you turn it on
 `[pa3ds.extras]`.
 
 - **`conditions`**: the game draws a Pokémon's contest conditions as a star. pa3ds cannot read
-  the star, so it says the numbers the star is drawn from.
+  the star, so it says the numbers the star is drawn from, after the rest of the summary's
+  conditions page. With it off, the star's labels are not said, having no values.
 - **`base_stats`**: the game draws each stat your Pokémon has gained in Super Training as a
   chart. `R` on its page says how many fifths of it each fills; with this on, it says the
   points.
 - **`hidden_items`**: under the sea the Dowsing Machine cannot be used, and a hidden item is
   something a sighted player may spot among the rocks and weed, so `"underwater"` lists those,
   and the Scanner under Sea Mauville until you take it. `"all"` lists every hidden item, which
-  the game keeps from everyone: on land, the Dowsing Machine finds them.
+  the game keeps from everyone: on land, the Dowsing Machine finds them. Sun, Moon and the
+  Ultra games have no Dowsing Machine and no sea floor, so there only `"all"` lists them.
 
 ## Command-line options
 
@@ -87,7 +89,6 @@ Run `pa3ds.exe --help` for the full list. The ones a player may want:
 
 - `--rom PATH`: your decrypted ROM, if pa3ds does not find it among the ones Azahar has opened.
 - `--no-keys`: answer no keys and rebind no buttons.
-- `--port PORT`: Azahar's RPC port, if you changed it from 45987.
 
 ## Azahar settings pa3ds needs
 

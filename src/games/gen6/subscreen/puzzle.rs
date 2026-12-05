@@ -54,6 +54,8 @@ use crate::core::binary::{f32, u32};
 use crate::core::memory::Memory;
 use crate::core::speech::Category;
 use crate::core::words::{current, own};
+use crate::games::common::clocks::NO_TIMER;
+use crate::games::common::field::keys::TILE_PUZZLE;
 use crate::games::common::layout::Layouts;
 use crate::games::common::touch::ImageOf;
 use crate::games::common::{lyt, pokemon};
@@ -222,7 +224,7 @@ pub struct TilePuzzle {
     /// Bg object -> the vtable it was found with.
     backgrounds: IndexMap<i64, i64>,
     /// The image of the background last said with its picture, or 0.
-    shown: Cell<i64>,
+    pub(crate) shown: Cell<i64>,
 }
 
 impl TilePuzzle {
@@ -467,7 +469,7 @@ impl TilePuzzle {
     }
 
     /// A tile's frame picture, said by where its piece belongs; None for any other.
-    pub fn name(&self, picture: i64, running: Option<&str>) -> Result<Option<String>> {
+    pub fn touched(&self, picture: i64, running: Option<&str>) -> Result<Option<String>> {
         if running != Some(APP) || (self.image_of)(picture)?.as_deref() != Some(FRAME) {
             return Ok(None);
         }
@@ -503,20 +505,18 @@ impl TilePuzzle {
 
     /// A touch area's name as a number in base 36, or None for a name that is not one.
     fn number(&self, area: i64) -> Result<Option<i64>> {
-        let raw = self.layouts.name(area)?;
-        let end = raw.iter().position(|&byte| byte == 0).unwrap_or(raw.len());
-        Ok(int_base36(&raw[..end]))
+        Ok(int_base36(&self.layouts.pane_name(area)?))
     }
 }
 
-/// `int(name.decode("ascii"), 36)`, None where either raises: ASCII only, outer whitespace, a
-/// sign, and single underscores between digits. `py` has no base 36. A number past an i64 is
-/// None too, where Python's is a number no touch area's slot is: either way the area has no slot.
-fn int_base36(name: &[u8]) -> Option<i64> {
-    if !name.is_ascii() {
+/// `int(name, 36)`, None where it raises: ASCII only, a byte past it read as U+FFFD, outer
+/// whitespace, a sign, and single underscores between digits. `py` has no base 36. A number past
+/// an i64 is None too, where Python's is a number no touch area's slot is: either way the area has
+/// no slot.
+fn int_base36(text: &str) -> Option<i64> {
+    if !text.is_ascii() {
         return None;
     }
-    let text = std::str::from_utf8(name).ok()?;
     let text = text.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'));
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -540,4 +540,32 @@ fn int_base36(name: &[u8]) -> Option<i64> {
         previous = Some(c);
     }
     Some(if negative { -value } else { value })
+}
+
+/// Tile Puzzle's own key, `[pa3ds.amie.tile_puzzle]`: C says its clock, as the clocks found
+/// it ticking (`Clocks.clocks`), "Time: 00:42".
+pub struct PuzzleKeys {
+    clock: Rc<dyn Fn() -> String>,
+}
+
+impl PuzzleKeys {
+    pub fn new(clock: Rc<dyn Fn() -> String>) -> Self {
+        PuzzleKeys { clock }
+    }
+
+    /// The keys' table in the keys file while Tile Puzzle runs, else None.
+    pub fn context(&self, running: Option<&str>) -> Option<&'static str> {
+        (running == Some(APP)).then_some(TILE_PUZZLE)
+    }
+
+    /// Say the clock, with the line to say.
+    pub fn press(&self, _action: &str, _running: Option<&str>) -> String {
+        // Its one key, asked only while it runs (`context`).
+        let said = (self.clock)();
+        if said.is_empty() {
+            own(NO_TIMER, &[])
+        } else {
+            said
+        }
+    }
 }

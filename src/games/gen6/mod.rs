@@ -22,8 +22,14 @@ pub mod frames;
 pub mod game;
 pub mod gflheap;
 pub mod mystatus;
+pub mod own;
+pub mod pokeicon;
 pub mod profile;
 pub mod rom;
 pub mod screens;
 pub mod session;
 pub mod subscreen;
+
+pub mod feedback;
+
+pub mod g2d;

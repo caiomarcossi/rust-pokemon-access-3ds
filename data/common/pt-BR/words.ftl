@@ -761,3 +761,11 @@ bag-moving = movendo { $item }
 bag-between = entre { $above } e { $below }
 bag-above = em cima de { $below }
 bag-below = embaixo de { $above }
+
+o-power-energy = energia { $count } de 10
+o-power-regen = taxa de recuperação { $rate }
+pss-no-offer = nenhuma oferta
+pss-no-team = nenhuma equipe exibida
+no-timer = sem cronômetro
+kind-scene-spot = ponto de cena
+shiny-pokemon = { $name } brilhante

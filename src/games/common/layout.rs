@@ -12,6 +12,9 @@
 //! A layout's panes are found by walking its tree from the root (spike 49), which reaches TextBoxes
 //! a sweep would take seconds to find: the field's AreaNav keeps its work in the heap and its panes
 //! in the linear heap.
+//!
+//! Bound by:
+//! - ADR-0034: a layout pool that goes has the memory it lay in looked over for one made there.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -20,7 +23,7 @@ use std::rc::Rc;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::core::binary::{f32, u16, u32};
-use crate::core::memory::Memory;
+use crate::core::memory::{Memory, PAGE};
 use crate::core::rtti::ClassNames;
 use crate::games::common::lyt;
 use crate::py::PySet;
@@ -53,6 +56,9 @@ pub const SETTLE_WALKS: i64 = 5;
 pub const BUILT_POLLS: i64 = 5;
 /// Works waiting for their layout, at most; the oldest is let go.
 pub const PENDING_KEPT: i64 = 128;
+/// Screen polls, two seconds, that the memory a watched pool lay in is looked over for a pool
+/// made there once it goes: as long as a new block is swept again for one (ADR-0034).
+pub const REMADE_POLLS: i64 = 10;
 /// Between the bottom screen's 320 and the top screen's 400, for a work's projection width.
 pub const SCREEN_SPLIT: f64 = 360.0;
 /// A root this far up or down from the middle is drawn by another view than its projection's. The
@@ -82,10 +88,13 @@ pub struct Placement {
     pub drawn: bool,
     /// The layout's work reads alive, drawn or not.
     pub alive: bool,
+    /// The layout is one its app is not drawing, every flag of it as when it was (`put_away`).
+    pub put_away: bool,
 }
 
 impl Placement {
-    /// `Placement(shown, top)`: `root` and `panel` 0, and `visible`, `drawn` and `alive` True.
+    /// `Placement(shown, top)`: `root` and `panel` 0, `visible`, `drawn` and `alive` True and
+    /// `put_away` False.
     pub fn new(shown: bool, top: bool) -> Self {
         Placement {
             shown,
@@ -95,6 +104,7 @@ impl Placement {
             visible: true,
             drawn: true,
             alive: true,
+            put_away: false,
         }
     }
 }
@@ -116,6 +126,29 @@ fn byte(head: &[u8], at: i64) -> Result<i64> {
     match usize::try_from(at).ok().and_then(|at| head.get(at)) {
         Some(&found) => Ok(i64::from(found)),
         None => Err(Error::index("index out of range")),
+    }
+}
+
+/// What a reader asks of `Layouts` where Python's tests hand it a stand-in of their own
+/// (`gen6.screens.counts`, `gen6.screens.summary`): every tracked layout's work with its root,
+/// the names of a layout's panes, and a pane's name.
+pub trait TrackedLayouts {
+    fn works(&self) -> IndexMap<i64, i64>;
+    fn pane_names(&self, root: i64) -> Vec<String>;
+    fn pane_name(&self, pane: i64) -> Result<String>;
+}
+
+impl TrackedLayouts for Layouts {
+    fn works(&self) -> IndexMap<i64, i64> {
+        Layouts::works(self)
+    }
+
+    fn pane_names(&self, root: i64) -> Vec<String> {
+        Layouts::pane_names(self, root)
+    }
+
+    fn pane_name(&self, pane: i64) -> Result<String> {
+        Layouts::pane_name(self, pane)
     }
 }
 
@@ -146,6 +179,9 @@ pub struct Layouts {
     /// Root -> screen polls left before its layout, just taken in, is taken for listed
     /// (`BUILT_POLLS`).
     built: RefCell<IndexMap<i64, i64>>,
+    /// Root -> when its layout was last taken in, counted (`order`).
+    order: RefCell<IndexMap<i64, i64>>,
+    taken_in: Cell<i64>,
     /// Root -> every pane under it, with its class name, as last walked.
     contents: RefCell<IndexMap<i64, IndexMap<i64, String>>>,
     /// Root -> the names of the panes under it, in the order walked.
@@ -168,13 +204,35 @@ pub struct Layouts {
     dead: RefCell<IndexMap<i64, i64>>,
     /// Work -> looks left, for works found before their layout was built.
     pending: RefCell<IndexMap<i64, i64>>,
+    /// The page at an address where the poll has read it already (`PageCache.cached`), which
+    /// a pool that goes is looked for again in; none, and it is not.
+    cached: Option<Cached>,
+    /// Page a watched pool lay in -> pool polls left to look in it for a pool made there.
+    gone: RefCell<IndexMap<i64, i64>>,
 }
 
+/// `Callable[[int], bytes | None]`: the page starting at an address where the poll has read it
+/// already, else None (`PageCache.cached`).
+pub type Cached = Rc<dyn Fn(i64) -> Option<Vec<u8>>>;
+
 impl Layouts {
-    /// `Layouts(memory, names, shape)`; Python's default `shape` is `lyt::ORAS`.
+    /// `Layouts(memory, names, shape)`; Python's default `shape` is `lyt::ORAS`, and its default
+    /// `cached` None.
     pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>, shape: lyt::PaneShape) -> Self {
+        Layouts::with_cached(memory, names, shape, None)
+    }
+
+    /// `Layouts(memory, names, shape, cached)`.
+    pub fn with_cached(
+        memory: Rc<dyn Memory>,
+        names: Rc<ClassNames>,
+        shape: lyt::PaneShape,
+        cached: Option<Cached>,
+    ) -> Self {
         Layouts {
             memory,
+            cached,
+            gone: RefCell::new(IndexMap::new()),
             names,
             shape,
             roots: RefCell::new(IndexMap::new()),
@@ -184,6 +242,8 @@ impl Layouts {
             put_away: RefCell::new(HashSet::new()),
             listed: RefCell::new(HashSet::new()),
             built: RefCell::new(IndexMap::new()),
+            order: RefCell::new(IndexMap::new()),
+            taken_in: Cell::new(0),
             contents: RefCell::new(IndexMap::new()),
             pane_names: RefCell::new(IndexMap::new()),
             children: RefCell::new(IndexMap::new()),
@@ -238,6 +298,7 @@ impl Layouts {
         for layout in roots.values() {
             self.watch_pool_of(layout.work)?;
         }
+        let mut taken: Vec<i64> = Vec::new();
         for (&root, layout) in &roots {
             let walked = self.walked.borrow().get(&root).copied();
             let stale = self.tracks.get() - walked.unwrap_or(-REWALK_TRACKS) >= REWALK_TRACKS;
@@ -245,10 +306,16 @@ impl Layouts {
             if changed || stale {
                 if changed {
                     self.settling.borrow_mut().insert(root, SETTLE_WALKS);
-                    self.built.borrow_mut().insert(root, BUILT_POLLS);
+                    taken.push(root);
                 }
                 self.walk(root)?;
             }
+        }
+        // Taken in by their works' addresses (`order`), read as before: read in that order, the
+        // pages fetched in another, and 121 of 137 tapes no longer had their answers.
+        taken.sort_by_key(|root| roots[root].work);
+        for root in taken {
+            self.taken(root);
         }
         *self.roots.borrow_mut() = roots;
         let roots = self.roots.borrow();
@@ -351,7 +418,7 @@ impl Layouts {
                 .insert(root, Layout { work, top, layout });
             self.walk(root)?;
             self.settling.borrow_mut().insert(root, SETTLE_WALKS);
-            self.built.borrow_mut().insert(root, BUILT_POLLS);
+            self.taken(root);
             self.watch_pool_of(work)?;
             back = true;
         }
@@ -372,10 +439,36 @@ impl Layouts {
                 .insert(root, Layout { work, top, layout });
             self.walk(root)?;
             self.settling.borrow_mut().insert(root, SETTLE_WALKS);
-            self.built.borrow_mut().insert(root, BUILT_POLLS);
+            self.taken(root);
             back = true;
         }
         Ok(back)
+    }
+
+    /// A layout just taken in, or built again.
+    fn taken(&self, root: i64) {
+        self.built.borrow_mut().insert(root, BUILT_POLLS);
+        self.taken_in.set(self.taken_in.get() + 1);
+        self.order.borrow_mut().insert(root, self.taken_in.get());
+    }
+
+    /// When a layout was last taken in among the others, a later one higher; 0 for one never
+    /// seen taken in. The PSS builds a window over its menu, the Shout-Out's Yes and No, at the
+    /// menu's layer and off the field's draw list as the menu is (spike 312). Layouts taken in at
+    /// one track, as all are when pa3ds starts, go by their works' addresses (`track`): a window
+    /// the PSS built over another has its work further on in its heap, the question over another
+    /// player's window and the bar over the profile's rows. Taken in as a set iterates, the
+    /// window under came last and covered the one over it, whose buttons went unoffered (the
+    /// PSS's multiplayer). A window built into a gap another left can come before the one under
+    /// it: then only being taken in while pa3ds runs puts it over.
+    pub fn order(&self, root: i64) -> i64 {
+        self.order.borrow().get(&root).copied().unwrap_or(0)
+    }
+
+    /// Was the layout taken in within the last `BUILT_POLLS` screen polls? Its panes may not
+    /// be laid out yet: Y's O-Power list, the poll it was built, had every pane in one place.
+    pub fn fresh(&self, root: i64) -> bool {
+        self.built.borrow().contains_key(&root)
     }
 
     /// Stop reading a layout: its work holds another now.
@@ -420,11 +513,45 @@ impl Layouts {
     pub fn poll_pools(&self) -> Result<bool> {
         let mut known: HashSet<i64> = self.roots.borrow().values().map(|l| l.work).collect();
         let mut taken = false;
+        if !self.gone.borrow().is_empty()
+            && let Some(cached) = &self.cached
+        {
+            // The PSS builds each screen's pool where the last one's lay, in a block its heap's
+            // watch knew already: O-Power's list, opened from the PSS menu, offered the menu's
+            // buttons until the whole sweep, 16 s (or_pss_o_power). Only pages the poll holds
+            // already, as `revive` reads the gone pool's works there: read afresh, every replay
+            // recorded before went its own way where a pool went.
+            let pages: IndexMap<i64, Vec<u8>> = self
+                .gone
+                .borrow()
+                .keys()
+                .filter_map(|&page| cached(page).map(|data| (page, data)))
+                .collect();
+            self.watch_pools_in(&pages)?;
+            self.gone.borrow_mut().retain(|_page, left| {
+                *left -= 1;
+                *left > 0
+            });
+        }
         let pools: Vec<i64> = self.pools.borrow().keys().copied().collect();
         for pool in pools {
             let Some(shape) = self.pool(pool)? else {
-                self.pools.borrow_mut().shift_remove(&pool);
+                let (_table, capacity) = self
+                    .pools
+                    .borrow_mut()
+                    .shift_remove(&pool)
+                    .expect("a pool watched");
                 self.in_use.borrow_mut().shift_remove(&pool);
+                let end = pool
+                    + lyt::POOL_SLOTS_OFFSET
+                    + capacity * (lyt::WORK_SIZE + lyt::ENTRY_SIZE)
+                    + lyt::WORK_SIZE;
+                if self.cached.is_some() {
+                    let mut gone = self.gone.borrow_mut();
+                    for page in ((pool & -PAGE)..end).step_by(PAGE as usize) {
+                        gone.insert(page, REMADE_POLLS);
+                    }
+                }
                 continue;
             };
             // A layout built into a pool takes a slot: while the count holds, the table is not
@@ -449,7 +576,7 @@ impl Layouts {
                     .borrow_mut()
                     .insert(root, Layout { work, top, layout });
                 self.walk(root)?;
-                self.built.borrow_mut().insert(root, BUILT_POLLS);
+                self.taken(root);
                 known.insert(work);
                 taken = true;
             }
@@ -572,7 +699,7 @@ impl Layouts {
     }
 
     /// Say which layouts, by their works, their app is not drawing now: the AreaNav's screens it
-    /// has left keep their layouts as they were (`gen6.screens.townmap`).
+    /// has left keep their layouts as they were (`oras.subscreen.areanav`).
     pub fn put_away(&self, works: impl IntoIterator<Item = i64>) {
         *self.put_away.borrow_mut() = works.into_iter().collect();
     }
@@ -595,6 +722,11 @@ impl Layouts {
             self.shape.name + lyt::NAME_SIZE,
         )
         .to_vec())
+    }
+
+    /// A pane's name as its layout file gives it, up to its first NUL: `Btn_Fight`, `3v`.
+    pub fn pane_name(&self, address: i64) -> Result<String> {
+        Ok(named(&self.name(address)?))
     }
 
     fn head(&self, address: i64, size: i64) -> Result<Vec<u8>> {
@@ -624,9 +756,8 @@ impl Layouts {
         if byte(&state, lyt::WORK_LISTED)? == 1 && !self.built.borrow().contains_key(&root) {
             self.listed.borrow_mut().insert((layout.work, root));
         }
-        let drawn = alive
-            && byte(&state, lyt::WORK_DRAWN)? == 1
-            && !self.put_away.borrow().contains(&layout.work);
+        let away = self.put_away.borrow().contains(&layout.work);
+        let drawn = alive && byte(&state, lyt::WORK_DRAWN)? == 1 && !away;
         let projection = f32(&state, lyt::WORK_PROJECTION)?;
         let mut top = if projection < 0.0 {
             -2.0 / projection >= SCREEN_SPLIT
@@ -645,6 +776,7 @@ impl Layouts {
             visible,
             drawn,
             alive,
+            put_away: away,
         }))
     }
 
@@ -692,6 +824,17 @@ impl Layouts {
         }
         let state = self.state(layout.work)?;
         Ok(byte(&state, lyt::WORK_LISTED)? == 0)
+    }
+
+    /// Is this layout on the system's list of layouts to draw now (`lyt.WORK_LISTED`)? The
+    /// field draws its own through it, and the PSS draws its windows itself, over the PSS's page
+    /// (spike 312, or_pss_singleplayer).
+    pub fn listed(&self, root: i64) -> Result<bool> {
+        let Some(layout) = self.roots.borrow().get(&root).copied() else {
+            return Ok(false);
+        };
+        let state = self.state(layout.work)?;
+        Ok(byte(&state, lyt::WORK_LISTED)? == 1)
     }
 
     /// The roots of every layout tracked, whose works were still works at the last sweep.
@@ -788,9 +931,7 @@ impl Layouts {
                 continue;
             }
             contents.insert(pane, name);
-            let label = py::slice_from(&head, self.shape.name);
-            let label = label.split(|&b| b == 0).next().unwrap_or_default();
-            names.push(py::decode_ascii(label));
+            names.push(named(py::slice_from(&head, self.shape.name)));
             let mut children: Vec<i64> = Vec::new();
             let mut node = u32(&head, lyt::CHILD_LIST)?;
             while node != 0 && node != pane + lyt::CHILD_LIST && (children.len() as i64) < MAX_PANES
@@ -860,4 +1001,10 @@ impl Layouts {
         let width = f32(&body, lyt::LAYOUT_WIDTH)?;
         Ok(Some((root, width >= lyt::TOP_SCREEN_WIDTH, layout)))
     }
+}
+
+/// A pane's name out of its NUL-padded bytes, up to the first NUL.
+fn named(raw: &[u8]) -> String {
+    let end = raw.iter().position(|&byte| byte == 0).unwrap_or(raw.len());
+    py::decode_ascii(&raw[..end])
 }
