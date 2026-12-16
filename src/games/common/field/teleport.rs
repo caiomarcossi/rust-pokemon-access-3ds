@@ -8,7 +8,7 @@
 //!   and of ctrl+P's walk out alike, and the partner it puts them on does nothing until stepped off.
 
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -35,11 +35,11 @@ pub struct Teleporters {
 }
 
 impl Teleporters {
-    pub fn on(ground: &Ground) -> Option<Rc<dyn Traversal>> {
+    pub fn on(ground: &Ground) -> Option<Arc<dyn Traversal>> {
         if ground.teleports.is_empty() {
             None
         } else {
-            Some(Rc::new(Teleporters {
+            Some(Arc::new(Teleporters {
                 panels: ground.teleports.clone(),
             }))
         }
@@ -162,9 +162,13 @@ impl Traversal for Teleporters {
                         steps: leg.steps,
                         end: leg.end,
                         how: leg.how,
+                        lean: None,
                         held: None,
                         vined: false,
+                        got_off: false,
+                        afoot: false,
                         teleported: true,
+                        crossed: None,
                     }
                 } else {
                     leg

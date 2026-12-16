@@ -539,18 +539,18 @@ furniture-0x2a2d = cama
 # story 399:138, Lumiose's 11 taxi stands
 furniture-0x2a3a = ponto de táxi
 # story 399:218, Lumiose's 12 stops
-furniture-0x2a3b = Ônibus Gogoat
-furniture-0x2a3c = Ônibus Gogoat
-furniture-0x2a3d = Ônibus Gogoat
-furniture-0x2a3e = Ônibus Gogoat
-furniture-0x2a3f = Ônibus Gogoat
-furniture-0x2a40 = Ônibus Gogoat
-furniture-0x2a41 = Ônibus Gogoat
-furniture-0x2a42 = Ônibus Gogoat
-furniture-0x2a43 = Ônibus Gogoat
-furniture-0x2a44 = Ônibus Gogoat
-furniture-0x2a45 = Ônibus Gogoat
-furniture-0x2a46 = Ônibus Gogoat
+furniture-0x2a3b = Parada leste do Boulevard Sul
+furniture-0x2a3c = Parada do acesso à Rota 4
+furniture-0x2a3d = Parada do Estúdio de Vídeo
+furniture-0x2a3e = Parada do Café Soleil
+furniture-0x2a3f = Parada da Avenida Estival
+furniture-0x2a40 = Parada oeste do Boulevard Sul
+furniture-0x2a41 = Parada leste do Boulevard Norte
+furniture-0x2a42 = Parada do acesso à Rota 16
+furniture-0x2a43 = Parada do Richissime
+furniture-0x2a44 = Parada do acesso à Rota 14
+furniture-0x2a45 = Parada da Avenida Autumnal
+furniture-0x2a46 = Parada oeste do Boulevard Norte
 
 ## places
 # Furniture the game shows alike in many zones, each with a message of its own zone's, so named by

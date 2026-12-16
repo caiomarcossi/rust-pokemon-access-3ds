@@ -1,7 +1,8 @@
 //! Sun's field: where the player is, what is around them, and the keys that walk it, in a fake laid
 //! out as spike 113 read the player's bedroom.
 
-use std::cell::RefCell;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,24 +12,36 @@ use indexmap::IndexMap;
 use super::fake_emulator::FakeEmulator;
 use super::fake_memory::{CODE, FakeClasses, FakeMemory};
 use super::fake_speech::Recorder;
+use crate::core::SyncRefCell;
 use crate::core::config::Ui;
 use crate::core::discovery::Found;
+use crate::core::folders::data_path;
 use crate::core::memory::{self, Cache, ExactCache, Memory, RpcMemory};
 use crate::core::rpc::{MAX_READ, Process, Rpc, UdpRpc};
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
-use crate::games::common::field::things::{FURNITURE_SOURCE, Field, Interactable, WARP_SOURCE};
+use crate::core::words::{self, ENGLISH, Words};
+use crate::games::common::field::ground::{Ground, Of, ROCK_SMASH, STRENGTH};
+use crate::games::common::field::pad;
+use crate::games::common::field::things::{
+    FURNITURE_SOURCE, Field, Interactable, OBSTACLES, WARP_SOURCE, own_name,
+};
 use crate::games::common::scenes::{Beat, Scene};
 use crate::games::common::session::Profile;
-use crate::games::sm::field::{self, SunFieldReader, Walls};
-use crate::games::sm::gametext::SunGameText;
+use crate::games::sm::field::camera;
+use crate::games::sm::field::camera_regions::{CameraSource, Circle, FOLLOW, Regions, View};
+use crate::games::sm::field::lattice;
+use crate::games::sm::field::parts::{self, AreaParts};
+use crate::games::sm::field::props;
+use crate::games::sm::field::reader::{self as field, SunFieldReader, Walls};
+use crate::games::sm::field::walls::{AreaWalls, Block, Floors, Ridden, Side};
+use crate::games::sm::field::zones::{self, Area, Record, Shape, SunZones};
 use crate::games::sm::heaps::{self, Heaps};
 use crate::games::sm::profile::{Options, SunProfile};
-use crate::games::sm::text::SunText;
-use crate::games::sm::walls::{AreaWalls, Block};
-use crate::games::sm::zones::{self, Area, Record, Shape, SunZones};
-use crate::games::sm::{SUN_LAYOUT, ULTRA_LAYOUT, VersionLayout, camera};
-use crate::py::{PySet, Result};
+use crate::games::sm::rom::gametext::SunGameText;
+use crate::games::sm::rom::text::SunText;
+use crate::games::sm::{SUN_LAYOUT, ULTRA_LAYOUT, VersionLayout};
+use crate::py::{self, PySet, Result};
 
 const C: f64 = field::CELL;
 const BEDROOM: i64 = 0x1A;
@@ -56,6 +69,7 @@ const HERE: i64 = 0x30373600;
 const HERE_SHAPE: i64 = 0x30373700;
 const BODIES: i64 = 0x3036F064;
 const RANGES: i64 = 0x3036F4D8;
+const SCENE: i64 = 0x30000374;
 const TRANSLATOR: i64 = 0x3000A834;
 const BOX: i64 = 0x30373100;
 const TERRAIN: i64 = 0x30004398;
@@ -90,6 +104,7 @@ const SIZES: &[(i64, i64)] = &[
     (TERRAIN, 0x80),
     (HOLDER, field::HOLDER_SIZE),
     (NODE, field::NODE_VISIBLE + 4),
+    (SCENE, 0x48),
 ];
 
 type Span = (i64, i64);
@@ -116,8 +131,8 @@ fn update(emu: &FakeEmulator, memory: &FakeMemory) {
     }
 }
 
-fn connect(emu: &FakeEmulator) -> Rc<dyn Rpc> {
-    Rc::new(UdpRpc::connect(emu.port()).unwrap())
+fn connect(emu: &FakeEmulator) -> Arc<dyn Rpc> {
+    Arc::new(UdpRpc::connect(emu.port()).unwrap())
 }
 
 fn floats(memory: &FakeMemory, address: i64, values: &[f64]) {
@@ -145,17 +160,15 @@ fn silent() -> Rc<dyn Fn(&str)> {
     Rc::new(|_line: &str| {})
 }
 
-fn names(memory: &Rc<dyn Memory>) -> Rc<ClassNames> {
-    Rc::new(ClassNames::new(memory.clone(), CODE))
+fn names(memory: &Arc<dyn Memory>) -> Arc<ClassNames> {
+    Arc::new(ClassNames::new(memory.clone(), CODE))
 }
 
 fn place_names() -> SunText {
     let mut lines = vec![String::new(); 25];
     lines[6] = "Route 1".to_string();
     lines[24] = "Iki Town".to_string();
-    SunText {
-        files: IndexMap::from([(zones::PLACE_NAMES, lines)]),
-    }
+    SunText::new(IndexMap::from([(zones::PLACE_NAMES, lines)]))
 }
 
 /// `rom(people=())`.
@@ -235,7 +248,7 @@ fn rom_placing(people: Vec<Record>) -> SunZones {
     };
     SunZones {
         rows,
-        places: place_names(),
+        text: place_names(),
         areas: IndexMap::from([(
             AREA,
             Area {
@@ -247,6 +260,7 @@ fn rom_placing(people: Vec<Record>) -> SunZones {
             },
         )]),
         plaza: Default::default(),
+        parts: IndexMap::new(),
     }
 }
 
@@ -264,11 +278,11 @@ fn record(x: f64, z: f64, shape: Option<Shape>) -> Record {
 /// and Meowth four west.
 struct Bedroom {
     layout: VersionLayout,
-    memory: Rc<FakeMemory>,
+    memory: Arc<FakeMemory>,
     vtables: HashMap<&'static str, i64>,
     found: Found,
     recorder: Rc<Recorder>,
-    reads: Rc<RefCell<Vec<Span>>>,
+    reads: Arc<SyncRefCell<Vec<Span>>>,
 }
 
 fn pages_of(blocks: &[(i64, i64)]) -> IndexMap<i64, Vec<u8>> {
@@ -302,9 +316,12 @@ impl Bedroom {
             field::THING,
             field::WARP,
             field::ITEM,
-            field::PROP,
-            field::BOX,
-            field::CYLINDER,
+            field::SPOT,
+            field::FISHING,
+            field::STATIC,
+            props::PROP,
+            props::BOX,
+            props::CYLINDER,
             camera::CLASS,
             field::TERRAIN,
         ]
@@ -321,6 +338,9 @@ impl Bedroom {
             memory.u32(model, &[vtables[name]]);
         }
         memory.u32(PLAYER + field::MODEL_NODE, &[0x3090D96C]);
+        // The scene the player is pushed back by whose props are the bodies' (spike 325).
+        memory.u32(PLAYER + props::PUSHED_BACK[1], &[SCENE]);
+        memory.u32(SCENE + props::SCENE_ROOT, &[BODIES]);
         floats(
             &memory,
             PLAYER + layout.model_place,
@@ -333,6 +353,7 @@ impl Bedroom {
             &[46.5 * C, 1.0, 60.5 * C],
         );
         memory.u32(MEOWTH + field::MODEL_CODE, &[0x77]);
+        memory.u32(MEOWTH + field::MODEL_NUMBER, &[0x66]);
         memory.u32(MEOWTH + layout.model_shown, &[1]);
         memory.u32(MEOWTH + field::MODEL_DRAWN, &[HOLDER]);
         memory.u32(HOLDER + field::HOLDER_NODE, &[NODE]);
@@ -369,7 +390,7 @@ impl Bedroom {
             vtables,
             found,
             recorder: Recorder::new(),
-            reads: Rc::new(RefCell::new(Vec::new())),
+            reads: Arc::new(SyncRefCell::new(Vec::new())),
         }
     }
 
@@ -385,19 +406,38 @@ impl Bedroom {
         found: Option<&Found>,
         hidden_items: &str,
     ) -> Option<Field> {
+        self.listed_naming(rom, found, hidden_items, IndexMap::new())
+    }
+
+    /// `listed(..., hidden_items=..., models=...)`.
+    fn listed_naming(
+        &self,
+        rom: Option<SunZones>,
+        found: Option<&Found>,
+        hidden_items: &str,
+        models: IndexMap<i64, String>,
+    ) -> Option<Field> {
         let emu = FakeEmulator::new(served(&self.memory));
-        let memory: Rc<dyn Memory> = Rc::new(Watched {
+        let memory: Arc<dyn Memory> = Arc::new(Watched {
             memory: RpcMemory::new(connect(&emu)),
             reads: self.reads.clone(),
         });
-        let reader = SunFieldReader::with_hidden(
+        let reader = SunFieldReader::with_furniture(
             memory.clone(),
             names(&memory),
-            rom.map(Rc::new),
+            rom.map(Arc::new),
             None,
             None,
             self.layout,
             hidden_items,
+            IndexMap::new(),
+            models,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Rc::new(py::time::monotonic),
         );
         reader.track(found.unwrap_or(&self.found));
         let at = reader.poll().unwrap();
@@ -413,16 +453,16 @@ impl Bedroom {
         game_text: Option<SunGameText>,
     ) -> Vec<String> {
         let emu = FakeEmulator::new(served(&self.memory));
-        let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+        let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
         let profile = SunProfile::with(
             memory.clone(),
             names(&memory),
             Rc::new(Speech::plain(self.recorder.clone())),
             silent(),
             Options {
-                zones: Some(Rc::new(zones_rom.unwrap_or_else(rom))),
+                zones: Some(Arc::new(zones_rom.unwrap_or_else(rom))),
                 walls,
-                game_text: game_text.map(Rc::new),
+                game_text: game_text.map(Arc::new),
                 ..Options::default()
             },
         );
@@ -438,7 +478,7 @@ impl Bedroom {
 /// Memory that notes every read outside the code.
 struct Watched {
     memory: RpcMemory,
-    reads: Rc<RefCell<Vec<Span>>>,
+    reads: Arc<SyncRefCell<Vec<Span>>>,
 }
 
 impl Memory for Watched {
@@ -500,7 +540,7 @@ fn test_ultra_profiles_read_their_area_and_coordinates_and_follow_movement() {
                 &[x * C, 5.0, 60.5 * C],
             );
         }
-        let memory: Rc<dyn Memory> = bedroom.memory.clone();
+        let memory: Arc<dyn Memory> = bedroom.memory.clone();
         let profile = SunProfile::with(
             memory.clone(),
             names(&memory),
@@ -508,7 +548,7 @@ fn test_ultra_profiles_read_their_area_and_coordinates_and_follow_movement() {
             silent(),
             Options {
                 layout: Some(layout),
-                zones: Some(Rc::new(rom())),
+                zones: Some(Arc::new(rom())),
                 ..Options::default()
             },
         );
@@ -638,8 +678,8 @@ fn test_nothing_is_read_outside_a_block_the_sweep_read() {
 
 /// An `Rpc` that notes each read sent alone, as against in a burst.
 struct Singles {
-    rpc: Rc<dyn Rpc>,
-    alone: RefCell<Vec<i64>>,
+    rpc: Arc<dyn Rpc>,
+    alone: SyncRefCell<Vec<i64>>,
 }
 
 impl Rpc for Singles {
@@ -679,16 +719,16 @@ impl Rpc for Singles {
 fn test_the_listing_reads_the_actors_and_the_models_in_one_burst() {
     let bedroom = Bedroom::new();
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let singles = Rc::new(Singles {
+    let singles = Arc::new(Singles {
         rpc: connect(&emu),
-        alone: RefCell::new(Vec::new()),
+        alone: SyncRefCell::new(Vec::new()),
     });
-    let cache = Rc::new(ExactCache::new(singles.clone()));
-    let memory: Rc<dyn Memory> = cache.clone();
+    let cache = Arc::new(ExactCache::new(singles.clone()));
+    let memory: Arc<dyn Memory> = cache.clone();
     let reader = SunFieldReader::with(
         memory.clone(),
         names(&memory),
-        Some(Rc::new(rom())),
+        Some(Arc::new(rom())),
         None,
         Some({
             let cache = cache.clone();
@@ -740,18 +780,23 @@ fn test_the_field_is_the_one_the_game_manager_holds_whatever_states_a_sweep_foun
             .collect(),
     );
     for (fieldmap, zone) in [(FIELDMAP, Some(BEDROOM)), (0, None)] {
-        let memory: Rc<dyn Memory> = bedroom.memory.clone();
+        let memory: Arc<dyn Memory> = bedroom.memory.clone();
         let reader = SunFieldReader::with_furniture(
             memory.clone(),
             names(&memory),
-            Some(Rc::new(rom())),
+            Some(Arc::new(rom())),
             None,
             None,
             SUN_LAYOUT,
             "off",
             IndexMap::new(),
+            IndexMap::new(),
             Some(Rc::new(move || Ok(fieldmap))),
             None,
+            None,
+            None,
+            None,
+            Rc::new(py::time::monotonic),
         );
         reader.track(&unswept);
         let at = reader.poll().unwrap();
@@ -843,9 +888,10 @@ fn test_an_area_s_warps_and_things_are_read_from_its_event_data() {
     let area = zones::area(&data).unwrap();
     let rom = SunZones {
         rows: vec![0; (zones::ZONE_ROW * 0x20) as usize],
-        places: place_names(),
+        text: place_names(),
         areas: IndexMap::from([(AREA, area)]),
         plaza: Default::default(),
+        parts: IndexMap::new(),
     };
     let door = rom
         .record(AREA, zones::WARPS, 2075.0, 2565.0)
@@ -926,7 +972,7 @@ fn test_a_wanted_heap_under_another_still_has_the_heaps_after_it_walked() {
     );
     heap(0x32869038 - heaps::HEAD, 3, 0, under, 0);
     let emu = FakeEmulator::new(served(&memory));
-    let classes: Rc<dyn Memory> = memory.clone();
+    let classes: Arc<dyn Memory> = memory.clone();
     let wanted: Vec<i64> = PySet::of([3, 0x0B]).iter().collect();
     let mut spans = Heaps::with(
         connect(&emu),
@@ -951,14 +997,15 @@ fn test_a_zone_is_the_field_s_low_half_word() {
     assert_eq!(at.zone, BEDROOM);
 }
 
-/// A model standing on a trainer's record of its own model is that trainer; a thing is what it
-/// says, and a door the building behind it (spike 291).
+/// A model that keeps a trainer record's number, drawn as its model, is that trainer, wherever
+/// they have walked to from the record's place; a thing is what it says, and a door the building
+/// behind it (spike 291).
 #[test]
 fn test_the_keys_say_the_game_s_own_words_for_a_trainer_a_thing_and_a_door() {
     let bedroom = rom();
     let trainer = Record {
-        x: 46.5 * C,
-        z: 60.5 * C,
+        x: 40.5 * C,
+        z: 63.5 * C,
         shape: None,
         zone: Some(BEDROOM),
         kind: 25,
@@ -1001,6 +1048,27 @@ fn test_the_keys_say_the_game_s_own_words_for_a_trainer_a_thing_and_a_door() {
             "Youngster Jimmy, 3 of 3, 4 west",
         ]
     );
+}
+
+/// A model that keeps a person record's number is that one person, as a trainer is: naming
+/// one old man named every old man, with no "only this one" to choose (2026-12-11).
+#[test]
+fn test_a_townsperson_is_their_own_record_so_one_can_be_named_alone() {
+    let person = Record {
+        zone: Some(BEDROOM),
+        code: 0x77,
+        number: 0x66,
+        ..record(40.5 * C, 63.5 * C, None)
+    };
+    let r#where = Bedroom::new()
+        .listed(Some(rom_placing(vec![person])), None)
+        .unwrap();
+    let own: Vec<_> = r#where
+        .of("people")
+        .iter()
+        .map(|item| item.own().unwrap())
+        .collect();
+    assert_eq!(own, [Some(own_name(BEDROOM, 0x66).unwrap())]);
 }
 
 /// An item actor is a ball still on the ground; a thing of a signpost's kind is a sign; Iki
@@ -1053,14 +1121,20 @@ fn test_a_ball_on_the_ground_a_signpost_and_a_thing_built_twice_are_each_said_on
     );
 }
 
-/// Route 1's Pokémon Center's PC is a thing with no script, of kind 8, one in each place with
-/// a Center (spike 318).
+/// Route 1's Pokémon Center's PC is a thing with no script running case 5011, as is every
+/// Center's (spike 318), and Paniola Ranch's, of another kind, said "object" in play.
 #[test]
-fn test_a_thing_of_the_pc_s_kind_is_the_pc() {
+fn test_a_thing_running_the_pc_s_case_is_the_pc() {
+    let ranch = Record {
+        kind: 0x3F,
+        code: zones::PC,
+        ..record(0.0, 0.0, None)
+    };
+    assert_eq!(field::thing(Some(&ranch), &IndexMap::new()), field::PC);
     let bedroom = Bedroom::new();
     let pc = Record {
-        kind: zones::PC,
-        code: 5011,
+        kind: 0x08,
+        code: zones::PC,
         ..record(49.5 * C, 57.5 * C, None)
     };
     let base = rom();
@@ -1093,6 +1167,188 @@ fn test_a_thing_of_the_pc_s_kind_is_the_pc() {
         .map(|item| item.kind.clone())
         .collect();
     assert_eq!(kinds, [field::PC]);
+}
+
+/// Hau'oli City's photo spot, where R opens the Poké Finder: the game builds an actor for it
+/// and plays a sound as the player walks onto it (sun_pokefinder_tutorial).
+#[test]
+fn test_a_photo_spot_s_actor_is_a_photo_spot_walked_onto() {
+    let bedroom = Bedroom::new();
+    let base = rom();
+    let area = base.areas[&AREA].clone();
+    let ground = SunZones {
+        areas: IndexMap::from([(
+            AREA,
+            Area {
+                spots: vec![vec![Record {
+                    zone: Some(BEDROOM),
+                    ..record(49.5 * C, 62.5 * C, None)
+                }]],
+                ..area
+            },
+        )]),
+        ..base
+    };
+    let actor = 0x3037B068;
+    bedroom.memory.u32(actor, &[bedroom.vtables[field::SPOT]]);
+    floats(
+        &bedroom.memory,
+        actor + field::ACTOR_X,
+        &[49.5 * C, 1.0, 62.5 * C],
+    );
+    let found = with_heap(&bedroom, &[(actor, field::SPOT)]);
+    let r#where = bedroom.listed(Some(ground), Some(&found)).unwrap();
+    let spots: Vec<Interactable> = r#where
+        .of("signs")
+        .into_iter()
+        .filter(|item| item.kind == field::PHOTO_SPOT)
+        .collect();
+    let [spot] = &spots[..] else {
+        panic!("{spots:?}")
+    };
+    assert_eq!(spot.cell, (49, 62));
+    assert_eq!(
+        Ground::of(&r#where, Of::default())
+            .unwrap()
+            .goals(spot)
+            .unwrap(),
+        IndexMap::from([((49, 62), None)])
+    );
+}
+
+/// Brooklet Hill's fishing spots, piles of rocks in the water where a rod is cast, were
+/// listed nowhere, and a player fished from Lapras not knowing where one was (sun_fishing). Its
+/// actor stands at its record's place; one of the last area's, with no record here, is not.
+#[test]
+fn test_a_fishing_spot_s_actor_is_listed_as_one() {
+    let bedroom = Bedroom::new();
+    let base = rom();
+    let area = base.areas[&AREA].clone();
+    let ground = SunZones {
+        areas: IndexMap::from([(
+            AREA,
+            Area {
+                fishing: vec![vec![Record {
+                    zone: Some(BEDROOM),
+                    ..record(49.5 * C, 62.5 * C, None)
+                }]],
+                ..area
+            },
+        )]),
+        ..base
+    };
+    let (actor, stale) = (0x3037B068, 0x3037B200);
+    for (at, x) in [(actor, 49.5), (stale, 45.5)] {
+        bedroom.memory.u32(at, &[bedroom.vtables[field::FISHING]]);
+        floats(
+            &bedroom.memory,
+            at + field::ACTOR_X,
+            &[x * C, 1.0, 62.5 * C],
+        );
+    }
+    let found = with_heap(
+        &bedroom,
+        &[(actor, field::FISHING), (stale, field::FISHING)],
+    );
+    let r#where = bedroom.listed(Some(ground), Some(&found)).unwrap();
+    let cells: Vec<(i64, i64)> = r#where
+        .of("signs")
+        .iter()
+        .filter(|item| item.kind == field::FISHING_SPOT)
+        .map(|item| item.cell)
+        .collect();
+    assert_eq!(cells, [(49, 62)]);
+}
+
+/// Lana's trial's sprays of water were in no list, and a player found one by its sound over
+/// the pond's, the music's and Lapras's (sun_brooklet_hill_3). A spray is a static model's actor,
+/// and other models of the trial's stand at its place (spike 342): one is listed where its own
+/// record is a spray's and its model is shown; a spray hidden, the fish gone, is not, though
+/// another model stands shown where it was.
+#[test]
+fn test_a_spray_is_listed_while_its_own_model_is_shown() {
+    let bedroom = Bedroom::new();
+    let (ground, found) = shown_models(
+        &bedroom,
+        &[
+            (49.5, 701, 0x87, 1),
+            (45.5, 702, 0x87, 0),
+            (45.5, 703, 0x88, 1),
+        ],
+    );
+    let r#where = bedroom.listed(Some(ground), Some(&found)).unwrap();
+    let cells: Vec<(i64, i64)> = r#where
+        .of("signs")
+        .iter()
+        .filter(|item| item.kind == field::SPRAY)
+        .map(|item| item.cell)
+        .collect();
+    assert_eq!(cells, [(49, 62)]);
+}
+
+/// The game shows no Zygarde Cell before the Zygarde Cube, and none once it is picked up: its
+/// model's actor is built with the area, out of the scene till then and again after (spike
+/// 342's statics over sun_pokefinder_tutorial and sun_zygarde_cube). One shown is listed under
+/// items by its model's name, and one hidden is not.
+#[test]
+fn test_a_zygarde_cell_is_an_item_while_the_game_shows_its_model() {
+    let bedroom = Bedroom::new();
+    let (ground, found) = shown_models(&bedroom, &[(49.5, 601, 0x23, 1), (45.5, 602, 0x23, 0)]);
+    let models = IndexMap::from([(0x23, "Zygarde Cell".to_string())]);
+    let r#where = bedroom
+        .listed_naming(Some(ground), Some(&found), "off", models)
+        .unwrap();
+    let items: Vec<(String, (i64, i64))> = r#where
+        .of("items")
+        .iter()
+        .map(|item| (item.kind.clone(), item.cell))
+        .collect();
+    assert_eq!(items, [("Zygarde Cell".to_string(), (49, 62))]);
+}
+
+/// The bedroom's area with a static model at each of `models`' places, cell x and z 62.5,
+/// under its number and model, its actor's model in the scene or not, and the sweep finding them
+/// all.
+fn shown_models(bedroom: &Bedroom, models: &[(f64, i64, i64, u8)]) -> (SunZones, Found) {
+    let base = rom();
+    let records: Vec<Record> = models
+        .iter()
+        .map(|&(x, number, code, _shown)| Record {
+            zone: Some(BEDROOM),
+            code,
+            number,
+            ..record(x * C, 62.5 * C, None)
+        })
+        .collect();
+    let area = base.areas[&AREA].clone();
+    let ground = SunZones {
+        areas: IndexMap::from([(
+            AREA,
+            Area {
+                models: vec![records],
+                ..area
+            },
+        )]),
+        ..base
+    };
+    let mut heap = bedroom.found.heap.clone();
+    for (index, &(x, number, code, shown)) in models.iter().enumerate() {
+        let index = index as i64;
+        let (actor, record) = (0x3037B068 + index * 0x60, 0x3037C000 + index * 0x40);
+        bedroom.memory.u32(actor, &[bedroom.vtables[field::STATIC]]);
+        floats(
+            &bedroom.memory,
+            actor + field::ACTOR_X,
+            &[x * C, 1.0, 62.5 * C],
+        );
+        bedroom.memory.write(actor + field::STATIC_SHOWN, &[shown]);
+        bedroom.memory.u32(actor + field::STATIC_RECORD, &[record]);
+        floats(&bedroom.memory, record + 4, &[x * C, 1.0, 62.5 * C]);
+        bedroom.memory.u32(record + zones::NUMBER, &[number]);
+        bedroom.memory.u32(record + zones::MODEL_MODEL, &[code]);
+        heap.insert(actor, field::STATIC.to_string());
+    }
+    (ground, found_of(&bedroom.found.pages, heap))
 }
 
 /// Facing a thing of case 0 runs nothing, as Iki Town's fifteen that P led to with nothing
@@ -1151,6 +1407,194 @@ fn test_a_thing_that_runs_nothing_or_a_zygarde_cell_is_unlisted_and_hides_none_t
     assert_eq!(listed, [("object".to_string(), (50, 57), 0)]);
 }
 
+/// ADR-0024: in Sun a door is pressed A at, from the place before it. Route 1's Pokémon
+/// Center in Ultra Sun: P said "here" over the fifteen cells of the door's box while the player
+/// pushed up at its wall for half a minute, and A opened it only faced
+/// (us_pokemon_center_pathfinding_glitch, spike 337). The door is its own cell, and a way to it
+/// ends in the cell of the place its record gives before it.
+#[test]
+fn test_a_door_is_listed_where_it_stands_and_reached_at_the_place_before_it() {
+    let record = Record {
+        x: 25760.57,
+        z: 19297.38,
+        shape: Some(Shape {
+            west: 25710.57,
+            north: 19197.38,
+            east: 25810.57,
+            south: 19397.38,
+        }),
+        zone: Some(0),
+        leads_to: Some(0x4D),
+        kind: zones::WARP_DOOR,
+        front: Some((25792.79, 19359.45)),
+        ..Record::default()
+    };
+    // Python's `_made`, its `hidden`, `height` and `furniture` defaulted.
+    let made = |record: &Record| {
+        field::made(
+            field::WARP,
+            record.x,
+            record.z,
+            Some(record),
+            0,
+            false,
+            None,
+            &IndexMap::new(),
+        )
+        .unwrap()
+    };
+    let door = made(&record).expect("a door");
+    assert_eq!(
+        (
+            door.kind.as_str(),
+            door.cell,
+            door.size,
+            door.pressed_from.clone()
+        ),
+        ("door", (515, 385), (1, 1), vec![(515, 387)])
+    );
+    let ground = Ground::of(
+        &Field {
+            interactables: vec![door.clone()],
+            ..Field::new(0, (515, 387))
+        },
+        Of::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        ground.goals(&door).unwrap(),
+        IndexMap::from([((515, 387), None)])
+    );
+    // Someone standing there is the search's to go round, and a cell the cells close with open
+    // ground beside it is walked to (sun_mahalo_trail's door on a platform); ground the player
+    // cannot walk to is no goal, as it is none for anything else (us_getting_starter, 84.5 s).
+    let standing = Ground {
+        standing: [(515, 387)].into_iter().collect(),
+        ..ground.clone()
+    };
+    assert_eq!(
+        standing.goals(&door).unwrap(),
+        IndexMap::from([((515, 387), None)])
+    );
+    let shut = Ground {
+        shut: HashSet::from([(515, 387)]),
+        ..ground.clone()
+    };
+    assert_eq!(
+        shut.goals(&door).unwrap(),
+        IndexMap::from([((515, 387), None)])
+    );
+    let round_it: HashSet<(i64, i64)> = [-1, 0, 1]
+        .into_iter()
+        .flat_map(|dx| [-1, 0, 1].map(|dz| (515 + dx, 387 + dz)))
+        .collect();
+    let shut = Ground {
+        shut: round_it,
+        ..ground.clone()
+    };
+    assert!(shut.goals(&door).unwrap().is_empty());
+    // A warp with no such place is its box still: the mat out, walked onto.
+    let out = made(&Record {
+        kind: zones::WARP_OUT,
+        front: None,
+        ..record.clone()
+    })
+    .expect("a mat out");
+    assert_eq!((out.size, out.pressed_from), ((3, 5), Vec::new()));
+}
+
+/// Melemele Meadow's hole into Seaward Cave: P said "warp, here" over its box, where walking
+/// in does nothing. Faced, the game draws its A over it, and A takes the player through from
+/// the place its record gives before it, as at a door (spike 337). So it is a gap, at its own
+/// cell, and the way to it ends before it with "then interact": no key is named, a player's
+/// keys being theirs to set. A warp walked across ends its way with nothing.
+#[test]
+fn test_the_way_to_a_hole_crawled_through_ends_before_it_and_says_to_interact() {
+    let bedroom = rom();
+    let hole = Record {
+        zone: Some(BEDROOM),
+        leads_to: Some(OUTSIDE),
+        kind: zones::WARP_HOLE,
+        front: Some((52.5 * C, 60.5 * C)),
+        ..record(
+            53.5 * C,
+            60.5 * C,
+            Some(Shape {
+                west: 52.5 * C,
+                north: 59.5 * C,
+                east: 54.5 * C,
+                south: 61.5 * C,
+            }),
+        )
+    };
+    let with_warp = |warp: Record| {
+        let mut areas = bedroom.areas.clone();
+        areas[&AREA] = Area {
+            warps: vec![vec![warp]],
+            ..bedroom.areas[&AREA].clone()
+        };
+        SunZones {
+            areas,
+            ..bedroom.clone()
+        }
+    };
+    let through = with_warp(hole.clone());
+    assert_eq!(
+        Bedroom::new().keys(
+            &["k", "p"],
+            Some(TestWalls::walls()),
+            None,
+            Some(through),
+            None
+        ),
+        [
+            "Route 1",
+            "gap to Iki Town, 1 of 3, 3 east",
+            "2 east, then interact"
+        ]
+    );
+    // Standing before it already, the same last words: a step from a door P said its bearing
+    // alone, and "then interact" a few cells off. Within reach of it, the way to face it.
+    let beside = Record {
+        x: 51.5 * C,
+        front: Some((50.5 * C, 60.5 * C)),
+        ..hole.clone()
+    };
+    let stood = with_warp(beside);
+    assert_eq!(
+        Bedroom::new()
+            .keys(
+                &["k", "p"],
+                Some(TestWalls::walls()),
+                None,
+                Some(stood),
+                None
+            )
+            .last()
+            .unwrap(),
+        "gap, east, then interact"
+    );
+    let across = Record {
+        kind: zones::WARP_OPENING,
+        front: None,
+        ..hole
+    };
+    let walked = with_warp(across);
+    assert_eq!(
+        Bedroom::new()
+            .keys(
+                &["k", "p"],
+                Some(TestWalls::walls()),
+                None,
+                Some(walked),
+                None
+            )
+            .last()
+            .unwrap(),
+        "1 east"
+    );
+}
+
 /// Iki Town's sign, the direction signs and the Island Challenge Markers were said "object" in
 /// play (2026-11-28): their kinds show lines of the signs' file, as the others' do, and a
 /// password board's finds one only by chance.
@@ -1181,6 +1625,53 @@ fn test_a_town_s_sign_a_direction_sign_and_a_challenge_marker_are_signs() {
             &none,
         ),
         "object"
+    );
+}
+
+/// Konikoni City's beds and the others are things of kinds 0x16 to 0x18 running their zones'
+/// own cases, said "object" before 2026-12-07; a chair is not one.
+#[test]
+fn test_a_thing_of_a_bed_s_kind_is_a_bed() {
+    let none = IndexMap::new();
+    let things: Vec<String> = [0x16, 0x17, 0x18]
+        .into_iter()
+        .map(|kind| {
+            field::thing(
+                Some(&Record {
+                    kind,
+                    code: 2,
+                    ..record(0.0, 0.0, None)
+                }),
+                &none,
+            )
+        })
+        .collect();
+    assert_eq!(things, [field::BED; 3]);
+    assert_eq!(
+        field::thing(
+            Some(&Record {
+                kind: 0x1A,
+                code: 3,
+                ..record(0.0, 0.0, None)
+            }),
+            &none,
+        ),
+        "object"
+    );
+}
+
+/// Sun's eight vending machines are things of kind 0x1d, each running a case of its own,
+/// four of them found in play as "object" (2026-12-11).
+#[test]
+fn test_a_thing_of_the_vending_machines_kind_is_a_vending_machine() {
+    let machine = Record {
+        kind: 0x1D,
+        code: 50260,
+        ..record(0.0, 0.0, None)
+    };
+    assert_eq!(
+        field::thing(Some(&machine), &IndexMap::new()),
+        field::VENDING_MACHINE
     );
 }
 
@@ -1255,12 +1746,128 @@ impl Walls for TestWalls {
 }
 
 /// Sun's walls are the ROM's meshes, made into cells (spike 114): P walks round the wall
-/// between the player and Meowth rather than saying there is no route.
+/// between the player and Meowth rather than saying there is no route, round its south end along
+/// the pad's diagonals (`sm.field.lattice`).
 #[test]
 fn test_p_finds_the_way_round_the_walls_out_of_the_rom() {
     let spoken = Bedroom::new().keys(&["l", "l", "p"], Some(TestWalls::walls()), None, None, None);
     assert_eq!(spoken[2], "person, 3 of 3, 4 west");
-    assert_eq!(spoken[3..], ["3 north, 4 west, 2 south"]);
+    assert_eq!(spoken[3..], ["1 south, 3 southwest, 3 northwest"]);
+}
+
+/// Against Route 3's southern wall the player stood in a pocket of three cells, shut from
+/// the route by cells a wall closes and a body walks through, and P had "no path" to every
+/// path, sign and item on it (the save route3_pathfinding_glitch). On Route 8 the pocket was
+/// a strip of 31 cells, joined to the road by a diagonal alone, and P had no way to anything
+/// from it (sun_route8_pathfinding_glitch). Here the player's pocket is a corridor of 20 cells
+/// running south, the cell past its end closed with floor under it: too far from the door and
+/// the pillow for a walk out from them to reach. What Sun's own walk reaches from where the
+/// player stands is theirs too, however big their pocket.
+#[test]
+fn test_p_finds_the_way_out_of_a_pocket_the_cells_close_off() {
+    let mut closed = vec![(50, 59), (50, 80)];
+    closed.extend(
+        [49, 51]
+            .into_iter()
+            .flat_map(|x| (59..81).map(move |z| (x, z))),
+    );
+    let spoken = Bedroom::new().keys(
+        &["k", "p", "l", "p"],
+        Some(Rc::new(pocketed(&closed, (50, 80)))),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(
+        spoken[1..],
+        [
+            "door to Iki Town, 1 of 3, 2 east",
+            "21 south, 2 east, 20 north",
+            "object, 2 of 3, 3 north",
+            "21 south, 2 west, 22 north, 3 northeast"
+        ]
+    );
+}
+
+/// The bedroom's floor with the cells `closed`, one of them, `floored`, with floor under it.
+fn pocketed(closed: &[(usize, usize)], floored: (i64, i64)) -> TestWalls {
+    let side = 84;
+    let mut cells = vec![1u8; side * side];
+    for &(x, z) in closed {
+        cells[z * side + x] = 0;
+    }
+    TestWalls::new(AreaWalls::new(
+        side as i64,
+        IndexMap::from([((0, 0), cells)]),
+        Some(Floors {
+            walled: IndexMap::from([(floored, vec![(0, 0)])]),
+            ..Floors::default()
+        }),
+        Vec::new(),
+    ))
+}
+
+/// An item ball in Wela Volcano Park lies in a channel the cells cut into pockets of a few
+/// cells each, and P ended its way on the cliff's top 3 cells off, saying the player had
+/// arrived (the save volcano_park_pathfinding). Here the pillow's cell is a pocket of its own,
+/// the cell south of it closed with floor under it: what Sun's own walk reaches from a thing
+/// in no pocket of the player's is theirs too, and the way goes to the pillow, not 2 cells
+/// short of it across the closed cell.
+#[test]
+fn test_p_finds_the_way_into_a_pocket_the_cells_close_off_round_a_thing() {
+    let closed = [
+        (49, 56),
+        (50, 56),
+        (51, 56),
+        (49, 57),
+        (51, 57),
+        (49, 58),
+        (50, 58),
+        (51, 58),
+    ];
+    let spoken = Bedroom::new().keys(
+        &["l", "p"],
+        Some(Rc::new(pocketed(&closed, (50, 58)))),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(spoken[1..], ["object, 2 of 3, 3 north", "3 north"]);
+}
+
+/// Beside Hau'oli City's way out to Route 2 the player stands in the next area's blocks,
+/// which the city's walls do not hold. With no floor known under them there was no search of
+/// Sun's, and the cells' took 14 s wherever nothing reached the thing: 29 s to say the way to
+/// the shuttered Shopping Mall (spike 336). Their own height is the floor there.
+#[test]
+fn test_p_searches_sun_s_own_way_where_no_block_of_the_area_holds_the_player() {
+    let bedroom = Bedroom::new();
+    let side = 84;
+    let rooms = TestWalls::new(AreaWalls::new(
+        side,
+        IndexMap::from([((1, 0), vec![1u8; (side * side) as usize])]),
+        None,
+        Vec::new(),
+    ));
+    let walls = rooms.walls.clone();
+    let emu = FakeEmulator::new(served(&bedroom.memory));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+    let reader = SunFieldReader::with(
+        memory.clone(),
+        names(&memory),
+        Some(Arc::new(rom())),
+        Some(Rc::new(rooms)),
+        None,
+        bedroom.layout,
+    );
+    reader.track(&bedroom.found);
+    let r#where = reader.poll().unwrap();
+    let r#where = r#where.expect("the player placed");
+    assert!(walls.open(r#where.cell).is_none());
+    let ground = reader
+        .ground(&reader.interactables(&r#where).unwrap())
+        .unwrap();
+    assert!(ground.search.is_some());
 }
 
 /// A story's barrier holds while someone stands in it, as one across Iki Town's way does,
@@ -1278,11 +1885,11 @@ fn test_a_barrier_is_closed_while_a_person_stands_beside_it_and_open_once_they_a
         vec![beside.clone(), apart.clone()],
     )));
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
     let reader = SunFieldReader::with(
         memory.clone(),
         names(&memory),
-        Some(Rc::new(rom())),
+        Some(Arc::new(rom())),
         Some(rooms),
         None,
         bedroom.layout,
@@ -1300,6 +1907,216 @@ fn test_a_barrier_is_closed_while_a_person_stands_beside_it_and_open_once_they_a
     assert!(!apart.iter().any(|cell| standing.contains(cell)));
 }
 
+/// A fence's pair holds a place each side of it; an end of Verdant Cavern's tunnel holds
+/// the one place past it, and the floor it is pressed from is its own cell's.
+#[test]
+fn test_a_tunnel_s_end_joins_where_it_stands_to_the_one_place_it_puts_the_player() {
+    let fence = Interactable {
+        crosses: vec![((17, 14), 0.0), ((24, 14), 0.0)],
+        ..Interactable::new("signs", "object", (21, 14))
+    };
+    let end = Interactable {
+        crosses: vec![((62, 22), 440.0)],
+        ..Interactable::new("signs", "object", (60, 29))
+    };
+    let sign = Interactable::new("signs", "sign", (5, 5));
+    assert_eq!(
+        field::past(&[fence, end, sign], 0),
+        vec![vec![(17, 14), (24, 14)], vec![(60, 29), (62, 22)]]
+    );
+}
+
+/// Po Town's gap at (21, 163) is two warps a cell apart, each putting the player before the
+/// other, and both were listed: one thing over both cells, pressed at from before either, and
+/// its floors joined at those places, not at the hedge between.
+#[test]
+fn test_a_gap_s_two_ends_are_listed_as_one_joined_at_the_places_before_them() {
+    let south = Interactable {
+        source: 2,
+        pressed_from: vec![(21, 165)],
+        crosses: vec![((21, 162), 0.0)],
+        ..Interactable::new("exits", "gap", (21, 164))
+    };
+    let north = Interactable {
+        source: 1,
+        pressed_from: vec![(21, 162)],
+        crosses: vec![((21, 165), 0.0)],
+        ..Interactable::new("exits", "gap", (21, 163))
+    };
+    let door = Interactable {
+        source: 3,
+        pressed_from: vec![(61, 151)],
+        ..Interactable::new("exits", "door", (62, 151))
+    };
+    let joined = field::ends(&[south, door.clone(), north]);
+    let [gap, kept] = &joined[..] else {
+        panic!("two things, not {}", joined.len());
+    };
+    assert_eq!((gap.cell, gap.size, gap.source), ((21, 163), (1, 2), 1));
+    assert_eq!(gap.pressed_from, [(21, 162), (21, 165)]);
+    assert_eq!(*kept, door);
+    assert_eq!(
+        field::past(&joined[..1], 0),
+        [[(21, 162), (21, 165), (21, 165), (21, 162)]]
+    );
+}
+
+/// Lusamine's room ends north in a panel on the floor, a story step on it moving the player
+/// into her collection, and nothing listed it (sun_aether_paradise_story). A panel's model with
+/// a step on it is a teleporter under exits, over the step's box, while the step's work holds
+/// the value it is armed at, and wherever the works are not read; a way to anything else goes
+/// round it.
+#[test]
+fn test_a_teleporter_s_panel_is_an_exit_while_its_step_is_armed_and_walked_round() {
+    let panel = Record {
+        code: 0xE7,
+        ..record(56.5 * C, 59.5 * C, None)
+    };
+    let step = Record {
+        armed: Some((0x4185, 2)),
+        ..record(
+            56.5 * C,
+            59.6 * C,
+            Some(Shape {
+                west: 56.1 * C,
+                north: 58.6 * C,
+                east: 56.9 * C,
+                south: 60.4 * C,
+            }),
+        )
+    };
+    let base = rom();
+    let area = base.areas[&AREA].clone();
+    let panelled = Arc::new(SunZones {
+        areas: IndexMap::from([(
+            AREA,
+            Area {
+                models: vec![vec![panel]],
+                steps: vec![vec![step]],
+                ..area
+            },
+        )]),
+        ..base
+    });
+
+    let exits = |held: Option<i64>| -> Vec<(String, (i64, i64), (i64, i64))> {
+        let bedroom = Bedroom::new();
+        let emu = FakeEmulator::new(served(&bedroom.memory));
+        let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+        let reader = SunFieldReader::with_furniture(
+            memory.clone(),
+            names(&memory),
+            Some(panelled.clone()),
+            Some(TestWalls::walls()),
+            None,
+            bedroom.layout,
+            "off",
+            IndexMap::new(),
+            IndexMap::new(),
+            None,
+            None,
+            None,
+            None,
+            Some(Rc::new(move |work| {
+                Ok(if work == 0x4185 { held } else { None })
+            })),
+            Rc::new(py::time::monotonic),
+        );
+        reader.track(&bedroom.found);
+        let r#where = reader.poll().unwrap().expect("the player placed");
+        let listed = reader.interactables(&r#where).unwrap();
+        if held.is_none() {
+            let ground = reader.ground(&listed).unwrap();
+            let exits = listed.of("exits");
+            let teleporter = exits
+                .iter()
+                .find(|item| item.kind == "teleporter")
+                .expect("a teleporter");
+            assert!(
+                teleporter
+                    .cells()
+                    .iter()
+                    .all(|cell| ground.stepped.contains(cell))
+            );
+        }
+        let mut exits: Vec<(String, (i64, i64), (i64, i64))> = listed
+            .of("exits")
+            .iter()
+            .map(|item| (item.kind.clone(), item.cell, item.size))
+            .collect();
+        exits.sort();
+        exits
+    };
+
+    let door = ("door".to_string(), (52, 60), (3, 1));
+    let panel = ("teleporter".to_string(), (56, 58), (1, 3));
+    assert_eq!(exits(Some(2)), [door.clone(), panel.clone()]);
+    assert_eq!(exits(None), [door.clone(), panel]);
+    assert_eq!(exits(Some(3)), [door]);
+}
+
+/// Two of Hau'oli City's gates say "Caution! Wet paint!" in place of moving the player while
+/// work 0x4143 holds under 5 (`zones.Record.opens`), and P led through one: its ground crosses
+/// it once the work holds 5, and where the work is not read, as before.
+#[test]
+fn test_a_gate_whose_paint_is_still_wet_is_crossed_only_once_the_story_opens_it() {
+    let gate = Record {
+        x: 52.5 * C,
+        z: 64.5 * C,
+        shape: None,
+        zone: Some(LIVING_ROOM),
+        kind: 0x29,
+        code: 40,
+        crosses: vec![(52.5 * C, 0.0, 62.5 * C), (52.5 * C, 0.0, 66.5 * C)],
+        opens: Some((0x4143, 5)),
+        ..Default::default()
+    };
+    let base = rom();
+    let area = base.areas[&AREA].clone();
+    let mut things = area.things.clone();
+    things.push(vec![gate]);
+    let gated = Arc::new(SunZones {
+        areas: IndexMap::from([(AREA, Area { things, ..area })]),
+        ..base
+    });
+
+    let crossings = |held: Option<i64>| -> usize {
+        let bedroom = Bedroom::new();
+        let emu = FakeEmulator::new(served(&bedroom.memory));
+        let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+        let reader = SunFieldReader::with_furniture(
+            memory.clone(),
+            names(&memory),
+            Some(gated.clone()),
+            Some(TestWalls::walls()),
+            None,
+            bedroom.layout,
+            "off",
+            IndexMap::new(),
+            IndexMap::new(),
+            None,
+            None,
+            None,
+            None,
+            Some(Rc::new(move |work| {
+                Ok(if work == 0x4143 { held } else { None })
+            })),
+            Rc::new(py::time::monotonic),
+        );
+        reader.track(&bedroom.found);
+        let r#where = reader.poll().unwrap().expect("the player placed");
+        reader
+            .ground(&reader.interactables(&r#where).unwrap())
+            .unwrap()
+            .crossings
+            .len()
+    };
+
+    assert_eq!(crossings(Some(4)), 0);
+    assert_eq!(crossings(Some(5)), 1);
+    assert_eq!(crossings(None), 1);
+}
+
 /// Mahalo Trail's two blocks were in variant 2 with the Plank Bridge broken, and P led across
 /// it read whole (spike 317): each loaded block's variant goes to the walls.
 #[test]
@@ -1312,11 +2129,11 @@ fn test_the_walls_are_asked_for_with_each_loaded_block_in_its_variant() {
     let found = with_heap(&bedroom, &[(TERRAIN, field::TERRAIN)]);
     let rooms = Rc::new(TestWalls::bedroom());
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
     let reader = SunFieldReader::with(
         memory.clone(),
         names(&memory),
-        Some(Rc::new(rom())),
+        Some(Arc::new(rom())),
         Some(rooms.clone()),
         None,
         bedroom.layout,
@@ -1393,11 +2210,11 @@ fn test_a_model_loaded_but_not_drawn_is_not_listed() {
 fn test_a_model_whose_node_is_not_yet_set_waits_to_be_listed() {
     let bedroom = Bedroom::new();
     bedroom.memory.u32(MEOWTH + field::MODEL_DRAWN, &[0]);
-    let memory: Rc<dyn Memory> = bedroom.memory.clone();
+    let memory: Arc<dyn Memory> = bedroom.memory.clone();
     let reader = SunFieldReader::with(
         memory.clone(),
         names(&memory),
-        Some(Rc::new(rom())),
+        Some(Arc::new(rom())),
         None,
         None,
         SUN_LAYOUT,
@@ -1453,36 +2270,81 @@ fn test_a_hidden_item_is_not_listed_though_the_field_builds_it_an_actor() {
     );
 }
 
+/// Jetting through a rock on Route 15 dropped a Stardust where the rock stood, and nothing
+/// listed it (sun_sharpedo_jet, spike 348): an item's actor no record of the ROM places, built in
+/// the field's list of items dropped. It is listed under items, over its one cell, as an item
+/// of no kind the game names; picked up, its actor unarmed, it goes. A ball or a hidden item
+/// the ROM places is listed as before.
+#[test]
+fn test_an_item_a_broken_rock_drops_is_listed_till_it_is_picked_up() {
+    let bedroom = Bedroom::new();
+    let dropped = 0x3037B568;
+    for (actor, (x, z)) in [(BALL, (48.5, 62.5)), (dropped, (41.5, 58.5))] {
+        bedroom.memory.u32(actor, &[bedroom.vtables[field::ITEM]]);
+        bedroom.memory.u32(actor + field::ARMED, &[1]);
+        bedroom.memory.u32(actor + field::ITEM_LIVE, &[0x3037B600]);
+        floats(
+            &bedroom.memory,
+            actor + field::ACTOR_X,
+            &[x * C, 1.0, z * C],
+        );
+    }
+    let found = with_heap(&bedroom, &[(BALL, field::ITEM), (dropped, field::ITEM)]);
+    let r#where = bedroom.listed(Some(rom()), Some(&found)).unwrap();
+    let mut items: Vec<((i64, i64), String, (i64, i64))> = r#where
+        .of("items")
+        .iter()
+        .map(|item| (item.cell, item.kind.clone(), item.size))
+        .collect();
+    items.sort();
+    assert_eq!(
+        items,
+        [
+            ((41, 58), field::DROPPED_ITEM.to_string(), (1, 1)),
+            ((48, 62), "item ball".to_string(), (1, 1))
+        ]
+    );
+    bedroom.memory.u32(dropped + field::ARMED, &[0]);
+    let r#where = bedroom.listed(Some(rom()), Some(&found)).unwrap();
+    let kinds: Vec<String> = r#where
+        .of("items")
+        .iter()
+        .map(|item| item.kind.clone())
+        .collect();
+    assert_eq!(kinds, ["item ball"]);
+}
+
 /// A prop in a collision group at a cell's centre: a box if `values` are a box's twelve
 /// floats, a cylinder of the radius given otherwise.
 fn prop(bedroom: &Bedroom, actor: i64, shape: i64, group: i64, at: (f64, f64), values: &[f64]) {
     let kind = if values.len() == 12 {
-        field::BOX
+        props::BOX
     } else {
-        field::CYLINDER
+        props::CYLINDER
     };
-    bedroom.memory.u32(actor, &[bedroom.vtables[field::PROP]]);
-    bedroom.memory.u32(actor + field::PROP_SCENE, &[group]);
-    bedroom.memory.u32(actor + field::PROP_SHAPE, &[shape]);
+    bedroom.memory.u32(actor, &[bedroom.vtables[props::PROP]]);
+    bedroom.memory.u32(actor + props::PROP_SCENE, &[group]);
+    bedroom.memory.u32(actor + props::PROP_ACTIVE, &[1]);
+    bedroom.memory.u32(actor + props::PROP_SHAPE, &[shape]);
     floats(
         &bedroom.memory,
-        actor + field::PROP_X,
+        actor + props::PROP_X,
         &[at.0 * C, 0.0, at.1 * C],
     );
     bedroom.memory.u32(shape, &[bedroom.vtables[kind]]);
-    let laid: Vec<f64> = if kind == field::CYLINDER {
+    let laid: Vec<f64> = if kind == props::CYLINDER {
         [&[0.0, 0.0, 0.0], values].concat()
     } else {
         values.to_vec()
     };
-    floats(&bedroom.memory, shape + field::SHAPE_X, &laid);
+    floats(&bedroom.memory, shape + props::SHAPE_X, &laid);
 }
 
 /// A flower pot on the porch is a box 104 units a side round a record of a unit: P led the
 /// user to the cell beside the record, inside the pot, and never said they had arrived
-/// (sun_5.ctm, 2026-09-26). The pot is in the bodies' group, which Meowth's body shows, so its
-/// cells are closed and the way ends a cell further out; the range Meowth is talked to from is
-/// another group's, and closes nothing.
+/// (sun_5.ctm, 2026-09-26). The pot is in the bodies' group, a scene the player is pushed back
+/// by, so its cells are closed and the way ends a cell further out; the range Meowth is talked
+/// to from is another group's, and closes nothing.
 #[test]
 fn test_a_path_to_a_thing_ends_where_the_player_can_stand_outside_its_prop() {
     let bedroom = Bedroom::new();
@@ -1515,9 +2377,9 @@ fn test_a_path_to_a_thing_ends_where_the_player_can_stand_outside_its_prop() {
     let found = with_heap(
         &bedroom,
         &[
-            (PROP, field::PROP),
-            (BODY, field::PROP),
-            (TALK, field::PROP),
+            (PROP, props::PROP),
+            (BODY, props::PROP),
+            (TALK, props::PROP),
         ],
     );
     let spoken = bedroom.keys(
@@ -1529,6 +2391,730 @@ fn test_a_path_to_a_thing_ends_where_the_player_can_stand_outside_its_prop() {
     );
     assert_eq!(spoken[1], "object, 2 of 3, 3 north");
     assert_eq!(spoken.last().unwrap(), "1 north");
+}
+
+/// `rom()` with one rock in its area.
+fn rocky(rock: Record) -> SunZones {
+    let held = rom();
+    let area = held.areas[&AREA].clone();
+    SunZones {
+        areas: IndexMap::from([(
+            AREA,
+            Area {
+                rocks: vec![vec![rock]],
+                ..area
+            },
+        )]),
+        ..held
+    }
+}
+
+/// Verdant Cavern's last chamber has five rocks across the only way up to two items, and P
+/// said "then can't continue" with nothing listed to say why (spike 335). A rock is the ROM's
+/// record of one with a solid prop still round its place, listed over the cells that prop
+/// closes, which the ground has as cleared by its ride; with the prop in no group it is
+/// neither listed nor cleared, nor with the prop put out in its group, as a rock just broken
+/// is until the field is next loaded (sun_tauros_charge). A prop put out where the ROM has no
+/// rock closes its cells still: what the game means by it is measured of a rock alone.
+#[test]
+fn test_a_rock_a_ride_breaks_is_an_obstacle_while_its_body_stands_and_its_cells_are_cleared() {
+    let bedroom = Bedroom::new();
+    let held = Arc::new(rom());
+    let rock = Record {
+        x: 44.5 * C,
+        z: 58.5 * C,
+        shape: None,
+        zone: Some(BEDROOM),
+        kind: zones::BREAK,
+        code: 0xB,
+        ..Default::default()
+    };
+    let rocky = Arc::new(rocky(rock));
+    prop(
+        &bedroom,
+        BODY,
+        BODY_SHAPE,
+        BODIES,
+        (44.5, 58.5),
+        &[40.0, 150.0],
+    );
+    let found = with_heap(&bedroom, &[(BODY, props::PROP)]);
+
+    // The cells within half a cell of its body, 40 round: its box but for the corners, which a
+    // way to it would otherwise end in.
+    let cells = vec![(43, 58), (44, 57), (44, 58), (44, 59), (45, 58)];
+
+    type Listed = Vec<(String, (i64, i64), Vec<(i64, i64)>)>;
+    // Python's `has` defaults to `rocky`.
+    let read = |has: &Arc<SunZones>| -> (Listed, IndexMap<(i64, i64), i64>, bool) {
+        let emu = FakeEmulator::new(served(&bedroom.memory));
+        let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+        let reader = SunFieldReader::with_furniture(
+            memory.clone(),
+            names(&memory),
+            Some(has.clone()),
+            Some(TestWalls::walls()),
+            None,
+            SUN_LAYOUT,
+            "off",
+            IndexMap::new(),
+            IndexMap::from([(0xB, "sturdy-looking rock".to_string())]),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Rc::new(py::time::monotonic),
+        );
+        reader.track(&found);
+        let r#where = reader.poll().unwrap().expect("the player placed");
+        let listed = reader.interactables(&r#where).unwrap();
+        let ground = reader.ground(&listed).unwrap();
+        let obstacles = listed
+            .interactables
+            .iter()
+            .filter(|item| item.category == OBSTACLES)
+            .map(|item| (item.kind.clone(), item.cell, item.cells()))
+            .collect();
+        let stood = cells.iter().all(|cell| ground.standing.contains(cell));
+        (obstacles, ground.cleared, stood)
+    };
+
+    assert_eq!(
+        read(&rocky),
+        (
+            vec![("sturdy-looking rock".to_string(), (43, 57), cells.clone())],
+            cells.iter().map(|&cell| (cell, ROCK_SMASH)).collect(),
+            true
+        )
+    );
+    bedroom.memory.u32(BODY + props::PROP_ACTIVE, &[0]);
+    assert_eq!(read(&rocky), (Vec::new(), IndexMap::new(), false));
+    assert_eq!(read(&held), (Vec::new(), IndexMap::new(), true));
+    bedroom.memory.u32(BODY + props::PROP_ACTIVE, &[1]);
+    bedroom.memory.u32(BODY + props::PROP_SCENE, &[0]);
+    assert_eq!(read(&rocky), (Vec::new(), IndexMap::new(), false));
+}
+
+/// A corridor three cells wide from the player west to Meowth, a rock filling it two cells
+/// on. P said "then can't continue" alone (spike 335); the ride is the game's own name for it.
+#[test]
+fn test_p_past_a_rock_says_the_ride_it_needs_and_shift_and_p_the_steps_through_it() {
+    let bedroom = Bedroom::new();
+    let rock = Record {
+        x: 48.5 * C,
+        z: 60.5 * C,
+        shape: None,
+        zone: Some(BEDROOM),
+        kind: zones::BREAK,
+        code: 0xB,
+        ..Default::default()
+    };
+    let rocky = rocky(rock);
+    prop(
+        &bedroom,
+        BODY,
+        BODY_SHAPE,
+        BODIES,
+        (48.5, 60.5),
+        &[60.0, 150.0],
+    );
+    let found = with_heap(&bedroom, &[(BODY, props::PROP)]);
+    let side = 84;
+    let mut cells = vec![0u8; side * side];
+    for z in [59, 60, 61] {
+        cells[z * side + 44..z * side + 53].copy_from_slice(&[1u8; 9]);
+    }
+    let walls: Rc<dyn Walls> = Rc::new(TestWalls::new(AreaWalls::new(
+        side as i64,
+        IndexMap::from([((0, 0), cells)]),
+        None,
+        Vec::new(),
+    )));
+    let spoken = bedroom.keys(
+        &["l", "l", "l", "p", "shift+p"],
+        Some(walls),
+        Some(&found),
+        Some(rocky),
+        Some(SunGameText {
+            rides: vec!["Tauros Charge".to_string()],
+            ..SunGameText::default()
+        }),
+    );
+    // Meowth stands right behind the rock, so Shift and P's way ends in the rock's last cell,
+    // beside it: a cell short, it was talked to across the rock as across its own body.
+    assert_eq!(
+        spoken[spoken.len() - 3..],
+        [
+            "person, 4 of 4, 4 west",
+            "1 west, then can't continue, requires Tauros Charge",
+            "1 west, Tauros Charge 2 west"
+        ]
+    );
+}
+
+/// Brooklet Hill's pond was in no list, and a player stumbled round it looking for where to
+/// call Lapras (sun_brooklet_hill_2). Here the bedroom's floor runs south to a shore wall at
+/// z 62 and water past it: one patch, its shore with it, listed under obstacles at its edge
+/// nearest the player, and P's way ends on the floor before the shore, its last leg walked
+/// toward the water and so facing it, as a way to a door ends; Shift and P's too, where Lapras
+/// is called, as gen 6's ends where Surf starts. Listed in a cave not in parts too, as Seaward
+/// Cave and the totem's den are; never indoors, where no water is.
+#[test]
+fn test_water_is_an_obstacle_walked_up_to_on_its_shore_and_faced() {
+    let side = 84;
+    let mut cells = vec![0u8; side * side];
+    for z in 56..67 {
+        if z != 62 {
+            cells[z * side + 44..z * side + 57].copy_from_slice(&[1u8; 13]);
+        }
+    }
+    let wet: IndexMap<(i64, i64), f64> = (44..57)
+        .flat_map(|x| (63..67).map(move |z| ((x, z), 0.0)))
+        .collect();
+    let shore: HashSet<(i64, i64)> = (44..57).map(|x| (x, 62)).collect();
+    let walls = || -> Option<Rc<dyn Walls>> {
+        Some(Rc::new(TestWalls::new(
+            AreaWalls::with_faces(
+                side as i64,
+                IndexMap::from([((0, 0), cells.clone())]),
+                None,
+                Vec::new(),
+                &[],
+                1.0,
+                Vec::new(),
+                Ridden {
+                    wet: wet.clone(),
+                    shore: shore.clone(),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        )))
+    };
+    let spoken = Bedroom::new().keys(
+        &["o", "o", "o", "k", "p", "shift+p"],
+        walls(),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(
+        spoken[spoken.len() - 4..],
+        [
+            "obstacles, 1",
+            "water, 1 of 1, 2 south",
+            "1 south",
+            "1 south"
+        ]
+    );
+    let cave = Bedroom::new().keys(
+        &["o", "o", "o", "k"],
+        walls(),
+        None,
+        Some(kinded(rom(), zones::ENCLOSED)),
+        None,
+    );
+    assert_eq!(
+        cave[cave.len() - 2..],
+        ["obstacles, 1", "water, 1 of 1, 2 south"]
+    );
+    let indoors = Bedroom::new().keys(
+        &["o", "o", "o"],
+        walls(),
+        None,
+        Some(kinded(rom(), zones::INDOORS)),
+        None,
+    );
+    assert!(
+        !indoors
+            .iter()
+            .any(|line| line.contains("water") || line.contains("obstacles")),
+        "{indoors:?}"
+    );
+}
+
+/// Meowth west across water, a shore each side of it: P goes as far as the shore and says
+/// the ride it needs, and Shift and P calls Lapras there, rides over and lands on the far
+/// shore, the ride said by the game's own name as Surf is in gen 6 (`walls.AreaWalls.shores`).
+/// A player already on the water is not told the ride.
+#[test]
+fn test_p_across_water_says_lapras_paddle_and_shift_and_p_rides_it() {
+    let bedroom = Bedroom::new();
+    floats(
+        &bedroom.memory,
+        MEOWTH + SUN_LAYOUT.model_place,
+        &[41.5 * C, 1.0, 60.5 * C],
+    );
+    let side = 84;
+    let mut cells = vec![0u8; side * side];
+    for z in [59, 60, 61] {
+        cells[z * side + 38..z * side + 44].copy_from_slice(&[1u8; 6]);
+        cells[z * side + 45..z * side + 48].copy_from_slice(&[1u8; 3]);
+        cells[z * side + 49..z * side + 54].copy_from_slice(&[1u8; 5]);
+    }
+    let wet: IndexMap<(i64, i64), f64> = (44..49)
+        .flat_map(|x| [59, 60, 61].map(|z| ((x, z), 0.0)))
+        .collect();
+    let shore: HashSet<(i64, i64)> = [44, 48]
+        .into_iter()
+        .flat_map(|x| [59, 60, 61].map(|z| (x, z)))
+        .collect();
+    let walls = || -> Option<Rc<dyn Walls>> {
+        Some(Rc::new(TestWalls::new(
+            AreaWalls::with_faces(
+                side as i64,
+                IndexMap::from([((0, 0), cells.clone())]),
+                None,
+                Vec::new(),
+                &[],
+                1.0,
+                Vec::new(),
+                Ridden {
+                    wet: wet.clone(),
+                    shore: shore.clone(),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        )))
+    };
+    let lapras = || SunGameText {
+        rides: ["Tauros Charge", "", "", "", "", "", "Lapras Paddle"]
+            .map(String::from)
+            .to_vec(),
+        ..SunGameText::default()
+    };
+    let spoken = bedroom.keys(
+        &["l", "l", "l", "p", "shift+p"],
+        walls(),
+        None,
+        None,
+        Some(lapras()),
+    );
+    assert_eq!(
+        spoken[spoken.len() - 3..],
+        [
+            "person, 4 of 4, 9 west",
+            "1 west, then can't continue, requires Lapras Paddle",
+            "1 west, Lapras Paddle 4 west, 3 west"
+        ]
+    );
+    let afloat = Bedroom::new();
+    floats(
+        &afloat.memory,
+        MEOWTH + SUN_LAYOUT.model_place,
+        &[41.5 * C, 1.0, 60.5 * C],
+    );
+    floats(
+        &afloat.memory,
+        PLAYER + SUN_LAYOUT.model_place,
+        &[46.5 * C, 5.0, 60.5 * C],
+    );
+    afloat.memory.u32(PLAYER + field::MODEL_RIDE, &[15]);
+    let spoken = afloat.keys(&["l", "l", "l", "p"], walls(), None, None, Some(lapras()));
+    assert_eq!(
+        spoken[spoken.len() - 2..],
+        ["person, 1 of 3, 5 west", "4 west"]
+    );
+}
+
+/// Route 15's water has rocks across it that the Sharpedo Jet breaks, models 0xd and 0xe, and
+/// P said "then can't continue" with nothing listed (sun_sharpedo_jet). Here Meowth is west
+/// across water nine cells wide, a rock filling it partway over: the rock is listed as one on
+/// land is, P says the jet the way past it needs, and Shift and P rides the jet across the
+/// whole of the water, as Sharpedo crosses it as Lapras does, not Lapras Paddle up to the rock
+/// and after it. A player already on the water is told the jet for the rock alone.
+#[test]
+fn test_a_rock_in_the_water_is_listed_and_broken_by_the_sharpedo_jet() {
+    // Python's `afloat` defaults to False.
+    let keys = |keys: &[&str], afloat: bool| -> Vec<String> {
+        let bedroom = Bedroom::new();
+        floats(
+            &bedroom.memory,
+            MEOWTH + SUN_LAYOUT.model_place,
+            &[35.5 * C, 1.0, 60.5 * C],
+        );
+        if afloat {
+            floats(
+                &bedroom.memory,
+                PLAYER + SUN_LAYOUT.model_place,
+                &[47.5 * C, 5.0, 60.5 * C],
+            );
+            bedroom.memory.u32(PLAYER + field::MODEL_RIDE, &[15]);
+        }
+        let rock = Record {
+            zone: Some(BEDROOM),
+            kind: zones::BREAK,
+            code: 0xD,
+            ..record(44.5 * C, 60.5 * C, None)
+        };
+        prop(
+            &bedroom,
+            BODY,
+            BODY_SHAPE,
+            BODIES,
+            (44.5, 60.5),
+            &[60.0, 150.0],
+        );
+        let found = with_heap(&bedroom, &[(BODY, props::PROP)]);
+        let side = 84;
+        let mut cells = vec![0u8; side * side];
+        for z in [59, 60, 61] {
+            cells[z * side + 30..z * side + 38].copy_from_slice(&[1u8; 8]);
+            cells[z * side + 39..z * side + 48].copy_from_slice(&[1u8; 9]);
+            cells[z * side + 49..z * side + 54].copy_from_slice(&[1u8; 5]);
+        }
+        let walls = AreaWalls::with_faces(
+            side as i64,
+            IndexMap::from([((0, 0), cells)]),
+            None,
+            Vec::new(),
+            &[],
+            1.0,
+            Vec::new(),
+            Ridden {
+                wet: (38..49)
+                    .flat_map(|x| [59, 60, 61].map(|z| ((x, z), 0.0)))
+                    .collect(),
+                shore: [38, 48]
+                    .into_iter()
+                    .flat_map(|x| [59, 60, 61].map(|z| (x, z)))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rides = SunGameText {
+            rides: [
+                "Tauros Charge",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "Lapras Paddle",
+                "Sharpedo Jet",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..SunGameText::default()
+        };
+        bedroom.keys(
+            keys,
+            Some(Rc::new(TestWalls::new(walls))),
+            Some(&found),
+            Some(rocky(rock)),
+            Some(rides),
+        )
+    };
+
+    let spoken = keys(
+        &["l", "l", "l", "l", "p", "shift+p", "o", "o", "o", "k", "l"],
+        false,
+    );
+    assert_eq!(
+        spoken[spoken.len() - 8..],
+        [
+            "person, 5 of 5, 15 west",
+            "1 west, then can't continue, requires Sharpedo Jet",
+            "1 west, Sharpedo Jet 10 west, 3 west",
+            "exits, 1",
+            "interactables, 1",
+            "obstacles, 2",
+            "water, 1 of 2, 2 west",
+            "object, 2 of 2, 5 west"
+        ]
+    );
+    let spoken = keys(&["l", "l", "l", "p", "shift+p"], true);
+    assert_eq!(
+        spoken[spoken.len() - 3..],
+        [
+            "person, 4 of 4, 12 west",
+            "2 west, then can't continue, requires Sharpedo Jet",
+            "2 west, Sharpedo Jet 3 west, 6 west"
+        ]
+    );
+}
+
+/// The game's name for the ride over rough ground.
+fn mudsdale() -> Option<SunGameText> {
+    Some(SunGameText {
+        rides: ["Tauros Charge", "", "", "", "", "Mudsdale Gallop"]
+            .map(String::from)
+            .to_vec(),
+        ..SunGameText::default()
+    })
+}
+
+/// Meowth west across rough ground, its edge each side of it: rough ground is crossed on
+/// Mudsdale as water is on Lapras, P going as far as the edge and saying the ride, Shift and P
+/// riding it, and a player on Mudsdale on the rough ground not told it (`walls.ROUGH`), the ride
+/// stopping a step further off than a walker (`RIDES`). Not listed as water, which it is not.
+#[test]
+fn test_p_across_rough_ground_says_mudsdale_gallop_and_shift_and_p_rides_it() {
+    let side = 84;
+    let mut cells = vec![0u8; side * side];
+    for z in [59, 60, 61] {
+        cells[z * side + 38..z * side + 44].copy_from_slice(&[1u8; 6]);
+        cells[z * side + 45..z * side + 48].copy_from_slice(&[1u8; 3]);
+        cells[z * side + 49..z * side + 54].copy_from_slice(&[1u8; 5]);
+    }
+    let walls = || -> Option<Rc<dyn Walls>> {
+        Some(Rc::new(TestWalls::new(
+            AreaWalls::with_faces(
+                side as i64,
+                IndexMap::from([((0, 0), cells.clone())]),
+                None,
+                Vec::new(),
+                &[],
+                1.0,
+                Vec::new(),
+                Ridden {
+                    rough: (44..49)
+                        .flat_map(|x| [59, 60, 61].map(|z| ((x, z), 0.0)))
+                        .collect(),
+                    edge: [44, 48]
+                        .into_iter()
+                        .flat_map(|x| [59, 60, 61].map(|z| (x, z)))
+                        .collect(),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        )))
+    };
+    let bedroom = || {
+        let bedroom = Bedroom::new();
+        floats(
+            &bedroom.memory,
+            MEOWTH + SUN_LAYOUT.model_place,
+            &[41.5 * C, 1.0, 60.5 * C],
+        );
+        bedroom
+    };
+    let spoken = bedroom().keys(&["l", "l", "p", "shift+p"], walls(), None, None, mudsdale());
+    assert_eq!(
+        spoken[spoken.len() - 3..],
+        [
+            "person, 3 of 3, 9 west",
+            "1 west, then can't continue, requires Mudsdale Gallop",
+            "1 west, Mudsdale Gallop 4 west, 3 west"
+        ]
+    );
+    assert!(!spoken.iter().any(|line| line.contains("water")));
+    let riding = bedroom();
+    floats(
+        &riding.memory,
+        PLAYER + SUN_LAYOUT.model_place,
+        &[46.5 * C, 5.0, 60.5 * C],
+    );
+    riding.memory.u32(PLAYER + field::MODEL_RIDE, &[13]);
+    let spoken = riding.keys(&["l", "l", "l", "p"], walls(), None, None, mudsdale());
+    assert_eq!(
+        spoken[spoken.len() - 2..],
+        ["person, 1 of 3, 5 west", "3 west"]
+    );
+    // Called anywhere, Mudsdale is ridden up to rough ground: P on it takes it there too.
+    let mounted = bedroom();
+    mounted.memory.u32(PLAYER + field::MODEL_RIDE, &[13]);
+    let spoken = mounted.keys(&["l", "l", "p"], walls(), None, None, mudsdale());
+    assert_eq!(
+        spoken[spoken.len() - 2..],
+        ["person, 3 of 3, 9 west", "7 west"]
+    );
+}
+
+/// Mudsdale's body is 100 round, as Tauros's, and rides over rough ground's edge (spike
+/// 346): on it P rides west across a patch of rough ground, its edge each side, with nothing
+/// said of the ride, and gets off before a gap 150 across that a walker's 74 fits and the
+/// ride's 200 does not (`RIDES`).
+#[test]
+fn test_on_mudsdale_p_rides_over_rough_ground_s_edge_and_gets_off_where_it_does_not_fit() {
+    let side = 84;
+    let rows = 52..69;
+    let mut cells = vec![0u8; side * side];
+    for z in rows.clone() {
+        cells[z * side + 30..z * side + 61].copy_from_slice(&[1u8; 31]);
+        cells[z * side + 44] = 0;
+        cells[z * side + 48] = 0;
+    }
+    let rows = rows.start as i64..rows.end as i64;
+    let edge: Vec<(i64, i64)> = [44, 48]
+        .into_iter()
+        .flat_map(|x| rows.clone().map(move |z| (x, z)))
+        .collect();
+    let edges: Vec<Side> = [44.5, 48.5]
+        .map(|x| (x * C, 52.0 * C, x * C, 69.0 * C, -10.0, 300.0))
+        .to_vec();
+    let gap: [Side; 2] = [
+        (40.0 * C, 52.0 * C, 40.0 * C, 59.0 * C, -10.0, 300.0),
+        (40.0 * C, 62.0 * C, 40.0 * C, 69.0 * C, -10.0, 300.0),
+    ];
+    let ridden = |sides: &[Side]| -> String {
+        let walls = AreaWalls::with_faces(
+            side as i64,
+            IndexMap::from([((0, 0), cells.clone())]),
+            Some(Floors {
+                walled: edge.iter().map(|&cell| (cell, vec![(0, 0)])).collect(),
+                ..Floors::default()
+            }),
+            Vec::new(),
+            &[],
+            1.0,
+            [&edges, sides].concat(),
+            Ridden {
+                rough: (44..49)
+                    .flat_map(|x| rows.clone().map(move |z| ((x, z), 0.0)))
+                    .collect(),
+                edge: edge.iter().copied().collect(),
+                edges: edges.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let bedroom = Bedroom::new();
+        floats(
+            &bedroom.memory,
+            MEOWTH + SUN_LAYOUT.model_place,
+            &[36.5 * C, 1.0, 60.5 * C],
+        );
+        floats(
+            &bedroom.memory,
+            PLAYER + SUN_LAYOUT.model_place,
+            &[52.5 * C, 5.0, 60.5 * C],
+        );
+        bedroom.memory.u32(PLAYER + field::MODEL_RIDE, &[13]);
+        bedroom
+            .keys(
+                &["l", "l", "p"],
+                Some(Rc::new(TestWalls::new(walls))),
+                None,
+                None,
+                mudsdale(),
+            )
+            .pop()
+            .unwrap()
+    };
+
+    assert_eq!(ridden(&[]), "13 west");
+    assert_eq!(ridden(&gap), "11 west, dismount, 4 west");
+}
+
+/// Ten Carat Hill's boulder was listed as "person", and P to the paths west of it led off
+/// north and said "then can't continue" (sun/big_boulder, spike 339). The boulder is a model as a
+/// person is, drawn as the puzzle's own, with a solid box round it: an obstacle over the
+/// box's cells. Its gap is the puzzle's record with a solid box at its place, across the
+/// corridor: both are cleared by the ride that pushes the boulder.
+#[test]
+fn test_a_pushing_puzzle_s_boulder_is_an_obstacle_and_p_past_its_gap_says_the_ride() {
+    let bedroom = Bedroom::new();
+    let held = rom();
+    let gap = Record {
+        code: 0xCB,
+        ..record(48.5 * C, 60.5 * C, None)
+    };
+    let mut areas = held.areas.clone();
+    areas[&AREA] = Area {
+        gaps: vec![gap],
+        ..held.areas[&AREA].clone()
+    };
+    let puzzle = Arc::new(SunZones { areas, ..held });
+    prop(
+        &bedroom,
+        BODY,
+        BODY_SHAPE,
+        BODIES,
+        (48.5, 60.5),
+        &[60.0, 150.0],
+    );
+    let found = with_heap(&bedroom, &[(BODY, props::PROP)]);
+    let side = 84;
+    let mut cells = vec![0u8; side * side];
+    for z in [59, 60, 61] {
+        cells[z * side + 44..z * side + 53].copy_from_slice(&[1u8; 9]);
+    }
+    let walls: Rc<dyn Walls> = Rc::new(TestWalls::new(AreaWalls::new(
+        side as i64,
+        IndexMap::from([((0, 0), cells)]),
+        None,
+        Vec::new(),
+    )));
+    let rides = SunGameText {
+        rides: ["Tauros Charge", "", "", "Machamp Shove"]
+            .map(String::from)
+            .to_vec(),
+        ..SunGameText::default()
+    };
+    let spoken = bedroom.keys(
+        &["l", "l", "p", "shift+p"],
+        Some(walls),
+        Some(&found),
+        Some((*puzzle).clone()),
+        Some(rides),
+    );
+    assert_eq!(
+        spoken[spoken.len() - 3..],
+        [
+            "person, 3 of 3, 4 west",
+            "1 west, then can't continue, requires Machamp Shove",
+            "1 west, Machamp Shove 2 west"
+        ]
+    );
+
+    // Meowth drawn as the boulder, the box round him his body.
+    bedroom.memory.u32(MEOWTH + field::MODEL_CODE, &[0xCB]);
+    prop(
+        &bedroom,
+        BODY,
+        BODY_SHAPE,
+        BODIES,
+        (46.5, 60.5),
+        &[40.0, 150.0],
+    );
+    let emu = FakeEmulator::new(served(&bedroom.memory));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+    let reader = SunFieldReader::with_furniture(
+        memory.clone(),
+        names(&memory),
+        Some(puzzle),
+        Some(TestWalls::walls()),
+        None,
+        SUN_LAYOUT,
+        "off",
+        IndexMap::new(),
+        IndexMap::from([(0xCB, "big heavy-looking boulder".to_string())]),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Rc::new(py::time::monotonic),
+    );
+    reader.track(&found);
+    let r#where = reader.poll().unwrap().expect("the player placed");
+    let listed = reader.interactables(&r#where).unwrap();
+    let body = vec![(45, 60), (46, 59), (46, 60), (46, 61), (47, 60)];
+    let kept: Vec<(String, String, Vec<(i64, i64)>)> = listed
+        .interactables
+        .iter()
+        .filter(|item| item.category == OBSTACLES || item.category == "people")
+        .map(|item| (item.category.clone(), item.kind.clone(), item.cells()))
+        .collect();
+    assert_eq!(
+        kept,
+        [(
+            OBSTACLES.to_string(),
+            "big heavy-looking boulder".to_string(),
+            body.clone()
+        )]
+    );
+    assert_eq!(
+        reader.ground(&listed).unwrap().cleared,
+        body.iter()
+            .map(|&cell| (cell, STRENGTH))
+            .collect::<IndexMap<_, _>>()
+    );
 }
 
 /// Kukui walks off after his catching lesson as the screen fades, and his model stays drawn
@@ -1550,7 +3136,7 @@ fn test_someone_whose_shapes_are_in_no_group_has_left_and_is_not_listed() {
     assert_eq!(people(&bedroom.found), ["person"]);
     prop(&bedroom, BODY, BODY_SHAPE, 0, (46.5, 60.5), &[40.0, 150.0]);
     prop(&bedroom, TALK, TALK_SHAPE, 0, (46.5, 60.5), &[160.0, 150.0]);
-    let found = with_heap(&bedroom, &[(BODY, field::PROP), (TALK, field::PROP)]);
+    let found = with_heap(&bedroom, &[(BODY, props::PROP), (TALK, props::PROP)]);
     assert!(people(&found).is_empty());
     prop(
         &bedroom,
@@ -1582,7 +3168,7 @@ fn test_someone_placed_whose_model_is_not_loaded_is_listed_where_they_can_be_tal
     memory.u32(FREE + field::MODEL_DRAWN, &[holder]);
     memory.u32(holder + field::HOLDER_NODE, &[node]);
     memory.u32(node + field::NODE_VISIBLE, &[1]);
-    // Meowth's body shows which group is the bodies'; the nurse's range is another's.
+    // The nurse's range is a group of its own beside the bodies'.
     prop(
         &bedroom,
         BODY,
@@ -1599,7 +3185,7 @@ fn test_someone_placed_whose_model_is_not_loaded_is_listed_where_they_can_be_tal
         (44.5, 57.5),
         &[160.0, 150.0],
     );
-    let found = with_heap(&bedroom, &[(BODY, field::PROP), (TALK, field::PROP)]);
+    let found = with_heap(&bedroom, &[(BODY, props::PROP), (TALK, props::PROP)]);
 
     let people = |script: i64| -> Vec<i64> {
         let nurse = Record {
@@ -1620,30 +3206,108 @@ fn test_someone_placed_whose_model_is_not_loaded_is_listed_where_they_can_be_tal
     assert_eq!(people(0), [0x77]);
 }
 
-/// Taken as solid, every group walled the user in at their own door and sent them round Route
-/// 1 to get home (sun_6.ctm, 2026-09-26): without a body to go by, nothing is closed.
+/// A Pokémon Center's café Old man stands behind a counter deeper than a cylinder reaches
+/// over, and the game gives him a box along it; the player spoke to him from inside it, as to
+/// the nurse from inside her cylinder, and P said "no path" to him and "1 south" at her counter
+/// (us_cafe). A range's own cells are where they are talked to from, facing any way; a cylinder
+/// is the range where there is one.
 #[test]
-fn test_no_prop_is_solid_until_a_drawn_person_shows_the_bodies_group() {
+fn test_someone_is_talked_to_from_inside_their_range_and_from_a_box_where_they_have_no_cylinder() {
     let bedroom = Bedroom::new();
+    prop(
+        &bedroom,
+        BODY,
+        BODY_SHAPE,
+        BODIES,
+        (46.5, 60.5),
+        &[40.0, 150.0],
+    );
+    // A cell wide and three deep, from the cell south of Meowth.
     prop(
         &bedroom,
         PROP,
         BOX,
-        BODIES,
-        (50.5, 57.5),
+        RANGES,
+        (46.5, 60.5),
         &[
-            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 52.0, 52.0, 150.0,
+            0.0,
+            0.0,
+            2.0 * C,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            25.0,
+            75.0,
+            150.0,
         ],
     );
-    let found = with_heap(&bedroom, &[(PROP, field::PROP)]);
-    let spoken = bedroom.keys(
-        &["l", "p"],
-        Some(TestWalls::walls()),
-        Some(&found),
-        None,
-        None,
+
+    let ranged = |shapes: &[i64]| -> IndexMap<(i64, i64), Option<&'static str>> {
+        let mut added: Vec<(i64, &str)> = vec![(BODY, props::PROP)];
+        added.extend(shapes.iter().map(|&shape| (shape, props::PROP)));
+        let found = with_heap(&bedroom, &added);
+        let r#where = bedroom
+            .listed(Some(rom()), Some(&found))
+            .expect("the field up");
+        let meowth: Vec<_> = r#where
+            .of("people")
+            .into_iter()
+            .filter(|item| item.source == MEOWTH)
+            .collect();
+        assert_eq!(meowth.len(), 1);
+        meowth[0].talked_from.iter().copied().collect()
+    };
+
+    let by_box = ranged(&[PROP]);
+    assert_eq!(
+        [61, 62, 63, 64].map(|z| by_box[&(46, z)]),
+        [None, None, None, Some("north")]
     );
-    assert_eq!(spoken.last().unwrap(), "3 north");
+    prop(
+        &bedroom,
+        TALK,
+        TALK_SHAPE,
+        RANGES,
+        (46.5, 60.5),
+        &[60.0, 150.0],
+    );
+    let by_cylinder = ranged(&[PROP, TALK]);
+    assert!(by_cylinder[&(46, 61)].is_none() && by_cylinder[&(46, 62)] == Some("north"));
+    assert!(!by_cylinder.contains_key(&(46, 63)));
+}
+
+/// ADR-0035: a prop is solid only in a scene the player's model is walked against. The game
+/// walks it against six of the field's collision scenes (`field.PUSHED_BACK`): a prop in one is
+/// solid with no one's body read, where until a drawn person's showed the bodies' group none
+/// was. A prop in another group, a range, a warp's line, a camera's box, walled the player in at
+/// their own door taken as solid (sun_6.ctm, 2026-09-26).
+#[test]
+fn test_a_prop_is_solid_only_in_a_scene_the_player_is_pushed_back_by() {
+    for (group, said) in [(BODIES, "1 north"), (RANGES, "3 north")] {
+        let bedroom = Bedroom::new();
+        prop(
+            &bedroom,
+            PROP,
+            BOX,
+            group,
+            (50.5, 57.5),
+            &[
+                0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 52.0, 52.0, 150.0,
+            ],
+        );
+        let found = with_heap(&bedroom, &[(PROP, props::PROP)]);
+        let spoken = bedroom.keys(
+            &["l", "p"],
+            Some(TestWalls::walls()),
+            Some(&found),
+            None,
+            None,
+        );
+        assert_eq!(spoken.last().unwrap(), said, "{group:#x}");
+    }
 }
 
 /// Outside the user's front door a box covered the cell they stood in, and P said "no path"
@@ -1667,7 +3331,7 @@ fn test_a_prop_round_the_player_s_own_cell_does_not_wall_them_in() {
         (50.5, 60.5),
         &[120.0, 150.0],
     );
-    let found = with_heap(&bedroom, &[(BODY, field::PROP), (HERE, field::PROP)]);
+    let found = with_heap(&bedroom, &[(BODY, props::PROP), (HERE, props::PROP)]);
     let spoken = bedroom.keys(
         &["l", "p"],
         Some(TestWalls::walls()),
@@ -1708,9 +3372,276 @@ fn test_facing_west_north_is_the_way_up_walks_and_the_way_is_said_so() {
             "door to Iki Town, 1 of 3, 2 south",
             "object, 2 of 3, 3 east",
             "person, 3 of 3, 4 north",
-            "3 east, 4 north, 2 west"
+            "2 west, 3 northwest, 3 northeast"
         ]
     );
+}
+
+/// One region over cell (100, 100), looking 50 degrees east of the bedroom's north while its
+/// work holds 1: up walks 50 degrees west of north there.
+struct TestCameras {
+    asked: SyncRefCell<Vec<i64>>,
+}
+
+impl CameraSource for TestCameras {
+    fn works(&self, number: i64) -> Result<Option<i64>> {
+        self.asked.borrow_mut().push(number);
+        Ok(Some(1))
+    }
+
+    fn regions(&self, _area: i64) -> Result<Option<Arc<Regions>>> {
+        Ok(Some(Arc::new(Regions {
+            views: vec![View::new(FOLLOW, 0, 0x40A8, 1, Some(50.0))],
+            circles: vec![Circle {
+                x: 100.5 * field::CELL,
+                y: 0.0,
+                z: 100.5 * field::CELL,
+                radius: 30.0,
+                region: 0,
+                inner: 0.0,
+            }],
+            triangles: vec![],
+        })))
+    }
+
+    fn default(&self, _zones: &SunZones, _zone: i64) -> Option<View> {
+        None
+    }
+}
+
+/// Under the bedroom's camera up walks north, and a leg starting under the region is said an
+/// eighth on; where no region lies and no default is known, by the camera now. The region's
+/// work is read once a press however many legs ask.
+#[test]
+fn test_the_field_says_where_the_camera_regions_turn_up_at_a_cell() {
+    let bedroom = Bedroom::new();
+    bedroom
+        .memory
+        .u32(TRANSLATOR, &[bedroom.vtables[camera::CLASS]]);
+    floats(
+        &bedroom.memory,
+        TRANSLATOR + camera::ANGLE,
+        &[std::f64::consts::PI],
+    );
+    bedroom.memory.u32(TRANSLATOR + camera::SET, &[1]);
+    let found = with_heap(&bedroom, &[(TRANSLATOR, camera::CLASS)]);
+    let cameras = Arc::new(TestCameras {
+        asked: SyncRefCell::new(Vec::new()),
+    });
+    let emu = FakeEmulator::new(served(&bedroom.memory));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+    let reader = SunFieldReader::with_furniture(
+        memory.clone(),
+        names(&memory),
+        Some(Arc::new(rom())),
+        None,
+        None,
+        SUN_LAYOUT,
+        "off",
+        IndexMap::new(),
+        IndexMap::new(),
+        None,
+        None,
+        None,
+        Some(cameras.clone() as Arc<dyn CameraSource>),
+        None,
+        Rc::new(py::time::monotonic),
+    );
+    reader.track(&found);
+    let r#where = reader.poll().unwrap().unwrap();
+    let lean_at = r#where.lean_at.expect("a lean_at");
+    assert_eq!(
+        [
+            (lean_at.0)((100, 100)).unwrap(),
+            (lean_at.0)((100, 100)).unwrap(),
+            (lean_at.0)((90, 90)).unwrap()
+        ],
+        [Some(-1), Some(-1), None]
+    );
+    assert_eq!(*cameras.asked.borrow(), [0x40A8]);
+}
+
+/// The bedroom's region, and another over no cell, with a work of its own.
+struct Two(TestCameras);
+
+impl CameraSource for Two {
+    fn works(&self, number: i64) -> Result<Option<i64>> {
+        self.0.works(number)
+    }
+
+    fn regions(&self, _area: i64) -> Result<Option<Arc<Regions>>> {
+        Ok(Some(Arc::new(Regions {
+            views: vec![
+                View::new(FOLLOW, 0, 0x40A8, 1, Some(50.0)),
+                View::new(FOLLOW, 0, 0x40B0, 1, Some(90.0)),
+            ],
+            circles: vec![Circle {
+                x: 100.5 * field::CELL,
+                y: 0.0,
+                z: 100.5 * field::CELL,
+                radius: 30.0,
+                region: 0,
+                inner: 0.0,
+            }],
+            triangles: vec![],
+        })))
+    }
+
+    fn default(&self, zones: &SunZones, zone: i64) -> Option<View> {
+        self.0.default(zones, zone)
+    }
+}
+
+/// P's thread asks where up walks at each leg's start, and reads nothing of the game: the
+/// main loop has read every work the area's regions may ask for first (`Field.lean_read`).
+#[test]
+fn test_the_main_loop_reads_every_work_the_camera_regions_ask_for_before_p_s_thread() {
+    let bedroom = Bedroom::new();
+    bedroom
+        .memory
+        .u32(TRANSLATOR, &[bedroom.vtables[camera::CLASS]]);
+    floats(
+        &bedroom.memory,
+        TRANSLATOR + camera::ANGLE,
+        &[std::f64::consts::PI],
+    );
+    bedroom.memory.u32(TRANSLATOR + camera::SET, &[1]);
+    let found = with_heap(&bedroom, &[(TRANSLATOR, camera::CLASS)]);
+    let cameras = Arc::new(Two(TestCameras {
+        asked: SyncRefCell::new(Vec::new()),
+    }));
+    let emu = FakeEmulator::new(served(&bedroom.memory));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+    let reader = SunFieldReader::with_furniture(
+        memory.clone(),
+        names(&memory),
+        Some(Arc::new(rom())),
+        None,
+        None,
+        SUN_LAYOUT,
+        "off",
+        IndexMap::new(),
+        IndexMap::new(),
+        None,
+        None,
+        None,
+        Some(cameras.clone() as Arc<dyn CameraSource>),
+        None,
+        Rc::new(py::time::monotonic),
+    );
+    reader.track(&found);
+    let r#where = reader.poll().unwrap().unwrap();
+    let (Some(lean_read), Some(lean_at)) = (r#where.lean_read, r#where.lean_at) else {
+        panic!("a lean_read and a lean_at");
+    };
+    (lean_read.0)().unwrap();
+    let mut asked = cameras.0.asked.borrow().clone();
+    asked.sort();
+    assert_eq!(asked, [0x40A8, 0x40B0]);
+    assert_eq!((lean_at.0)((100, 100)).unwrap(), Some(-1));
+    assert_eq!(cameras.0.asked.borrow().len(), 2);
+}
+
+/// The region over the player's own cell, (50, 60): `_Here(_Cameras)`, the rest its base's.
+struct Here(TestCameras);
+
+impl CameraSource for Here {
+    fn works(&self, number: i64) -> Result<Option<i64>> {
+        self.0.works(number)
+    }
+
+    fn regions(&self, _area: i64) -> Result<Option<Arc<Regions>>> {
+        Ok(Some(Arc::new(Regions {
+            views: vec![View::new(FOLLOW, 0, 0, 0, Some(50.0))],
+            circles: vec![Circle {
+                x: 50.5 * field::CELL,
+                y: 0.0,
+                z: 60.5 * field::CELL,
+                radius: 30.0,
+                region: 0,
+                inner: 0.0,
+            }],
+            triangles: vec![],
+        })))
+    }
+
+    fn default(&self, zones: &SunZones, zone: i64) -> Option<View> {
+        self.0.default(zones, zone)
+    }
+}
+
+/// Standing still, the pad follows the camera: turning away from what the region over the
+/// player says, as a scene's does, P waits for it; held still, it does not. Walking, the held
+/// key keeps its angle, and the first leg is said by where the region eases the camera to.
+#[test]
+fn test_p_waits_for_a_camera_turning_against_its_regions_and_walking_says_where_it_eases() {
+    let now = Rc::new(Cell::new(0.0));
+    let bedroom = Bedroom::new();
+    bedroom
+        .memory
+        .u32(TRANSLATOR, &[bedroom.vtables[camera::CLASS]]);
+    floats(
+        &bedroom.memory,
+        TRANSLATOR + camera::ANGLE,
+        &[std::f64::consts::PI],
+    );
+    bedroom.memory.u32(TRANSLATOR + camera::SET, &[1]);
+    let found = with_heap(&bedroom, &[(TRANSLATOR, camera::CLASS)]);
+    let emu = FakeEmulator::new(served(&bedroom.memory));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+    let clock = now.clone();
+    let reader = SunFieldReader::with_furniture(
+        memory.clone(),
+        names(&memory),
+        Some(Arc::new(rom())),
+        None,
+        None,
+        SUN_LAYOUT,
+        "off",
+        IndexMap::new(),
+        IndexMap::new(),
+        None,
+        None,
+        None,
+        Some(Arc::new(Here(TestCameras {
+            asked: SyncRefCell::new(Vec::new()),
+        }))),
+        None,
+        Rc::new(move || clock.get()),
+    );
+    reader.track(&found);
+
+    let poll = |at: f64| -> Field {
+        now.set(at);
+        update(&emu, &bedroom.memory);
+        let r#where = reader.poll().unwrap().expect("the field");
+        assert!(r#where.lean_here.is_some() && r#where.camera_settling.is_some());
+        r#where
+    };
+
+    poll(0.0);
+    let still = poll(1.0);
+    floats(
+        &bedroom.memory,
+        TRANSLATOR + camera::ANGLE,
+        &[std::f64::consts::PI - 0.2],
+    );
+    let swinging = poll(1.1);
+    let stopped = poll(1.5);
+    floats(
+        &bedroom.memory,
+        PLAYER + SUN_LAYOUT.model_place,
+        &[50.6 * field::CELL, 5.0, 60.5 * field::CELL],
+    );
+    let walking = poll(2.0);
+    let settling: Vec<bool> = [&still, &swinging, &stopped, &walking]
+        .into_iter()
+        .filter_map(|r#where| r#where.camera_settling.as_ref())
+        .map(|settling| (settling.0)().unwrap())
+        .collect();
+    assert_eq!(settling, [false, true, false, false]);
+    let here = |r#where: &Field| (r#where.lean_here.as_ref().unwrap().0)().unwrap();
+    assert_eq!((here(&still), here(&walking)), (None, Some(-1)));
 }
 
 /// Back from Kukui's catching tutorial the field builds its camera again, and until it has an
@@ -1730,11 +3661,11 @@ fn test_a_camera_given_no_angle_yet_keeps_the_compass_as_it_was() {
     bedroom.memory.u32(TRANSLATOR + camera::SET, &[1]);
     let found = with_heap(&bedroom, &[(TRANSLATOR, camera::CLASS)]);
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
     let reader = SunFieldReader::with(
         memory.clone(),
         names(&memory),
-        Some(Rc::new(rom())),
+        Some(Arc::new(rom())),
         None,
         None,
         SUN_LAYOUT,
@@ -1766,11 +3697,11 @@ fn test_the_first_angle_read_takes_the_nearest_quarter() {
     bedroom.memory.u32(TRANSLATOR + camera::SET, &[1]);
     let found = with_heap(&bedroom, &[(TRANSLATOR, camera::CLASS)]);
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
     let reader = SunFieldReader::with(
         memory.clone(),
         names(&memory),
-        Some(Rc::new(rom())),
+        Some(Arc::new(rom())),
         None,
         None,
         SUN_LAYOUT,
@@ -1786,11 +3717,11 @@ fn test_the_first_angle_read_takes_the_nearest_quarter() {
 fn test_walking_into_another_zone_of_the_area_is_not_a_warp() {
     let bedroom = Bedroom::new();
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
     let reader = SunFieldReader::with(
         memory.clone(),
         names(&memory),
-        Some(Rc::new(rom())),
+        Some(Arc::new(rom())),
         None,
         None,
         SUN_LAYOUT,
@@ -1807,6 +3738,78 @@ fn test_walking_into_another_zone_of_the_area_is_not_a_warp() {
     assert_eq!(reader.visit(), before);
 }
 
+/// X's tone for a quarter, in Sun for an eighth: the camera swung 50 degrees east, up walks
+/// northeast, and back. None as the field first comes, where X's camera looked south a moment,
+/// and none while an event holds the player, but one as it lets go with the camera turned.
+#[test]
+fn test_a_tone_as_the_way_up_walks_turns_an_eighth_but_not_as_the_field_arrives() {
+    use std::f64::consts::PI;
+    let bedroom = Bedroom::new();
+    bedroom
+        .memory
+        .u32(TRANSLATOR, &[bedroom.vtables[camera::CLASS]]);
+    floats(&bedroom.memory, TRANSLATOR + camera::ANGLE, &[PI]);
+    bedroom.memory.u32(TRANSLATOR + camera::SET, &[1]);
+    let found = with_heap(&bedroom, &[(TRANSLATOR, camera::CLASS)]);
+    let logged: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let emu = FakeEmulator::new(served(&bedroom.memory));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+    let log = logged.clone();
+    let profile = SunProfile::with(
+        memory.clone(),
+        names(&memory),
+        Rc::new(Speech::plain(bedroom.recorder.clone())),
+        Rc::new(move |line: &str| log.borrow_mut().push(line.to_string())),
+        Options {
+            zones: Some(Arc::new(rom())),
+            ..Options::default()
+        },
+    );
+    profile.track(&found).unwrap();
+    let holding = Rc::new(Cell::new(false));
+    {
+        let holding = holding.clone();
+        *profile.field.holding.borrow_mut() = Some(Rc::new(move || holding.get()));
+    }
+    let turned = PI - 50f64.to_radians();
+    for (at, angle, held) in [
+        (0.0, PI, false),
+        (0.5, turned, false),
+        (2.0, turned, false),
+        (2.5, PI, false),
+        (3.0, turned, false),
+        (3.5, 0.0, true),
+        (4.0, PI, true),
+        (4.5, 0.0, false),
+    ] {
+        profile.now.set(at);
+        holding.set(held);
+        floats(&bedroom.memory, TRANSLATOR + camera::ANGLE, &[angle]);
+        update(&emu, &bedroom.memory);
+        profile.poll_field().unwrap();
+    }
+    let tones: Vec<String> = logged
+        .borrow()
+        .iter()
+        .filter(|line| line.contains("tone"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        tones,
+        [
+            "field: tone for facing north",
+            "field: tone for facing north-east",
+            "field: tone for facing south"
+        ]
+    );
+}
+
+#[test]
+fn test_the_facing_tone_of_an_eighth_is_halfway_between_its_quarters() {
+    let tones: Vec<(f64, f64)> = [0, 1, 2, 7].into_iter().map(pad::facing_tone).collect();
+    assert_eq!(tones, [(0.5, 0.0), (0.75, 0.25), (1.0, 0.5), (0.25, 0.25)]);
+}
+
 /// The chase after Kukui's call ends on the field, Route 1's zone 0x0, and the beats over its
 /// arrival waited out a timer from the demo's start (movie1_opening.ctm, 2026-10-13).
 #[test]
@@ -1820,13 +3823,15 @@ fn test_a_beat_waiting_for_a_zone_comes_as_the_field_arrives_there() {
             demo: false,
             zones: HashSet::from([BEDROOM]),
             at: 0.0,
+            app: None,
         }],
         demo: Some(6),
         trigger: None,
         app: None,
+        since: None,
     };
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
     let profile = SunProfile::with(
         memory.clone(),
         names(&memory),
@@ -1837,7 +3842,7 @@ fn test_a_beat_waiting_for_a_zone_comes_as_the_field_arrives_there() {
                 descriptions: true,
                 ..Ui::default()
             }),
-            zones: Some(Rc::new(rom())),
+            zones: Some(Arc::new(rom())),
             scenes: vec![scene],
             said: Some(Rc::new(|message: &str| {
                 (message == "field-1").then(|| "A field.".to_string())
@@ -1871,14 +3876,14 @@ fn test_a_beat_waiting_for_a_zone_comes_as_the_field_arrives_there() {
 fn test_a_key_held_for_the_zone_to_settle_is_pressed_again_at_the_next_poll() {
     let bedroom = Bedroom::new();
     bedroom.memory.u32(MEOWTH + field::MODEL_DRAWN, &[0]);
-    let memory: Rc<dyn Memory> = bedroom.memory.clone();
+    let memory: Arc<dyn Memory> = bedroom.memory.clone();
     let profile = SunProfile::with(
         memory.clone(),
         names(&memory),
         Rc::new(Speech::plain(bedroom.recorder.clone())),
         silent(),
         Options {
-            zones: Some(Rc::new(rom())),
+            zones: Some(Arc::new(rom())),
             ..Options::default()
         },
     );
@@ -1900,14 +3905,14 @@ fn test_a_key_held_for_the_zone_to_settle_is_pressed_again_at_the_next_poll() {
 fn test_drifting_a_cell_off_the_way_is_still_walking_it() {
     let bedroom = Bedroom::new();
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
     let profile = SunProfile::with(
         memory.clone(),
         names(&memory),
         Rc::new(Speech::plain(bedroom.recorder.clone())),
         silent(),
         Options {
-            zones: Some(Rc::new(rom())),
+            zones: Some(Arc::new(rom())),
             walls: Some(TestWalls::walls()),
             ..Options::default()
         },
@@ -1943,11 +3948,11 @@ fn test_drifting_a_cell_off_the_way_is_still_walking_it() {
 fn test_the_field_is_not_up_until_the_player_is_placed_in_the_area_loaded() {
     let bedroom = Bedroom::new();
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
     let reader = SunFieldReader::with(
         memory.clone(),
         names(&memory),
-        Some(Rc::new(rom())),
+        Some(Arc::new(rom())),
         None,
         None,
         SUN_LAYOUT,
@@ -2005,11 +4010,11 @@ fn test_things_of_the_area_s_other_zones_are_kept_until_their_own_zone_has_them_
     let mut blocks = bedroom.found.pages.clone();
     blocks.insert(second, vec![0; 0x24]);
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
     let reader = SunFieldReader::with(
         memory.clone(),
         names(&memory),
-        Some(Rc::new(rom())),
+        Some(Arc::new(rom())),
         None,
         None,
         SUN_LAYOUT,
@@ -2091,6 +4096,155 @@ fn test_an_exit_of_a_zone_the_player_has_not_been_in_is_listed_from_the_rom() {
     assert_eq!(exits, [("door".to_string(), (52, 60), Some(OUTSIDE))]);
 }
 
+/// `zones_rom` with the bedroom's area in two parts side by side, as Route 1's two zones
+/// are: the living room's zone west of x 47, where Meowth stands, "Route 1 Hau'oli Outskirts",
+/// and the bedroom's east of it, "Route 1".
+fn parted(zones_rom: SunZones) -> SunZones {
+    let rect = |west: f64, east: f64| -> Vec<parts::Triangle> {
+        let (north, south) = (0.0, 100.0 * C);
+        vec![
+            ((west, north), (east, north), (east, south)),
+            ((west, north), (east, south), (west, south)),
+        ]
+    };
+    let mut rows = zones_rom.rows.clone();
+    put(
+        &mut rows,
+        LIVING_ROOM * zones::ZONE_ROW + zones::ROW_PLACE,
+        &le16(8),
+    );
+    let mut lines = vec![String::new(); 25];
+    lines[6] = "Route 1".to_string();
+    lines[8] = "Route 1".to_string();
+    lines[9] = "Hau'oli Outskirts".to_string();
+    lines[24] = "Iki Town".to_string();
+    SunZones {
+        rows,
+        text: SunText::new(IndexMap::from([(zones::PLACE_NAMES, lines)])),
+        parts: IndexMap::from([(
+            AREA,
+            AreaParts::of(IndexMap::from([
+                (LIVING_ROOM, rect(0.0, 47.0 * C)),
+                (BEDROOM, rect(47.0 * C, 100.0 * C)),
+            ])),
+        )]),
+        ..zones_rom
+    }
+}
+
+/// Hau'oli City's Shopping District listed a worker standing in the Marina (2026-12-06):
+/// outdoors each zone of an area is a part, listed alone, and the zone beside it one exit over
+/// the line, walked to at its nearest cell; who stands in the other is the guide's to find,
+/// not listed (ADR-0042).
+#[test]
+fn test_outdoors_a_zone_of_an_area_in_parts_is_listed_alone_with_a_path_into_the_next() {
+    let r#where = Bedroom::new()
+        .listed(Some(parted(rom())), None)
+        .expect("listed");
+    assert!(r#where.of("people").is_empty());
+    let mut beyond: Vec<(String, Option<i64>)> = r#where
+        .beyond
+        .iter()
+        .map(|item| (item.kind.clone(), item.home))
+        .collect();
+    beyond.sort();
+    assert_eq!(
+        beyond,
+        [
+            ("path".to_string(), Some(LIVING_ROOM)),
+            ("person".to_string(), None)
+        ]
+    );
+    let paths: Vec<_> = r#where
+        .of("exits")
+        .iter()
+        .filter(|item| item.kind == "path")
+        .map(|item| (item.zone, item.home, item.nearest((50, 60))))
+        .collect();
+    assert_eq!(paths, [(Some(LIVING_ROOM), Some(BEDROOM), (46, 60))]);
+}
+
+/// Between two of Hau'oli City's gates no walk reaches the Marina's line, and its path, which
+/// P was leading to, was "gone" once the player was through the first (sun_parts_glitch): a
+/// part's line is reached through a gate, as P's ground is.
+#[test]
+fn test_a_path_into_a_part_is_listed_where_only_a_gate_leads_to_its_line() {
+    let side = 84;
+    let mut cells = vec![1u8; side * side];
+    for z in 0..side {
+        cells[z * side + 48] = 0;
+    }
+    let fenced: Rc<dyn Walls> = Rc::new(TestWalls::new(AreaWalls::new(
+        side as i64,
+        IndexMap::from([((0, 0), cells)]),
+        None,
+        Vec::new(),
+    )));
+    let gate = Record {
+        zone: Some(LIVING_ROOM),
+        kind: 0x29,
+        code: 40,
+        crosses: vec![(49.5 * C, 0.0, 60.5 * C), (46.5 * C, 0.0, 60.5 * C)],
+        ..record(48.5 * C, 60.5 * C, None)
+    };
+    let base = parted(rom());
+    let mut area = base.areas[&AREA].clone();
+    area.things.push(vec![gate]);
+    let gated = SunZones {
+        areas: IndexMap::from([(AREA, area)]),
+        ..base.clone()
+    };
+
+    let paths = |zones_rom: SunZones| -> Vec<Option<i64>> {
+        let bedroom = Bedroom::new();
+        let emu = FakeEmulator::new(served(&bedroom.memory));
+        let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+        let reader = SunFieldReader::with(
+            memory.clone(),
+            names(&memory),
+            Some(Arc::new(zones_rom)),
+            Some(fenced.clone()),
+            None,
+            bedroom.layout,
+        );
+        reader.track(&bedroom.found);
+        let r#where = reader.poll().unwrap().expect("the player placed");
+        reader
+            .interactables(&r#where)
+            .unwrap()
+            .of("exits")
+            .iter()
+            .filter(|item| item.kind == "path")
+            .map(|item| item.zone)
+            .collect()
+    };
+
+    assert_eq!(paths(base), [], "the fence alone shuts the line off");
+    assert_eq!(paths(gated), [Some(LIVING_ROOM)]);
+}
+
+/// "path to Route 1 Hau'oli Outskirts": the place names' line after a place's is its part,
+/// which the sign shows walking in (ADR-0042).
+#[test]
+fn test_a_path_into_a_part_says_the_part_as_the_game_s_sign_does() {
+    words::r#use(Some(Rc::new(
+        Words::new(
+            ENGLISH,
+            Some(&data_path().unwrap().join("sm")),
+            IndexMap::new(),
+            Rc::new(|_line: &str| {}),
+        )
+        .unwrap(),
+    )));
+    let spoken = Bedroom::new().keys(&["l", "l", "l"], None, None, Some(parted(rom())), None);
+    assert!(
+        spoken
+            .iter()
+            .any(|text| text.starts_with("path to Route 1 Hau'oli Outskirts, ")),
+        "{spoken:?}"
+    );
+}
+
 /// The player's house is one area whose rooms are zones laid out far apart, and from the
 /// porch the other rooms' mats were listed hundreds of cells away (2026-09-27).
 #[test]
@@ -2109,9 +4263,10 @@ fn test_indoors_only_the_player_s_own_zone_is_listed() {
     }
     let indoors = SunZones {
         rows,
-        places: place_names(),
+        text: place_names(),
         areas: rom().areas,
         plaza: Default::default(),
+        parts: IndexMap::new(),
     };
     let found = found_of(
         &bedroom.found.pages,
@@ -2125,6 +4280,85 @@ fn test_indoors_only_the_player_s_own_zone_is_listed() {
     );
     let at = bedroom.listed(Some(indoors), Some(&found)).unwrap();
     assert!(at.of("exits").is_empty());
+}
+
+/// `zones_rom` with the bedroom's and the living room's zones of `kind`.
+fn kinded(zones_rom: SunZones, kind: i64) -> SunZones {
+    let mut rows = zones_rom.rows.clone();
+    for zone in [BEDROOM, LIVING_ROOM] {
+        put(
+            &mut rows,
+            zone * zones::ZONE_ROW + zones::ROW_KIND,
+            &le16(kind),
+        );
+    }
+    SunZones { rows, ..zones_rom }
+}
+
+/// Brooklet Hill is two zones of a trail, kind 2, whose line the player walks over: Lana,
+/// gone up the trail into the second, was listed nowhere and nothing led there
+/// (sun_brooklet_hill_1). A cave's area in parts is one ground as an outdoor one is; indoors,
+/// the player's own zone is still the map.
+#[test]
+fn test_a_cave_whose_zones_meet_is_listed_a_part_at_a_time_as_outdoors() {
+    let r#where = Bedroom::new()
+        .listed(Some(kinded(parted(rom()), zones::ENCLOSED)), None)
+        .expect("listed");
+    assert!(r#where.of("people").is_empty());
+    let mut beyond: Vec<(String, Option<i64>)> = r#where
+        .beyond
+        .iter()
+        .map(|item| (item.kind.clone(), item.home))
+        .collect();
+    beyond.sort();
+    assert_eq!(
+        beyond,
+        [
+            ("path".to_string(), Some(LIVING_ROOM)),
+            ("person".to_string(), None)
+        ]
+    );
+    let paths: Vec<_> = r#where
+        .of("exits")
+        .iter()
+        .filter(|item| item.kind == "path")
+        .map(|item| (item.zone, item.home))
+        .collect();
+    assert_eq!(paths, [(Some(LIVING_ROOM), Some(BEDROOM))]);
+    let indoors = Bedroom::new()
+        .listed(Some(kinded(parted(rom()), zones::INDOORS)), None)
+        .expect("listed");
+    assert!(indoors.of("exits").iter().all(|item| item.kind != "path"));
+    assert!(indoors.beyond.is_empty());
+}
+
+/// "path" alone was said of the way into Brooklet Hill's Totem's Den, a part of the place's
+/// own, where outdoors a part is said (sun_brooklet_hill_finale).
+#[test]
+fn test_a_path_into_a_cave_s_part_says_it_and_one_into_a_room_does_not() {
+    let base = kinded(parted(rom()), zones::ENCLOSED);
+    assert!(base.named_apart(LIVING_ROOM).unwrap());
+    assert!(
+        !kinded(base.clone(), zones::INDOORS)
+            .named_apart(LIVING_ROOM)
+            .unwrap()
+    );
+    words::r#use(Some(Rc::new(
+        Words::new(
+            ENGLISH,
+            Some(&data_path().unwrap().join("sm")),
+            IndexMap::new(),
+            Rc::new(|_line: &str| {}),
+        )
+        .unwrap(),
+    )));
+    let spoken = Bedroom::new().keys(&["l", "l", "l"], None, None, Some(base), None);
+    assert!(
+        spoken
+            .iter()
+            .any(|text| text.starts_with("path to Route 1 Hau'oli Outskirts, ")),
+        "{spoken:?}"
+    );
 }
 
 /// Route 1's zones have place lines of their own, both "Route 1", and it was said at every
@@ -2143,21 +4377,20 @@ fn test_walking_between_two_zones_of_one_name_says_it_once() {
     lines[7] = "Route 1".to_string();
     let named = SunZones {
         rows,
-        places: SunText {
-            files: IndexMap::from([(zones::PLACE_NAMES, lines)]),
-        },
+        text: SunText::new(IndexMap::from([(zones::PLACE_NAMES, lines)])),
         areas: rom().areas,
         plaza: Default::default(),
+        parts: IndexMap::new(),
     };
     let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(connect(&emu)));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
     let profile = SunProfile::with(
         memory.clone(),
         names(&memory),
         Rc::new(Speech::plain(bedroom.recorder.clone())),
         silent(),
         Options {
-            zones: Some(Rc::new(named)),
+            zones: Some(Arc::new(named)),
             ..Options::default()
         },
     );
@@ -2198,4 +4431,52 @@ fn test_adjacent_records_to_one_destination_are_one_exit() {
         (grouped[0].cell, grouped[0].size, grouped[0].source),
         ((10, 10), (2, 1), 1)
     );
+}
+
+/// The player's model holds 5 at +0x2c on Tauros, 13 on Mudsdale and 1 on foot, and the
+/// ride's body is 100 round where the walker's is 37 (sun_tauros_charge, spikes 339 and 340;
+/// sun_mudsdale_gallop, spike 346): riding, the way is
+/// found with a lattice of that body beside the walker's, and on foot with none. The ride
+/// stops 63 further from a thing than a walker stands, two cells at the most, and has arrived
+/// there (`Ground.stands_off`).
+#[test]
+fn test_a_player_on_tauros_or_mudsdale_is_searched_for_with_the_ride_s_body() {
+    let bedroom = Bedroom::new();
+    let emu = FakeEmulator::new(served(&bedroom.memory));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+    let reader = SunFieldReader::with(
+        memory.clone(),
+        names(&memory),
+        Some(Arc::new(rom())),
+        Some(TestWalls::walls()),
+        None,
+        bedroom.layout,
+    );
+    reader.track(&bedroom.found);
+
+    let rider = || -> (Option<f64>, i64) {
+        let r#where = reader.poll().unwrap().expect("the player placed");
+        let ground = reader
+            .ground(&reader.interactables(&r#where).unwrap())
+            .unwrap();
+        let search = ground.search.clone().expect("Sun's own search");
+        let search = (&*search as &dyn Any)
+            .downcast_ref::<lattice::Search>()
+            .expect("Sun's lattice");
+        (
+            search.rider().map(|ridden| ridden.walls.radius),
+            ground.stands_off,
+        )
+    };
+
+    assert_eq!(rider(), (None, 0));
+    bedroom.memory.u32(PLAYER + field::MODEL_RIDE, &[5]);
+    update(&emu, &bedroom.memory);
+    assert_eq!(rider(), (Some(100.0), 2));
+    bedroom.memory.u32(PLAYER + field::MODEL_RIDE, &[13]);
+    update(&emu, &bedroom.memory);
+    assert_eq!(rider(), (Some(100.0), 2));
+    bedroom.memory.u32(PLAYER + field::MODEL_RIDE, &[1]);
+    update(&emu, &bedroom.memory);
+    assert_eq!(rider(), (None, 0));
 }

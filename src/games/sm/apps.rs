@@ -15,7 +15,7 @@
 //! process  +0x00 vtable    +0x1c -> the manager
 //! ```
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::core::binary::u32;
 use crate::core::memory::Memory;
@@ -53,10 +53,18 @@ pub fn numbers(running: &str) -> Option<i64> {
     }
 }
 
+/// The battle's app: the moment a trainer's tray is looked for from. A screen's own app is its
+/// module's: `box.PROCESS`, `summary.PROCESS`, `party.PROCESS`, `lists.DEX`.
+pub const BATTLE: &str = "N3btl10BattleProcE";
+/// Kukui's catching tutorial on Route 1, a battle the game plays itself, not as `BATTLE`.
+pub const CAPTURE_TUTORIAL: &str = "N3app7capture19CaptureTutorialProcE";
+/// The options, which retype a setting's description at each turn of its value.
+pub const OPTIONS: &str = "N3app6config10ConfigProcE";
+
 /// Tracks the process manager and says when another process has started.
 pub struct RunningApp {
-    memory: Rc<dyn Memory>,
-    names: Rc<ClassNames>,
+    memory: Arc<dyn Memory>,
+    names: Arc<ClassNames>,
     manager: Option<i64>,
     /// Where the manager pointed when a process was last seen starting.
     pointer: Option<i64>,
@@ -67,7 +75,7 @@ pub struct RunningApp {
 }
 
 impl RunningApp {
-    pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>) -> Self {
+    pub fn new(memory: Arc<dyn Memory>, names: Arc<ClassNames>) -> Self {
         RunningApp {
             memory,
             names,

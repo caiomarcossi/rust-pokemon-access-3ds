@@ -1,7 +1,9 @@
 //! The Bag's cursor source in Sun and Ultra Sun: the item and pocket its frame has chosen
-//! (`sm.bag`).
+//! (`sm.screens.bag`).
 
+use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -9,9 +11,9 @@ use super::fake_memory::{CODE, FakeClasses, FakeMemory};
 use crate::core::rtti::ClassNames;
 use crate::games::common::cursors::shared::{CursorItem, CursorPoll};
 use crate::games::common::screen::ScreenText;
-use crate::games::sm::profile::{BagWords, bag_items};
-use crate::games::sm::text::SunText;
-use crate::games::sm::{SUN_LAYOUT, ULTRA_LAYOUT, VersionLayout, bag, shop};
+use crate::games::sm::rom::text::SunText;
+use crate::games::sm::screens::{bag, shop};
+use crate::games::sm::{SUN_LAYOUT, ULTRA_LAYOUT, VersionLayout};
 
 const PROCESS: i64 = 0x33F68198;
 const FRAME: i64 = 0x300004E4;
@@ -25,6 +27,9 @@ const POCKETS: [&str; 7] = [
     "Key Items",
     "Free Space",
 ];
+
+/// The layout of the Bag's list, its rows' root.
+const LIST: i64 = 0x309AC1A4;
 
 fn items() -> Vec<String> {
     let mut items: Vec<String> = vec![String::new(); 23];
@@ -43,7 +48,10 @@ pub(crate) fn cursors(words: &[&str]) -> CursorPoll {
             words
                 .iter()
                 .enumerate()
-                .map(|(i, word)| ScreenText::new(0x3000 + i as i64, *word, false))
+                .map(|(i, word)| ScreenText {
+                    root: LIST,
+                    ..ScreenText::new(0x3000 + i as i64, *word, false)
+                })
                 .collect(),
             false,
         )]
@@ -58,6 +66,11 @@ fn chosen(name: &str) -> IndexMap<i64, String> {
     IndexMap::from([(CURSOR, name.to_string())])
 }
 
+/// The Bag's rows with nothing of a Bag said yet.
+fn sources() -> bag::BagRows {
+    bag::BagRows::new()
+}
+
 fn names_as_it_turns(layout: &VersionLayout) {
     // Potion in Medicine, then Poké Ball in Items: the item for the cursor whose words name it,
     // the pocket said once as it turns. Sun numbers Medicine 0, Ultra Sun 1.
@@ -65,25 +78,23 @@ fn names_as_it_turns(layout: &VersionLayout) {
     let memory = FakeMemory::new();
     let classes = FakeClasses::new(memory.clone());
     memory.u32(PROCESS, &[classes.add(bag::PROCESS)]);
-    let (frame_at, item_at, pocket_at) = layout.bag_frame.unwrap_or((0, 0, 0));
+    let (frame_at, item_at, pocket_at) = layout.bag_frame;
     memory.u32(PROCESS + frame_at, &[FRAME]);
     memory.u32(FRAME, &[classes.add(bag::FRAME)]);
     let chose = |item: i64, pocket: i64| {
         memory.u16(FRAME + item_at, item);
         memory.u32(FRAME + pocket_at, &[pocket]);
     };
-    let text = SunText {
-        files: IndexMap::from([
-            (shop::ITEM_NAMES, items()),
-            (
-                bag::POCKET_NAMES,
-                POCKETS.iter().map(|p| p.to_string()).collect(),
-            ),
-        ]),
-    };
+    let text = SunText::new(IndexMap::from([
+        (shop::ITEM_NAMES, items()),
+        (
+            bag::POCKET_NAMES,
+            POCKETS.iter().map(|p| p.to_string()).collect(),
+        ),
+    ]));
     let mut source = bag::BagSource::new(
         memory.clone(),
-        Rc::new(ClassNames::new(memory.clone(), CODE)),
+        Arc::new(ClassNames::new(memory.clone(), CODE)),
         Some(Rc::new(text)),
         shop::ITEM_NAMES,
         Rc::new(|| Some(PROCESS)),
@@ -143,25 +154,23 @@ fn test_the_frame_s_choice_is_read_as_the_poll_comes_to_it() {
     let (fetched, now) = (FakeMemory::new(), FakeMemory::new());
     let classes = FakeClasses::new(fetched.clone());
     fetched.u32(PROCESS, &[classes.add(bag::PROCESS)]);
-    let (frame_at, item_at, pocket_at) = ULTRA_LAYOUT.bag_frame.unwrap_or((0, 0, 0));
+    let (frame_at, item_at, pocket_at) = ULTRA_LAYOUT.bag_frame;
     fetched.u32(PROCESS + frame_at, &[FRAME]);
     fetched.u32(FRAME, &[classes.add(bag::FRAME)]);
     for (memory, (item, pocket)) in [(&fetched, (17, 1)), (&now, (4, 2))] {
         memory.u16(FRAME + item_at, item);
         memory.u32(FRAME + pocket_at, &[pocket]);
     }
-    let text = SunText {
-        files: IndexMap::from([
-            (shop::ITEM_NAMES, items()),
-            (
-                bag::POCKET_NAMES,
-                POCKETS.iter().map(|p| p.to_string()).collect(),
-            ),
-        ]),
-    };
+    let text = SunText::new(IndexMap::from([
+        (shop::ITEM_NAMES, items()),
+        (
+            bag::POCKET_NAMES,
+            POCKETS.iter().map(|p| p.to_string()).collect(),
+        ),
+    ]));
     let mut source = bag::BagSource::new(
         fetched.clone(),
-        Rc::new(ClassNames::new(fetched.clone(), CODE)),
+        Arc::new(ClassNames::new(fetched.clone(), CODE)),
         Some(Rc::new(text)),
         shop::ITEM_NAMES,
         Rc::new(|| Some(PROCESS)),
@@ -177,16 +186,16 @@ fn test_the_frame_s_choice_is_read_as_the_poll_comes_to_it() {
 }
 
 /// us_party's pocket turns read "Poké Ball, Work Up" and "Oran Berry, Work Up" a poll, the
-/// frame on TM01 as its row says "Work Up"; us_bag moved a Potion carried with Y, "Potion" again. Python makes a `SunProfile` with nothing but
-/// its `_bag_words`: here the function it calls, given a `_bag_words` of its own.
+/// frame on TM01 as its row says "Work Up"; us_bag moved a Potion carried with Y, "Potion"
+/// again.
 #[test]
 fn test_a_pocket_s_slide_says_no_two_items_and_a_carried_item_is_said_as_it_moves() {
-    let mut bag_words = BagWords::new();
+    let mut reader = sources();
     let mut said = |polls: &[(&str, &[&str])]| -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for (name, words) in polls {
             let items = cursors(words).items;
-            let found = bag_items(&mut bag_words, items, &chosen(name));
+            let found = reader.items(items, &chosen(name), &HashSet::new());
             out.extend(found.iter().map(|each| {
                 each.pieces
                     .iter()
@@ -226,13 +235,13 @@ fn test_a_pocket_s_slide_says_no_two_items_and_a_carried_item_is_said_as_it_move
     );
 }
 
-/// What `bag_items` says over the polls, each the frame's name and the cursor's words, from a
-/// `_bag_words` of its own.
+/// What `BagRows.items` says over the polls, each the frame's name and the cursor's words, from
+/// a `sources` of its own.
 fn bag_said(polls: &[(&str, &[&str])]) -> Vec<String> {
-    let mut bag_words = BagWords::new();
+    let mut reader = sources();
     let mut out: Vec<String> = Vec::new();
     for (name, words) in polls {
-        let found = bag_items(&mut bag_words, cursors(words).items, &chosen(name));
+        let found = reader.items(cursors(words).items, &chosen(name), &HashSet::new());
         out.extend(found.iter().map(|each| {
             each.pieces
                 .iter()
@@ -271,6 +280,31 @@ fn test_a_row_caught_with_the_last_name_cut_waits_for_its_words() {
     );
 }
 
+/// sun_bag: Awakening dropped between Antidote and Paralyze Heal, the row under the cursor
+/// "Potion" for most of a second, the frame on Awakening; a TM's row, its move, still says
+/// the move.
+#[test]
+fn test_a_drop_says_the_item_dropped_where_the_row_names_another() {
+    assert_eq!(
+        bag_said(&[
+            ("Awakening", &["Awakening"]),
+            ("Awakening", &["Potion"]),
+            ("Awakening", &["Potion"]),
+            ("Antidote", &["Antidote"]),
+            ("TM01", &["Work Up"]),
+            ("TM01", &["Work Up"]),
+        ]),
+        [
+            "Awakening",
+            "Awakening",
+            "Awakening",
+            "Antidote",
+            "Work Up",
+            "Work Up"
+        ]
+    );
+}
+
 /// us_bag's Give: the frame's plates, their cursor from 6 to 0 to 1 as the keys choose, the
 /// party from their IntermediateData's PokeParty; in a battle, its party's own PokemonParams.
 #[test]
@@ -279,10 +313,7 @@ fn test_the_plate_chosen_is_its_partys_while_the_keys_choose() {
     let classes = FakeClasses::new(memory.clone());
     let (plates, data, party, params) = (0x303D2FFC, 0x32DE33FC, 0x33F7F9B8, 0x30500000);
     memory.u32(PROCESS, &[classes.add(bag::PROCESS)]);
-    memory.u32(
-        PROCESS + ULTRA_LAYOUT.bag_frame.unwrap_or((0, 0, 0)).0,
-        &[FRAME],
-    );
+    memory.u32(PROCESS + ULTRA_LAYOUT.bag_frame.0, &[FRAME]);
     memory.u32(FRAME, &[classes.add(bag::FRAME)]);
     memory.u32(FRAME + bag::PLATES, &[plates]);
     memory.u32(plates, &[classes.add(bag::PLATES_CLASS)]);
@@ -292,18 +323,16 @@ fn test_the_plate_chosen_is_its_partys_while_the_keys_choose() {
         party,
         &(0..6).map(|i| params + 0x100 * i).collect::<Vec<_>>(),
     );
-    let text = SunText {
-        files: IndexMap::from([
-            (shop::ITEM_NAMES, items()),
-            (
-                bag::POCKET_NAMES,
-                POCKETS.iter().map(|p| p.to_string()).collect(),
-            ),
-        ]),
-    };
+    let text = SunText::new(IndexMap::from([
+        (shop::ITEM_NAMES, items()),
+        (
+            bag::POCKET_NAMES,
+            POCKETS.iter().map(|p| p.to_string()).collect(),
+        ),
+    ]));
     let mut source = bag::BagSource::new(
         memory.clone(),
-        Rc::new(ClassNames::new(memory.clone(), CODE)),
+        Arc::new(ClassNames::new(memory.clone(), CODE)),
         Some(Rc::new(text)),
         shop::ITEM_NAMES,
         Rc::new(|| Some(PROCESS)),
@@ -326,4 +355,48 @@ fn test_the_plate_chosen_is_its_partys_while_the_keys_choose() {
     battle.extend((0..6).map(|i| params + 0x10 * i));
     memory.u32(data, &battle);
     assert_eq!(chosen(2, true), Some((plates, 2, params + 0x20)));
+}
+
+/// sun_battle_and_z_moves: the pocket turned with the cursor on its fourth row, Super
+/// Potion, to a pocket whose fourth is Awakening, nine letters, and the row read "Super Pot",
+/// "Antidote" the poll after. A battle's Bag names no item, so the row waits on its own last
+/// words; a name that is all there, and only looks cut, is said a poll late.
+#[test]
+fn test_a_battle_s_bag_s_row_caught_half_written_waits_a_poll() {
+    // Python's `rows` defaults to `{LIST}`.
+    let said = |polls: &[&[&str]], rows: &HashSet<i64>| -> Vec<String> {
+        let mut reader = sources();
+        let mut out: Vec<String> = Vec::new();
+        for words in polls {
+            for each in reader.items(cursors(words).items, &IndexMap::new(), rows) {
+                out.push(
+                    each.pieces
+                        .iter()
+                        .map(|p| p.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
+        }
+        out
+    };
+    let list = HashSet::from([LIST]);
+
+    assert_eq!(
+        said(&[&["Super Potion"], &["Super Pot"], &["Antidote"]], &list),
+        ["Super Potion", "Antidote"]
+    );
+    assert_eq!(
+        said(&[&["Super Potion"], &["Super Pot"], &[], &[]], &list),
+        ["Super Potion", "Super Pot"]
+    );
+    assert_eq!(
+        said(&[&["Potion"], &["Super Potion"], &["Potion"]], &list),
+        ["Potion", "Super Potion", "Potion"]
+    );
+    // Another screen's cursor, or the field's Bag before it names its item, waits for nothing.
+    assert_eq!(
+        said(&[&["Super Potion"], &["Super Pot"]], &HashSet::new()),
+        ["Super Potion", "Super Pot"]
+    );
 }

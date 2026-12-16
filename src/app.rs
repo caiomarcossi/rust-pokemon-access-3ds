@@ -31,6 +31,7 @@ use crate::core::heaps::Block;
 use crate::core::keys::Hotkeys;
 use crate::core::loudness::Loudness;
 use crate::core::memory::{self, Memory};
+use crate::core::names::merge_all;
 use crate::core::rpc::{Process, Rpc};
 use crate::core::rtti::demangle;
 use crate::core::snapshot::{self, PAGE};
@@ -267,6 +268,10 @@ pub const SLOW_REPLY: f64 = 0.001;
 /// The longest the work that can wait is put off for, so an emulator slow all the time is read
 /// as it was before.
 pub const PATIENCE: f64 = 1.5;
+/// How long Python lets a thread run before handing over to another waiting for it, in a
+/// player's run: 5 ms unasked (`sys.setswitchinterval`). Rust's threads run side by side, with no
+/// lock to hand over, so it is kept and set nowhere.
+pub const SWITCH_SECONDS: f64 = 0.0005;
 /// Said once as pa3ds starts without `<pa3ds>/data` beside it, as when only `pa3ds.exe` was copied
 /// somewhere: pa3ds runs on, but every word of its own, the shipped names and the scenes are gone.
 pub const MISSING_DATA: &str = "pa3ds data folder not found";
@@ -279,12 +284,12 @@ pub const MISSING_DATA: &str = "pa3ds data folder not found";
 /// ones (sun_10.ctm, 2026-09-27). Afterwards the same reads take a hundredth of a millisecond.
 /// Dialogue is polled all the same.
 pub struct Busy {
-    rpc: Rc<dyn Rpc>,
+    rpc: Arc<dyn Rpc>,
     since: Cell<Option<f64>>,
 }
 
 impl Busy {
-    pub fn new(rpc: Rc<dyn Rpc>) -> Self {
+    pub fn new(rpc: Arc<dyn Rpc>) -> Self {
         Busy {
             rpc,
             since: Cell::new(None),
@@ -472,7 +477,7 @@ impl Faults {
 /// Announce what the game shows until `until()` is true, from one game to the next: a game the
 /// emulator loses — closed, or another emulator started in its place — is waited for again.
 pub fn run(
-    rpc: Rc<dyn Rpc>,
+    rpc: Arc<dyn Rpc>,
     speech: Rc<Speech>,
     settings: Settings,
     until: &dyn Fn() -> bool,
@@ -485,7 +490,7 @@ pub fn run(
 /// reader the catalog's profile builds.
 pub type Start<'a> = &'a dyn Fn(
     catalog::Running,
-    Rc<dyn Rpc>,
+    Arc<dyn Rpc>,
     Rc<Speech>,
     (i64, i64),
     Setup,
@@ -509,7 +514,7 @@ thread_local! {
 
 /// `run`, with the game started by `start`.
 pub fn run_with(
-    rpc: Rc<dyn Rpc>,
+    rpc: Arc<dyn Rpc>,
     speech: Rc<Speech>,
     settings: Settings,
     until: &dyn Fn() -> bool,
@@ -527,6 +532,11 @@ pub fn run_with(
             crate::py::path_str(&data)
         ));
         speech.say(MISSING_DATA, Category::Warning);
+    }
+    if let Some(home) = &settings.names_home {
+        for joined in merge_all(home)? {
+            log(&joined);
+        }
     }
     let mut language = settings.language.clone();
     loop {
@@ -620,7 +630,7 @@ fn raise(result: Result<()>) {
 /// for a game read again in its own language.
 #[allow(clippy::too_many_arguments)]
 fn session(
-    rpc: Rc<dyn Rpc>,
+    rpc: Arc<dyn Rpc>,
     speech: Rc<Speech>,
     settings: &Settings,
     until: &dyn Fn() -> bool,
@@ -678,6 +688,15 @@ fn session(
             feedback_sounds: 0.0,
         }
     };
+    // Python sets `sys.setswitchinterval(SWITCH_SECONDS)` here where its `threaded`, keys taken
+    // and `search_in_background` on: P searches on a thread of its own (`Guide.seek`), and every
+    // reply from the emulator the poll waited for waited again for the thread to give Python
+    // back, 5 ms each time unasked: a reply from another process took 16 ms, a poll of 50 most of
+    // a second, and pa3ds said nothing until P had found its way. Given back at once (anything
+    // under 1 ms on Windows), a poll took its 4 ms and the search 5% longer (Hau'oli City's way
+    // to the ferry terminal, 3.1 s). Rust's threads share no such lock, so there is nothing to
+    // set.
+
     // `max(...)` of the four, keeping the first of equals as Python's does.
     let loudest = [audio.footsteps, audio.ticks, audio.feedback_sounds]
         .into_iter()
@@ -709,6 +728,7 @@ fn session(
             names_home: settings.names_home.clone(),
             census: settings.census,
             ways: settings.ways.clone(),
+            played: settings.keys.is_some(),
             rom: settings.rom.clone(),
             emulator: settings.emulator.clone(),
             sweep_chunk: settings.sweep_chunk,
@@ -1004,7 +1024,7 @@ fn session(
                     if !missed.is_empty() {
                         log(&format!(
                             "sweep: found as the heaps did not, {}",
-                            most_common(&missed)
+                            crate::py::most_common(&missed)
                                 .iter()
                                 .map(|(name, count)| format!("{count} {}", demangle(name)))
                                 .collect::<Vec<_>>()
@@ -1101,18 +1121,6 @@ fn session(
         time::sleep_ending_tick(if left > 0.0 { left } else { 0.0 });
     }
     Ok(Ended::Gone(false))
-}
-
-/// `Counter(names).most_common()`: each name with how often it came, most first, a tie in the
-/// order the names first came.
-pub(crate) fn most_common(names: &[&String]) -> Vec<(String, i64)> {
-    let mut counts: IndexMap<String, i64> = IndexMap::new();
-    for &name in names {
-        *counts.entry(name.clone()).or_insert(0) += 1;
-    }
-    let mut counted: Vec<(String, i64)> = counts.into_iter().collect();
-    crate::py::sort_by_lt(&mut counted, |a, b| a.1 > b.1);
-    counted
 }
 
 /// Whether the game is still the one the emulator has selected, or None while it does not

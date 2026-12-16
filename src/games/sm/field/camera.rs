@@ -19,7 +19,8 @@
 //! everything around them, and the ground P walks. A camera between two quarters walks the player a
 //! little off each leg, and a player who leaves the way is given a new one. A camera swinging about
 //! a quarter's edge would turn the whole compass back and forth with it, so the compass keeps its
-//! quarter until the camera looks `HYSTERESIS` degrees past the edge (2026-09-27).
+//! quarter until the camera looks `pad.HYSTERESIS` degrees past the edge (`pad.quarter`,
+//! 2026-09-27).
 
 use crate::games::common::field::pad::QUARTERS;
 use crate::py;
@@ -52,7 +53,7 @@ pub fn unturned(cell: Cell, turn: i64) -> Cell {
     turned(cell, -turn)
 }
 
-/// A box of cells, its first cell and its size, turned: its first cell is its north-west
+/// A box of cells, its first cell and its size, turned: its first cell is its northwest
 /// one again.
 pub fn turned_box(first: Cell, size: (i64, i64), turn: i64) -> (Cell, (i64, i64)) {
     let a = turned(first, turn);

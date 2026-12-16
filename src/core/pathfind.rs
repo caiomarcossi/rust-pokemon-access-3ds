@@ -16,6 +16,7 @@
 //! does, and a leg a word to say it by: "Surf 12 south".
 //!
 //! Bound by:
+//! - ADR-0013: a bearing's two ways a comma apart only under `pauses` (`pausing`).
 //! - ADR-0024: a turn costs as much as a step, and of ways as cheap the one whose legs run longest
 //!   first is said.
 //! - ADR-0042: of ways as cheap, the one crossing fewest zones comes first (`fewest`).
@@ -25,13 +26,16 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use indexmap::IndexMap;
 
 use crate::core::words::{own, said};
 use crate::games::common::field::climb::Held;
+use crate::games::common::field::ride::DISMOUNT;
 use crate::games::common::field::things::{TELEPORTER, kind_said};
-use crate::py::{self, Error, Result};
+use crate::py::{self, Error, Kind, Result};
 
 pub type Cell = (i64, i64);
 
@@ -52,6 +56,16 @@ pub const DIAGONALS: [(&str, Cell); 4] = [
     ("south-east", (1, 1)),
     ("south-west", (-1, 1)),
     ("north-west", (-1, -1)),
+];
+pub const WAYS: [(&str, Cell); 8] = [
+    STEPS[0],
+    STEPS[1],
+    STEPS[2],
+    STEPS[3],
+    DIAGONALS[0],
+    DIAGONALS[1],
+    DIAGONALS[2],
+    DIAGONALS[3],
 ];
 /// Clockwise, a quarter turn apart.
 pub const COMPASS: [&str; 4] = [NORTH, EAST, SOUTH, WEST];
@@ -144,6 +158,9 @@ pub struct Leg {
     pub end: i64,
     /// What the leg is walked with, said before it: "Surf". "" on foot.
     pub how: String,
+    /// The eighths past its quarter the pad's up will walk where the leg starts, as Sun's camera
+    /// regions give it, which the leg is said by (`way`); None, by the camera now.
+    pub lean: Option<i64>,
     /// The handholds climbed in place before and after it, where it is the climbing walls'
     /// subclass `Held`: None for a plain `Leg`. A field here, as Python's `isinstance(leg, Held)`
     /// is `held.is_some()`, so a list of legs can hold both.
@@ -151,12 +168,23 @@ pub struct Leg {
     /// Whether it is the vines' subclass `Vined`, the step that grabs a vine and its ride:
     /// Python's `isinstance(leg, Vined)`.
     pub vined: bool,
+    /// Whether it is the pasture's subclass `GotOff`, getting off the ridden Pokémon as a leg of
+    /// its own, "dismount": B puts the player beside it, and they walk on from there.
+    pub got_off: bool,
+    /// Whether it is Sun's lattice's subclass `Afoot` (`sm.field.lattice`), the first leg walked
+    /// once a ride is left, got off where the player stands: "dismount, 5 north". Python's
+    /// `isinstance(leg, Afoot)`.
+    pub afoot: bool,
     /// Whether it is the teleporters' subclass `Teleported`: Python's `isinstance(leg,
     /// Teleported)`. A teleport, the step from a teleporter to where it puts the player, as a leg
     /// of its own: "6 north, teleporter, 2 east". Nothing is said as the player stands on the
     /// teleporter: the game is moving them, and the leg after it is said where it puts them
     /// (spike 258).
     pub teleported: bool,
+    /// Where it is the crossings' subclass `Crossed`, a crossing as a leg of its own, its
+    /// `faced`: whether the leg before it walks the way to face it (`cross`). None for any other
+    /// leg: Python's `isinstance(leg, Crossed)` is `crossed.is_some()`.
+    pub crossed: Option<bool>,
 }
 
 impl Leg {
@@ -167,9 +195,13 @@ impl Leg {
             steps,
             end,
             how: String::new(),
+            lean: None,
             held: None,
             vined: false,
+            got_off: false,
+            afoot: false,
             teleported: false,
+            crossed: None,
         }
     }
 
@@ -201,15 +233,45 @@ impl fmt::Display for Leg {
                 own(
                     "p-vine",
                     &[
-                        ("way", &way(self.direction)),
+                        ("way", &way_with(self.direction, self.lean)),
                         ("how", &said("how", &self.how)),
                     ]
                 )
             );
         }
+        if self.got_off {
+            // `GotOff.__str__`.
+            return write!(f, "{}", said("how", &self.how));
+        }
+        if self.afoot {
+            // `Afoot.__str__`: the plain leg's words after "dismount". The game names no such
+            // thing.
+            let plain = Leg {
+                afoot: false,
+                ..self.clone()
+            };
+            return write!(f, "{}, {plain}", said("how", DISMOUNT));
+        }
         if self.teleported {
             // `Teleported.__str__`.
             return write!(f, "{}", kind_said(TELEPORTER));
+        }
+        if let Some(faced) = self.crossed {
+            // `Crossed.__str__`.
+            if faced || self.direction.is_empty() {
+                return write!(f, "{}", self.how);
+            }
+            return write!(
+                f,
+                "{}",
+                own(
+                    "p-face",
+                    &[
+                        ("way", &way_with(self.direction, self.lean)),
+                        ("then", &self.how)
+                    ]
+                )
+            );
         }
         if !self.how.is_empty() {
             return write!(
@@ -220,7 +282,7 @@ impl fmt::Display for Leg {
                     &[
                         ("how", &said("how", &self.how)),
                         ("steps", &self.steps),
-                        ("way", &way(self.direction)),
+                        ("way", &way_with(self.direction, self.lean)),
                     ],
                 )
             );
@@ -230,7 +292,10 @@ impl fmt::Display for Leg {
             "{}",
             own(
                 "steps",
-                &[("count", &self.steps), ("way", &way(self.direction))]
+                &[
+                    ("count", &self.steps),
+                    ("way", &way_with(self.direction, self.lean))
+                ]
             )
         )
     }
@@ -250,11 +315,19 @@ fn slant(step: Cell) -> Option<&'static str> {
 /// has turned, the floor they walk on.
 pub type State = Vec<i64>;
 
+/// A `Move` of Sun's lattice as a step holds it, `(key, leg, along, afoot)`: the lattice is a
+/// game's, which this module does not import (ADR-0006's order).
+pub type Moved = (i64, i64, f64, bool);
+
 /// One cell of a way, with the state the player is in there (`State`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
     pub cell: Cell,
     pub state: State,
+    /// Python's `state[0]` where it is a `Move` of Sun's lattice (`sm.field.lattice.Search`), which
+    /// a state of ints cannot hold: there `state` is one entry, as Python's `(move,)` is, and
+    /// the move is here. None for every way a search over cells finds.
+    pub moved: Option<Moved>,
 }
 
 /// Where a search stands: a cell, the way the player came into it ("" at the start), and their
@@ -262,6 +335,83 @@ pub struct Step {
 type Node<'a> = (Cell, &'a str, State);
 /// Where every goal leads once facing its way is paid for.
 const ARRIVED: Node<'static> = ((0, 0), "arrived", Vec::new());
+
+/// `threading.Event`: a flag one thread sets and others look at, or wait on.
+#[derive(Default)]
+pub struct Event {
+    set: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Event {
+    pub fn new() -> Self {
+        Event::default()
+    }
+
+    pub fn set(&self) {
+        *self.set.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_all();
+    }
+
+    pub fn is_set(&self) -> bool {
+        *self.set.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait up to `timeout` seconds; whether the flag is set.
+    pub fn wait(&self, timeout: f64) -> bool {
+        let set = self.set.lock().unwrap_or_else(PoisonError::into_inner);
+        let (set, _) = self
+            .changed
+            .wait_timeout_while(set, Duration::from_secs_f64(timeout), |set| !*set)
+            .unwrap_or_else(PoisonError::into_inner);
+        *set
+    }
+}
+
+thread_local! {
+    /// `_stops.flag`: this thread's searches are given up once it is set (`stopping`).
+    static STOPS: RefCell<Option<Arc<dyn Stop>>> = const { RefCell::new(None) };
+}
+
+/// What gives up a thread's searches once it is set (`stopping`): a `threading.Event`.
+pub trait Stop: Send + Sync {
+    fn is_set(&self) -> bool;
+}
+
+impl Stop for Event {
+    fn is_set(&self) -> bool {
+        Event::is_set(self)
+    }
+}
+
+/// A `Stop` set once `clock` reaches `at`: for a search on the main loop, which nothing
+/// else is awake to stop.
+pub struct Deadline {
+    pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
+    pub at: f64,
+}
+
+impl Stop for Deadline {
+    fn is_set(&self) -> bool {
+        (self.clock)() >= self.at
+    }
+}
+
+/// Give up every search this thread makes, raising `StoppedError`, once `flag` is set: P's
+/// searches run on a thread of their own, which nothing else can stop. None gives up none.
+pub fn stopping(flag: Option<Arc<dyn Stop>>) {
+    STOPS.with(|stops| *stops.borrow_mut() = flag);
+}
+
+/// Raise `StoppedError` where this thread's searches have been given up (`stopping`): every
+/// search looks, at each place it goes on from.
+pub fn check_stopped() -> Result<()> {
+    let set = STOPS.with(|stops| stops.borrow().as_ref().is_some_and(|flag| flag.is_set()));
+    if set {
+        return Err(Error::new(Kind::StoppedError, ""));
+    }
+    Ok(())
+}
 
 /// `find`'s arguments after `box`, each as the Python defaults it: pass what differs with
 /// `..Options::default()`. A callable that is None is the Python's default lambda.
@@ -280,8 +430,10 @@ pub struct Options<'a> {
     pub slide: Option<&'a dyn Fn(Cell) -> Result<bool>>,
     pub stops: Option<&'a dyn Fn(Cell, &[i64]) -> Result<bool>>,
     pub leap: Option<&'a dyn Fn(&[i64], Cell) -> Option<Cell>>,
+    pub hop: Option<&'a dyn Fn(&[i64], Cell) -> Result<Vec<Cell>>>,
     pub straight: bool,
     pub diagonal: bool,
+    pub pressed: bool,
     pub part: Option<&'a dyn Fn(Cell) -> Result<i64>>,
 }
 
@@ -302,18 +454,18 @@ impl Default for Options<'_> {
             slide: None,
             stops: None,
             leap: None,
+            hop: None,
             straight: true,
             diagonal: false,
+            pressed: false,
             part: None,
         }
     }
 }
 
-/// The way of the compass `going` is, as `STEPS` holds it, or "" where it is none: a diagonal,
-/// or no way at all.
-fn compass_way(going: &str) -> &'static str {
-    STEPS
-        .iter()
+/// The way `going` is, as `WAYS` holds it, or "" where it is none of the eight: no way at all.
+fn any_way(going: &str) -> &'static str {
+    WAYS.iter()
         .find(|(way, _)| *way == going)
         .map(|&(way, _)| way)
         .unwrap_or("")
@@ -389,7 +541,8 @@ impl Ord for Entry<'_> {
 /// player does not turn there, so the turns it
 /// makes cost nothing. `slide` says which cells are ice: entered any way, and left only the way
 /// the player came in, unless the cell that way cannot be walked, where they stop and step off
-/// any way; a goal is reached only where a slide stops. `slants` says whether a step between
+/// any way; a goal is reached only where a slide stops. A slide entered diagonally goes on so
+/// where `slants` allows each step, X and Y's ice. `slants` says whether a step between
 /// two cells that touch only at a corner can be taken, where both can be walked: Santalune
 /// Gym's floor is a web whose strands run so, the cells beside them walls (`DIAGONALS`). A
 /// diagonal step costs a step, is a turn like any change of way, and is never taken off a
@@ -415,7 +568,10 @@ impl Ord for Entry<'_> {
 /// `leap` says where the player in a cell with `state` is carried in one move, or None: there,
 /// and nowhere else, the one move from it, a step's worth and a turn, with no way of its own and
 /// through `through` for its state. A vine in Coumarine Gym, grabbed from beside it, carries the
-/// player up or down a level or across a gap, landing beside its other end (spike 250).
+/// player up or down a level or across a gap, landing beside its other end (spike 250). `hop`
+/// says where else the player in a cell with `state` can be put in one move, besides the steps
+/// from it: a crossing, pressed A at, puts them past a fence (`cross`). A hop costs a step for
+/// each cell it puts them on, so the estimate never overstates it, and has no way of its own.
 ///
 /// A* over (cell, heading), since a turn has a price and the same cell entered two ways is two
 /// different places to go on from. The estimate is the distance to the goals' box, which never
@@ -427,7 +583,10 @@ impl Ord for Entry<'_> {
 /// `diagonal` says a step can be diagonal (`slants`), closing one cell each way for a step's
 /// price, so the estimate counts the further of the two alone: counting both, it overstated, and
 /// a way across Santalune Gym's web or along Lumiose's slanted streets might not have been the
-/// cheapest.
+/// cheapest. `pressed` prices a slide by the press that starts it, the cells after its first
+/// free, and the search then goes by cost alone: on X and Y's ice, counted by its cells, a way
+/// to Frost Cavern's ball at (69, 69) of eleven slides, six of a cell, came cheaper than the
+/// walkthroughs' four.
 ///
 /// `part` says which zone a cell is in, where the map has several: of the cheapest ways, `_chosen`
 /// keeps the ones crossing into another fewest times (ADR-0042).
@@ -453,8 +612,10 @@ pub fn find(
         slide,
         stops,
         leap,
+        hop,
         straight,
         diagonal,
+        pressed,
         part,
     } = options;
     if goals.is_empty() {
@@ -529,7 +690,7 @@ pub fn find(
 
     let left = |cell: Cell| -> i64 {
         // The least the way on can cost: a step a cell, a diagonal closing one each way.
-        if !*straight {
+        if !*straight || *pressed {
             return 0;
         }
         if !*diagonal {
@@ -569,6 +730,7 @@ pub fn find(
     // Python's `math.inf`: none found yet.
     let mut best: Option<i64> = None;
     while let Some(Entry { key, node }) = frontier.pop() {
+        check_stopped()?;
         let priced = key.0;
         if best.is_some_and(|best| priced > best) {
             break;
@@ -586,7 +748,7 @@ pub fn find(
         done.insert(node.clone());
         let (cell, going, now) = (node.0, node.1, &node.2);
         let cost = spent[&node];
-        let way = compass_way(going);
+        let way = any_way(going);
         let sliding = if !way.is_empty() && slide(cell)? {
             way
         } else {
@@ -594,10 +756,7 @@ pub fn find(
         };
         // A player sliding on ice is past a cell before they can stop on it, and one riding a
         // rail past each of its cells (`stops`).
-        let past = !sliding.is_empty() && {
-            let (dx, dz) = step_of(sliding)?;
-            can_walk((cell.0 + dx, cell.1 + dz))?
-        };
+        let past = ahead(cell, sliding, &can_walk, &slants)?.is_some();
         if !past
             && match stops {
                 None => true,
@@ -642,6 +801,7 @@ pub fn find(
             &slants,
             sliding,
             *leap,
+            *hop,
             &mut |direction, step, steps, after| {
                 let onward: Node = (step, direction, after);
                 // Python's `going != direction != carried`: both inequalities, chained.
@@ -651,7 +811,8 @@ pub fn find(
                 } else {
                     0
                 };
-                let price = cost + STEP * steps + turn + toll(cell, step)?;
+                let slid = *pressed && !sliding.is_empty() && direction == sliding;
+                let price = cost + if slid { 0 } else { STEP * steps } + turn + toll(cell, step)?;
                 relax(
                     &mut spent,
                     &mut came,
@@ -907,8 +1068,8 @@ fn fewest<'a>(
 /// Each move from `cell` as `find` takes them: its way, where it lands, and how many cells
 /// on, two for a jump over a ledge or the shore. On a current, the one cell it carries the
 /// player to, where that can be walked, and on ice the player is `sliding` on, the one cell on
-/// that way, where it can be walked. After the four straight moves, each diagonal one `slants`
-/// allows. Handed to `each` one at a time, as Python's generator yields them, so a move is taken
+/// that way, where they slide on (`_ahead`). After the four straight moves, each diagonal one
+/// `slants` allows. Handed to `each` one at a time, as Python's generator yields them, so a move is taken
 /// before the next is tried.
 #[allow(clippy::too_many_arguments)]
 fn moves(
@@ -923,18 +1084,9 @@ fn moves(
     sliding: &'static str,
     each: &mut dyn FnMut(&'static str, Cell, i64) -> Result<()>,
 ) -> Result<()> {
-    // Python's `carry(cell) or sliding or None`.
-    let carried = match carry(cell)? {
-        Some(way) => Some(way),
-        None if !sliding.is_empty() => Some(sliding),
-        None => None,
-    };
-    if let Some(carried) = carried {
-        let (dx, dz) = step_of(carried)?;
-        let ahead = (cell.0 + dx, cell.1 + dz);
-        if can_walk(ahead)? {
-            return each(carried, ahead, 1);
-        }
+    let carried = carry(cell)?.unwrap_or(sliding);
+    if let Some(ahead) = ahead(cell, carried, can_walk, slants)? {
+        return each(carried, ahead, 1);
     }
     for (direction, (dx, dz)) in STEPS {
         let step = (cell.0 + dx, cell.1 + dz);
@@ -961,10 +1113,36 @@ fn moves(
     Ok(())
 }
 
+/// The cell a player carried or sliding `way` on `cell` goes on onto, or None where they stop
+/// on it, as they do with no way: the next cell that way where it can be walked, and on a
+/// diagonal where `slants` allows the step too.
+fn ahead(
+    cell: Cell,
+    way: &str,
+    can_walk: &dyn Fn(Cell) -> Result<bool>,
+    slants: &dyn Fn(Cell, Cell) -> Result<bool>,
+) -> Result<Option<Cell>> {
+    if way.is_empty() {
+        return Ok(None);
+    }
+    let (dx, dz) = match WAYS.iter().find(|(known, _)| *known == way) {
+        Some(&(_, step)) => step,
+        None => return Err(Error::key(py::repr(way))),
+    };
+    let ahead = (cell.0 + dx, cell.1 + dz);
+    let straight = STEPS.iter().any(|(known, _)| *known == way);
+    Ok(if can_walk(ahead)? && (straight || slants(cell, ahead)?) {
+        Some(ahead)
+    } else {
+        None
+    })
+}
+
 /// Each move a search takes from `cell` in state `now`, `find`'s and `reached`'s alike: its
 /// way, where it lands, how many cells on, and the state after it (`through`), as it was
 /// over a jump; a move `through` refuses is not taken. Where `leap` carries the player, that is
-/// the one move, with no way.
+/// the one move, with no way; where `hop` puts them, those are moves besides the steps, with no
+/// way, as many cells on as they are put.
 #[allow(clippy::too_many_arguments)]
 fn onward(
     cell: Cell,
@@ -979,6 +1157,7 @@ fn onward(
     slants: &dyn Fn(Cell, Cell) -> Result<bool>,
     sliding: &'static str,
     leap: Option<&dyn Fn(&[i64], Cell) -> Option<Cell>>,
+    hop: Option<&dyn Fn(&[i64], Cell) -> Result<Vec<Cell>>>,
     each: &mut dyn FnMut(&'static str, Cell, i64, State) -> Result<()>,
 ) -> Result<()> {
     if let Some(leap) = leap
@@ -1015,7 +1194,23 @@ fn onward(
             }
             Ok(())
         },
-    )
+    )?;
+    let hops = match hop {
+        Some(hop) if sliding.is_empty() => hop(now, cell)?,
+        _ => Vec::new(),
+    };
+    for to in hops {
+        let after = match through {
+            None => Some(now.to_vec()),
+            Some(through) => through(now, cell, to)?,
+        };
+        if let Some(after) = after
+            && can_walk(to)?
+        {
+            each("", to, (to.0 - cell.0).abs() + (to.1 - cell.1).abs(), after)?;
+        }
+    }
+    Ok(())
 }
 
 /// `reached`'s keyword arguments, each as the Python defaults it.
@@ -1032,6 +1227,7 @@ pub struct Reach<'a> {
     pub slide: Option<&'a dyn Fn(Cell) -> Result<bool>>,
     pub stops: Option<&'a dyn Fn(Cell, &[i64]) -> Result<bool>>,
     pub leap: Option<&'a dyn Fn(&[i64], Cell) -> Option<Cell>>,
+    pub hop: Option<&'a dyn Fn(&[i64], Cell) -> Result<Vec<Cell>>>,
 }
 
 /// Every cell inside `box` a way from `start` can end on, by `find`'s moves, with each
@@ -1041,7 +1237,7 @@ pub struct Reach<'a> {
 /// every goal at a time. On ice (`slide`), the way the player slides is part of where they are,
 /// and a way ends only where a slide stops, as `find`'s does; nor where `stops` says the player
 /// cannot, along a grind rail, though a thing beside one has a goal on its cell (spike 247).
-/// Where `leap` carries the player, it does here too.
+/// Where `leap` carries the player, it does here too, and where `hop` puts them.
 pub fn reached(
     start: Cell,
     walkable: &dyn Fn(Cell) -> Result<bool>,
@@ -1106,6 +1302,7 @@ pub fn reached(
     while at < todo.len() {
         let (cell, now, sliding) = todo[at].clone();
         at += 1;
+        check_stopped()?;
         if cell != start && !walk(cell)? {
             continue;
         }
@@ -1122,8 +1319,9 @@ pub fn reached(
             &slants,
             sliding,
             options.leap,
+            options.hop,
             &mut |direction, step, _, after| {
-                let way = compass_way(direction);
+                let way = any_way(direction);
                 let on = if !way.is_empty() && slide(step)? {
                     way
                 } else {
@@ -1137,10 +1335,7 @@ pub fn reached(
                 todo.push(node);
                 // A cell slid over is no end: the player is past it before they can stop. Nor is a
                 // rail's, ridden.
-                let past = !on.is_empty() && {
-                    let (dx, dz) = step_of(on)?;
-                    can_walk((step.0 + dx, step.1 + dz))?
-                };
+                let past = ahead(step, on, &can_walk, &slants)?.is_some();
                 if !past
                     && match options.stops {
                         None => true,
@@ -1356,6 +1551,7 @@ fn back(came: &HashMap<Node, Node>, node: &Node) -> Vec<Step> {
     let mut steps = vec![Step {
         cell: node.0,
         state: node.2.clone(),
+        moved: None,
     }];
     while let Some(was) = came.get(node) {
         // A jump comes two cells from the last, in a line: the ledge between goes in too, in the
@@ -1366,12 +1562,14 @@ fn back(came: &HashMap<Node, Node>, node: &Node) -> Vec<Step> {
             steps.push(Step {
                 cell: (py::floordiv(x + x0, 2), py::floordiv(z + z0, 2)),
                 state: node.2.clone(),
+                moved: None,
             });
         }
         node = was;
         steps.push(Step {
             cell: node.0,
             state: node.2.clone(),
+            moved: None,
         });
     }
     steps.reverse();
@@ -1390,7 +1588,7 @@ pub fn legs(path: &[Cell], how: Option<&dyn Fn(Cell, Cell) -> Result<String>>) -
 
 /// A path's straight runs, in order. `how` says what each step is walked with, and a run
 /// ends where that changes as well as where the path turns: "3 south, Surf 12 south". `key` is
-/// the key that walks a step where that is not its way, as up walks a street north-west.
+/// the key that walks a step where that is not its way, as up walks a street northwest.
 /// `placed` says what a step is walked with by its place in the path, the index of its last
 /// cell, over `how`, where its two cells do not say: in Coumarine Gym the way climbs the vine
 /// from (59, 73) to (59, 72) at 0 and later walks over the same two cells at 720 (spike 250).
@@ -1423,9 +1621,13 @@ pub fn legs_with(
                     steps: last.steps + 1,
                     end: i as i64,
                     how: walked,
+                    lean: None,
                     held: None,
                     vined: false,
+                    got_off: false,
+                    afoot: false,
                     teleported: false,
+                    crossed: None,
                 };
             }
             _ => out.push(Leg {
@@ -1433,9 +1635,13 @@ pub fn legs_with(
                 steps: 1,
                 end: i as i64,
                 how: walked,
+                lean: None,
                 held: None,
                 vined: false,
+                got_off: false,
+                afoot: false,
                 teleported: false,
+                crossed: None,
             }),
         }
     }
@@ -1461,6 +1667,66 @@ thread_local! {
     /// thread's, as `core::words`' words are, so tests running side by side do not turn each
     /// other's compass. The runtime has one thread.
     static TURNED: Slot<i64> = const { Slot::new(0) };
+    /// Eighths clockwise past its quarter the way up walks, where a camera rests between two
+    /// (`leaning`).
+    static LEAN: Slot<i64> = const { Slot::new(0) };
+    /// Degrees clockwise past its quarter the way up walks, where a bearing is said along the pad's
+    /// own eight ways (`leaning`, `split`); None, along the compass.
+    static PAST: Slot<Option<f64>> = const { Slot::new(None) };
+    /// What a bearing's two ways are said apart by (`pausing`).
+    static APART: Slot<&'static str> = const { Slot::new(" ") };
+}
+
+/// The compass as a thread says it (`walked`, `leaning`, `pausing`): Python's is the module's,
+/// every thread's, and here P's thread says ways as the main loop does (`Compass::here`,
+/// `Compass::put`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Compass {
+    turned: i64,
+    lean: i64,
+    past: Option<f64>,
+    apart: &'static str,
+}
+
+impl Compass {
+    /// This thread's.
+    pub fn here() -> Compass {
+        Compass {
+            turned: TURNED.with(Slot::get),
+            lean: LEAN.with(Slot::get),
+            past: PAST.with(Slot::get),
+            apart: APART.with(Slot::get),
+        }
+    }
+
+    /// Made this thread's from here on.
+    pub fn put(self) {
+        TURNED.with(|held| held.set(self.turned));
+        LEAN.with(|held| held.set(self.lean));
+        PAST.with(|held| held.set(self.past));
+        APART.with(|held| held.set(self.apart));
+    }
+}
+
+/// Say every way by the compass, north up, and a bearing's two ways apart as `pauses` says
+/// (`pausing`), whatever the game played before in this run left: as a game's session starts. A
+/// pa3ds that played X with up walking west, Parfum Palace's garden, then Sun said every Sun way
+/// turned three quarters: gen 6's session put back the lean alone, Sun's neither.
+pub fn start(pauses: bool) {
+    walked(0);
+    leaning(0, None);
+    pausing(pauses);
+}
+
+/// Say a bearing's two ways a comma apart from here on, "4 northeast, 1 north", under
+/// `[pa3ds.ui] pauses`, or a space apart, "4 northeast 1 north".
+pub fn pausing(pauses: bool) {
+    APART.with(|held| held.set(if pauses { ", " } else { " " }));
+}
+
+/// A bearing's ways said together (`pausing`).
+pub fn apart(ways: &[String]) -> String {
+    ways.join(APART.with(Slot::get))
 }
 
 /// Say every way of the compass from here on as the pad key that walks it, where up walks the
@@ -1471,17 +1737,85 @@ pub fn walked(turn: i64) {
     TURNED.with(|held| held.set(py::modulo(turn, 4)));
 }
 
-/// A way of the compass, `north` or `north-east`, or of a player's own frame, `ahead`, as
-/// it is said: a way of the compass as the key that walks it (`walked`).
+/// Say every way of the compass from here on as the one of the pad's eight ways walking
+/// nearest it, where up walks `eighths` eighths clockwise past its quarter; and a bearing along
+/// the pad's own ways, up walking `past` degrees past its quarter (`split`). Sun's camera rests
+/// anywhere: on Route 1 up walked 41 degrees west of north, -1 eighth, and a leg north is said
+/// "northeast", up and right together, 4 degrees off it. None for `past`: a bearing along the
+/// compass, as gen 6's.
+pub fn leaning(eighths: i64, past: Option<f64>) {
+    LEAN.with(|held| held.set(eighths));
+    PAST.with(|held| held.set(past));
+}
+
+/// `way(direction)`: by the camera now.
 pub fn way(direction: &str) -> String {
-    let turn = TURNED.with(Slot::get);
+    way_with(direction, None)
+}
+
+/// A way of the compass, `north` or `northeast`, or of a player's own frame, `ahead`, as
+/// it is said: a way of the compass as the key that walks it (`walked`, `leaning`), or where
+/// the pad's up is turned `lean` eighths past its quarter (`Leg.lean`).
+pub fn way_with(direction: &str, lean: Option<i64>) -> String {
+    let shift = 2 * TURNED.with(Slot::get) + lean.unwrap_or_else(|| LEAN.with(Slot::get));
     let mut direction = direction;
-    if turn != 0
+    if shift != 0
         && let Some(at) = EIGHTHS.iter().position(|&known| known == direction)
     {
-        direction = EIGHTHS[py::modulo(at as i64 - 2 * turn, EIGHTHS.len() as i64) as usize];
+        direction = EIGHTHS[py::modulo(at as i64 - shift, EIGHTHS.len() as i64) as usize];
     }
     own(&format!("way-{direction}"), &[])
+}
+
+/// How far a thing `dx` cells east and `dz` south is along the two of the pad's eight ways
+/// either side of it, as the keys walk them at the camera's angle (`leaning`), the longer first:
+/// "5 northeast", "1 north"; none where it is here. None where bearings are said along the
+/// compass (gen 6).
+pub fn split(dx: i64, dz: i64) -> Result<Option<Vec<String>>> {
+    let Some(past) = PAST.with(Slot::get) else {
+        return Ok(None);
+    };
+    let length = py::hypot(dx as f64, dz as f64);
+    if length == 0.0 {
+        return Ok(Some(Vec::new()));
+    }
+    // The bearing from the pad's up, clockwise, and the pad's way at or just before it.
+    // Python's `-dz` is an int, so a dz of 0 is 0.0 and never -0.0.
+    let bearing = (dx as f64).atan2((-dz) as f64).to_degrees() - past;
+    let first = py::floor(bearing / 45.0)?;
+    let beyond = (bearing - (first * 45) as f64).to_radians();
+    let eighth = 45.0f64.to_radians();
+    let counts = [
+        (
+            py::round(length * (eighth - beyond).sin() / eighth.sin())?,
+            first,
+        ),
+        (py::round(length * beyond.sin() / eighth.sin())?, first + 1),
+    ];
+    Ok(Some(
+        py::sorted_by_lt(counts.to_vec(), |a, b| -a.0 < -b.0)
+            .into_iter()
+            .filter(|&(steps, _)| steps != 0)
+            .map(|(steps, at)| {
+                own(
+                    "steps",
+                    &[
+                        ("count", &steps),
+                        (
+                            "way",
+                            &own(
+                                &format!(
+                                    "way-{}",
+                                    EIGHTHS[py::modulo(at, EIGHTHS.len() as i64) as usize]
+                                ),
+                                &[],
+                            ),
+                        ),
+                    ],
+                )
+            })
+            .collect(),
+    ))
 }
 
 /// Legs as they are said: "5 east, 2 north".
@@ -1593,7 +1927,7 @@ pub fn facing(origin: Cell, cell: Cell, heading: &str) -> Result<String> {
     Ok(if parts.is_empty() {
         own("here", &[])
     } else {
-        parts.join(" ")
+        apart(&parts)
     })
 }
 

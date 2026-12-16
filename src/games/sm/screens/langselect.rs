@@ -19,17 +19,20 @@
 //! instructions on the bottom screen.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
 use crate::games::common::announce::Focus;
-use crate::games::sm::text::SunText;
-use crate::games::sm::{SUN_LAYOUT, VersionLayout};
+use crate::games::sm::VersionLayout;
+use crate::games::sm::rom::text::SunText;
 use crate::py::Result;
 
+/// The language choice's own process, `App::LangSelect::Proc`, its chain followed only while it
+/// runs (`anchors.SCREENS`).
+pub const PROCESS: &str = "N3App10LangSelect4ProcE";
 pub const CLASS: &str = "N3App10LangSelect19LangSelectUpperDrawE";
 pub const SCREEN: i64 = 0xB4;
-pub const LANGUAGE: i64 = SUN_LAYOUT.chosen_language;
 /// The choice's byte, after the language's.
 pub const CHOICE: i64 = 1;
 pub const LIST: i64 = 0;
@@ -62,9 +65,9 @@ pub struct Shown {
 
 /// Says the language choice and its confirmation, a screen at a time and an item a move.
 pub struct LangSelectReader {
-    memory: Rc<dyn Memory>,
+    memory: Arc<dyn Memory>,
     language: i64,
-    names: Rc<ClassNames>,
+    names: Arc<ClassNames>,
     text: Option<Rc<SunText>>,
     draws: Vec<i64>,
     /// The draw and the screen said last, so a screen is announced once as it comes up.
@@ -80,8 +83,8 @@ impl LangSelectReader {
     ///
     /// Python's `layout` defaults to `SUN_LAYOUT`.
     pub fn new(
-        memory: Rc<dyn Memory>,
-        names: Rc<ClassNames>,
+        memory: Arc<dyn Memory>,
+        names: Arc<ClassNames>,
         text: Option<Rc<SunText>>,
         layout: VersionLayout,
     ) -> Self {

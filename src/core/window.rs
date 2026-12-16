@@ -10,7 +10,8 @@
 //! `UpdateWindowTitle`). So the name is there for the asking, and asking for it keeps pa3ds free of
 //! any table of game names: **the game names itself**, which is the rule the whole project is built
 //! on, and this is the one place a game's own title is wanted at all — the comment at the top of a
-//! player's names file (`pa3ds.core.names`).
+//! cache of a ROM's textures (`games.gen6.textures`). A player's names file is a pair's, and its
+//! comment names the pair as the log does, "X and Y" (`pa3ds.core.names`).
 //!
 //! The game's name is never spoken and nothing depends on it. A title that cannot be found is "",
 //! and the ROM names itself instead.
@@ -373,10 +374,12 @@ pub fn older(build: &str) -> bool {
         return false;
     };
     // Each part is digits, which `int` reads.
-    let parts: Vec<i64> = release[1]
+    let mut parts: Vec<i64> = release[1]
         .split('.')
         .map(|part| py::int_base10(part).unwrap_or_default())
         .collect();
+    // A 0 after the last number, so "2127" is 2127.0, not a shorter tuple that sorts first.
+    parts.push(0);
     parts < vec![MINIMUM.0, MINIMUM.1]
 }
 

@@ -5,9 +5,9 @@
 //! - ADR-0042: a move model built from a record is told by that record, not its slot (`key`).
 
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
-use crate::core::pathfind::{self, Cell, EAST, NORTH, SOUTH, WEST, way};
+use crate::core::pathfind::{self, Cell, EAST, NORTH, SOUTH, WEST, apart, way};
 use crate::core::words::{own, said};
 use crate::py::{Error, Result};
 
@@ -194,7 +194,9 @@ pub const RIDING: &str = "riding";
 pub const CLIMBING: &str = "climbing";
 
 /// What a teleporter that moves the player within its zone is listed as, under signs, and the
-/// leg that is its teleport said with (`guide.Teleported`): the game names none (spike 258).
+/// leg that is its teleport said with (`guide.Teleported`): the game names none (spike 258). Sun's
+/// panels, which move the player to another zone, are listed as it under exits
+/// (`SunFieldReader._teleporters`).
 pub const TELEPORTER: &str = "teleporter";
 
 /// In the order they are walked and logged.
@@ -288,16 +290,27 @@ pub struct Interactable {
     /// one side (x_route-6-2.ctm, 2026-10-20); a patch of water's edge (`landform.Water`). Empty for
     /// the box.
     pub shape: Vec<Cell>,
+    /// For a crossing, each place pressing A at it puts the player, past what it stands in, and
+    /// how high, one a side: Sun's Trainers' School's fence and Hau'oli City's are each a pair of
+    /// things at one place, one a side, whose scripts move the player to a place of their own, and
+    /// the field lists two things at one place as one (`cross`). Empty for anything else.
+    pub crosses: Vec<((i64, i64), f64)>,
     /// Whether it is taken from beside it, facing it, though its cell can be stood in: a hidden
     /// item, which A finds from the cell before it (spike 145), and water, which Surf is used on
     /// from beside it, where Shift and P surfed onto it (or_water_pathfinding_weirdness).
     pub faced: bool,
     /// For someone the game says can be talked to from a range of its own, each cell beside the
-    /// range and the way to face from it, into the range: where a way ends when none to the cells
-    /// round them does. Sun's lottery clerk in Festival Plaza is walled in by her stall, and is
-    /// talked to across its counter from where her range reaches over it (spike 318). Empty for
-    /// anything else, and in any game that does not say.
-    pub talked_from: Vec<(Cell, &'static str)>,
+    /// range and the way to face from it, into the range, and the range's own cells, facing any
+    /// way: where a player standing has arrived, and where a way ends when none to the cells round
+    /// them does. Sun's lottery clerk in Festival Plaza is walled in by her stall, and is talked to
+    /// across its counter from where her range reaches over it (spike 318). Empty for anything
+    /// else, and in any game that does not say.
+    pub talked_from: Vec<(Cell, Option<&'static str>)>,
+    /// For an exit A takes the player through and walking into does not, a door or a hole crawled
+    /// through, the cells a way to it ends in, before it:
+    /// Sun's, each the cell of the place the game stands a player come out of it. Empty for
+    /// anything else.
+    pub pressed_from: Vec<Cell>,
     /// Whether it is on streets the player's reach only through a teleporter, said "past a
     /// teleporter" rather than how far it is: Anistar City Gym's parts lie apart in its corridor,
     /// and the cells between them are no distance (`rail.lay_keyed`, spike 264).
@@ -329,8 +342,10 @@ impl Interactable {
             pushes: None,
             way_in: None,
             shape: Vec::new(),
+            crosses: Vec::new(),
             faced: false,
             talked_from: Vec::new(),
+            pressed_from: Vec::new(),
             apart: false,
             lands_apart: false,
         }
@@ -425,7 +440,7 @@ impl Interactable {
         if let Some(heading) = heading {
             return pathfind::facing(origin, self.nearest(origin), heading);
         }
-        Ok(bearing(origin, self.nearest(origin)))
+        bearing(origin, self.nearest(origin))
     }
 
     /// The cell of this that is closest to `origin`: an exit can be several cells wide.
@@ -466,6 +481,10 @@ pub struct Field {
     pub zone: i64,
     pub cell: (i64, i64),
     pub interactables: Vec<Interactable>,
+    /// What the other parts of the player's place in parts hold, never listed: the guide finds
+    /// the thing it walks to among them where a way crosses a part and back, or ends on the line
+    /// into another, as Sun's do (ADR-0042).
+    pub beyond: Vec<Interactable>,
     /// Whether the player is on a rail, as on Lumiose's boulevards, where the game keeps the
     /// streets' walls in a map of the rail's own and the chunks mark every cell a wall, the
     /// player's own included (spike 102). With the rails loaded, `cell` and every cell listed are
@@ -478,7 +497,9 @@ pub struct Field {
     pub heading: Option<&'static str>,
     /// On a rail or under a camera behind the player, the way up walks them, in degrees
     /// clockwise from north, the corridor's on a rail: the camera's heading, which on a rail a tap
-    /// of left or right leaves anywhere (spikes 105 and 239).
+    /// of left or right leaves anywhere (spikes 105 and 239). In Sun, the eighth up walks, which
+    /// the ways are said by (`pathfind.leaning`): a way being walked is said again as it settles
+    /// on another (`Guide._turned`).
     pub bearing: Option<f64>,
     /// Whether the camera behind the player turns with them, as in Glittering Cave, rather than
     /// being held round, as on Lumiose's rails: left and right turn the player a quarter and down
@@ -491,6 +512,10 @@ pub struct Field {
     /// On the bike, whether it is the Acro Bike rather than the Mach Bike; None where that is not
     /// known, and either's ground is ridden.
     pub acro: Option<bool>,
+    /// Which way of moving the game numbers the player's now, in X and Y, whose Pokémon ridden
+    /// on land set the bike's bits too (`on_bike`): 2 on the bike and 6 on a Skiddo
+    /// (`mmodel.RIDE`). None in the other games.
+    pub ride: Option<i64>,
     /// Whether the player is surfing, where a current can carry them (spike 208).
     pub surfing: bool,
     /// Whether the game has just built the zone's models and not yet set them up, so what it is
@@ -518,6 +543,21 @@ pub struct Field {
     /// None for gen 6's `chunk.CLIMB`. A thing further above or below than twice that is said to be
     /// in the list (`navigate._rise`).
     pub climb: Option<f64>,
+    /// The eighths past its quarter the pad's up will walk at a cell, as Sun's camera regions
+    /// give it, or None where they cannot tell (`Leg.lean`); None in gen 6.
+    pub lean_at: Option<LeanAt>,
+    /// The eighths past its quarter the first leg of a way is said by, where the player walks
+    /// into another of Sun's camera regions and the camera eases to it, which their held key does
+    /// not follow; None, by the camera now. Asked only as P is pressed.
+    pub lean_here: Option<LeanHere>,
+    /// Reads now every event work Sun's camera regions here may ask for, so that `lean_at` and
+    /// `lean_here` read nothing more of the game: they are asked on P's thread, after the main loop
+    /// has called this (`Guide.seek`). None in gen 6.
+    pub lean_read: Option<LeanRead>,
+    /// Whether Sun's camera turns with the player standing still, other than its regions say, as
+    /// a scene's does: P waits for it to hold still (`Navigator.press_key`). Asked only as P is
+    /// pressed.
+    pub camera_settling: Option<CameraSettling>,
 }
 
 impl Default for Field {
@@ -526,12 +566,14 @@ impl Default for Field {
             zone: 0,
             cell: (0, 0),
             interactables: Vec::new(),
+            beyond: Vec::new(),
             on_rail: false,
             heading: None,
             bearing: None,
             turning: false,
             on_bike: false,
             acro: None,
+            ride: None,
             surfing: false,
             settling: false,
             reach: None,
@@ -540,7 +582,78 @@ impl Default for Field {
             walkable: true,
             height: None,
             climb: None,
+            lean_at: None,
+            lean_here: None,
+            lean_read: None,
+            camera_settling: None,
         }
+    }
+}
+
+/// `Callable[[tuple[int, int]], int | None]`, a `Field.lean_at`. It can raise, as the Python's
+/// reads the save's event works and rounds floats. Two fields are equal when they hold the same
+/// function, as Python compares callables.
+#[derive(Clone)]
+pub struct LeanAt(pub Arc<dyn Fn(Cell) -> Result<Option<i64>> + Send + Sync>);
+
+impl fmt::Debug for LeanAt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LeanAt(..)")
+    }
+}
+
+impl PartialEq for LeanAt {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// `Callable[[], int | None]`, a `Field.lean_here`, compared as `LeanAt` is.
+#[derive(Clone)]
+pub struct LeanHere(pub Arc<dyn Fn() -> Result<Option<i64>> + Send + Sync>);
+
+impl fmt::Debug for LeanHere {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LeanHere(..)")
+    }
+}
+
+impl PartialEq for LeanHere {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// `Callable[[], None]`, a `Field.lean_read`, compared as `LeanAt` is. It can raise, as the
+/// Python's reads the save's event works.
+#[derive(Clone)]
+pub struct LeanRead(pub Arc<dyn Fn() -> Result<()> + Send + Sync>);
+
+impl fmt::Debug for LeanRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LeanRead(..)")
+    }
+}
+
+impl PartialEq for LeanRead {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// `Callable[[], bool]`, a `Field.camera_settling`, compared as `LeanAt` is.
+#[derive(Clone)]
+pub struct CameraSettling(pub Arc<dyn Fn() -> Result<bool> + Send + Sync>);
+
+impl fmt::Debug for CameraSettling {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CameraSettling(..)")
+    }
+}
+
+impl PartialEq for CameraSettling {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -548,7 +661,7 @@ impl Default for Field {
 /// a number and rounds floats. Two fields are equal when they hold the same function, as
 /// Python compares callables.
 #[derive(Clone)]
-pub struct Steer(pub Rc<dyn Fn(&Interactable) -> Result<String>>);
+pub struct Steer(pub Arc<dyn Fn(&Interactable) -> Result<String> + Send + Sync>);
 
 impl fmt::Debug for Steer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -558,7 +671,7 @@ impl fmt::Debug for Steer {
 
 impl PartialEq for Steer {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -627,7 +740,7 @@ pub fn describe<'a>(
                     let detail = detail(item, place.as_deref());
                     let name = called_name(item, called)?;
                     let bearing = item.bearing(r#where.cell, None)?;
-                    let out = out(item, r#where.cell);
+                    let out = out(item, r#where.cell)?;
                     said.push(format!("{}{detail}{name} {bearing}{out}", item.kind));
                 }
                 Ok(format!("{category}: {}", said.join("; ")))
@@ -653,11 +766,11 @@ fn called_name(
     })
 }
 
-fn out(item: &Interactable, origin: (i64, i64)) -> String {
-    match item.arrival {
-        Some(arrival) if !item.lands_apart => format!(" out at {}", bearing(origin, arrival)),
+fn out(item: &Interactable, origin: (i64, i64)) -> Result<String> {
+    Ok(match item.arrival {
+        Some(arrival) if !item.lands_apart => format!(" out at {}", bearing(origin, arrival)?),
         _ => String::new(),
-    }
+    })
 }
 
 fn detail(item: &Interactable, place: Option<&str>) -> String {
@@ -674,9 +787,29 @@ fn detail(item: &Interactable, place: Option<&str>) -> String {
     String::new()
 }
 
-/// Direction and distance from `origin` to `cell`, as "3 east 2 north", or "here".
-pub fn bearing(origin: (i64, i64), cell: (i64, i64)) -> String {
+/// Direction and distance from `origin` to `cell`, as "3 east 2 north", or "here"; a comma
+/// apart under `pauses` (`pathfind.pausing`). Where the camera rests anywhere, as Sun's, along
+/// the pad's own eight ways either side of it, "5 northeast 1 north" (`pathfind.split`). A cell a
+/// corner away is said by its corner, "1 northwest": "1 west 1 north" was walked west and then
+/// north, and a hidden item in rock is taken facing it from its corner
+/// (y_frost_cavern_hidden_item).
+pub fn bearing(origin: (i64, i64), cell: (i64, i64)) -> Result<String> {
     let (dx, dz) = (cell.0 - origin.0, cell.1 - origin.1);
+    if let Some(split) = pathfind::split(dx, dz)? {
+        return Ok(if split.is_empty() {
+            own("here", &[])
+        } else {
+            apart(&split)
+        });
+    }
+    if dx.abs() == 1 && dz.abs() == 1 {
+        let corner = pathfind::DIAGONALS
+            .iter()
+            .find(|&&(_, step)| step == (dx, dz))
+            .map(|&(name, _)| name)
+            .expect("one of the four corners");
+        return Ok(own("steps", &[("count", &1_i64), ("way", &way(corner))]));
+    }
     let mut parts: Vec<String> = Vec::new();
     if dx != 0 {
         parts.push(own(
@@ -696,11 +829,11 @@ pub fn bearing(origin: (i64, i64), cell: (i64, i64)) -> String {
             ],
         ));
     }
-    if parts.is_empty() {
+    Ok(if parts.is_empty() {
         own("here", &[])
     } else {
-        parts.join(" ")
-    }
+        apart(&parts)
+    })
 }
 
 /// What a thing is, as it is said: pa3ds's own word in the player's language,

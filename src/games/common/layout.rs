@@ -20,6 +20,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -153,6 +154,38 @@ impl TrackedLayouts for Layouts {
     }
 }
 
+/// `Layouts.parents`' generator: the panes a pane hangs from, read one at a time.
+pub struct Parents<'a> {
+    layouts: &'a Layouts,
+    at: i64,
+    left: i64,
+}
+
+impl Iterator for Parents<'_> {
+    type Item = Result<i64>;
+
+    fn next(&mut self) -> Option<Result<i64>> {
+        if self.left <= 0 {
+            return None;
+        }
+        self.left -= 1;
+        match self.layouts.parent(self.at) {
+            Err(error) => {
+                self.left = 0;
+                Some(Err(error))
+            }
+            Ok(0) => {
+                self.left = 0;
+                None
+            }
+            Ok(at) => {
+                self.at = at;
+                Some(Ok(at))
+            }
+        }
+    }
+}
+
 /// Tracks layout works and answers whether panes under them are being drawn.
 ///
 /// Reads are cached until `refresh`, so a reader that asks about many panes sharing ancestors
@@ -160,8 +193,8 @@ impl TrackedLayouts for Layouts {
 ///
 /// Every reader holds the same one, so it is shared (`Rc<Layouts>`) and its methods take `&self`.
 pub struct Layouts {
-    memory: Rc<dyn Memory>,
-    names: Rc<ClassNames>,
+    memory: Arc<dyn Memory>,
+    names: Arc<ClassNames>,
     /// Where this game's panes keep their fields, for every reader that reads them here.
     pub shape: lyt::PaneShape,
     roots: RefCell<IndexMap<i64, Layout>>,
@@ -219,14 +252,14 @@ pub type Cached = Rc<dyn Fn(i64) -> Option<Vec<u8>>>;
 impl Layouts {
     /// `Layouts(memory, names, shape)`; Python's default `shape` is `lyt::ORAS`, and its default
     /// `cached` None.
-    pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>, shape: lyt::PaneShape) -> Self {
+    pub fn new(memory: Arc<dyn Memory>, names: Arc<ClassNames>, shape: lyt::PaneShape) -> Self {
         Layouts::with_cached(memory, names, shape, None)
     }
 
     /// `Layouts(memory, names, shape, cached)`.
     pub fn with_cached(
-        memory: Rc<dyn Memory>,
-        names: Rc<ClassNames>,
+        memory: Arc<dyn Memory>,
+        names: Arc<ClassNames>,
         shape: lyt::PaneShape,
         cached: Option<Cached>,
     ) -> Self {
@@ -730,6 +763,37 @@ impl Layouts {
         Ok(named(&self.name(address)?))
     }
 
+    /// The pane `pane` hangs from, 0 at a layout's root.
+    pub fn parent(&self, pane: i64) -> Result<i64> {
+        u32(&self.pane(pane)?, lyt::PARENT)
+    }
+
+    /// The panes `pane` hangs from, nearest first, up to its layout's root or `depth` of
+    /// them. Python's default `depth` is `MAX_DEPTH`.
+    ///
+    /// Python's is a generator, each parent read as it is asked for, and a caller that stops
+    /// early reads no further: so is this iterator, which ends after a read that failed.
+    pub fn parents(&self, pane: i64, depth: i64) -> Parents<'_> {
+        Parents {
+            layouts: self,
+            at: pane,
+            left: depth,
+        }
+    }
+
+    /// Whether `pane` is `above` or hangs from it, at any depth.
+    pub fn hangs_from(&self, pane: i64, above: i64) -> Result<bool> {
+        if pane == above {
+            return Ok(true);
+        }
+        for at in self.parents(pane, MAX_DEPTH) {
+            if at? == above {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn head(&self, address: i64, size: i64) -> Result<Vec<u8>> {
         // A read no longer than the object: in Sun the byte after one may be the GPU's (ADR-0035).
         if !self.panes.borrow().contains_key(&(address, size)) {
@@ -882,6 +946,20 @@ impl Layouts {
             .get(&root)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Every pane under a tracked root, with its name, as its tree was last walked: read
+    /// nothing, where `pane_name` reads a pane not read since `refresh`. Python's `strict` zip
+    /// cannot fail: `walk` writes both together.
+    pub fn named(&self, root: i64) -> IndexMap<i64, String> {
+        let contents = self.contents.borrow();
+        let names = self.pane_names.borrow();
+        match (contents.get(&root), names.get(&root)) {
+            (Some(panes), Some(names)) => {
+                panes.keys().copied().zip(names.iter().cloned()).collect()
+            }
+            _ => IndexMap::new(),
+        }
     }
 
     /// The children of a pane under a tracked root, in order, as its tree was last walked.

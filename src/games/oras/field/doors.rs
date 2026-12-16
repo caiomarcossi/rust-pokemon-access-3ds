@@ -21,7 +21,7 @@
 
 use std::cell::{Cell as Slot, RefCell};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 
@@ -105,7 +105,7 @@ pub struct RotatingDoors;
 impl Landform for RotatingDoors {
     fn watch(
         &self,
-        memory: Rc<dyn Memory>,
+        memory: Arc<dyn Memory>,
         _image: &[u8],
         _text: &GameText,
     ) -> Option<Rc<dyn Tracked>> {
@@ -137,7 +137,7 @@ pub fn stand(ground: Ground, doors: Vec<RotatingDoor>) -> Ground {
 /// ground is, since they turn as the player walks: `RotatingDoors`' watch.
 pub struct DoorTurns {
     pub classes: Vec<&'static str>,
-    memory: Rc<dyn Memory>,
+    memory: Arc<dyn Memory>,
     sequence: Slot<Option<i64>>,
     vtable: Slot<i64>,
     doors: RefCell<Vec<i64>>,
@@ -145,7 +145,7 @@ pub struct DoorTurns {
 }
 
 impl DoorTurns {
-    pub fn new(memory: Rc<dyn Memory>) -> Self {
+    pub fn new(memory: Arc<dyn Memory>) -> Self {
         DoorTurns {
             classes: vec![CLASS],
             memory,
@@ -210,7 +210,7 @@ impl DoorTurns {
         Ok(out)
     }
 
-    /// A door's pivot as a cell, the one south-east of the corner: read once, since a door
+    /// A door's pivot as a cell, the one southeast of the corner: read once, since a door
     /// never moves.
     fn pivot(&self, door: i64) -> Result<Option<(i64, i64)>> {
         if !self.pivots.borrow().contains_key(&door) {

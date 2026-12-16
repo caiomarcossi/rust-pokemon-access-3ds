@@ -56,8 +56,10 @@
 //! - ADR-0043: a screen's cursor is read from its own objects, its details said once the screen
 //!   names its item.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -65,9 +67,14 @@ use crate::core::binary::{u16, u32};
 use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
 use crate::games::common::cursors::shared::{CursorItem, CursorPoll};
+use crate::games::common::layout::{Layouts, MAX_DEPTH};
+use crate::games::common::pokemon;
+use crate::games::common::screen::ScreenText;
+use crate::games::common::screen_order::by_rows;
+use crate::games::sm::SPECIES_MAX;
 use crate::games::sm::heaps::readable;
-use crate::games::sm::moved::{Word, Words};
-use crate::games::sm::text::SunText;
+use crate::games::sm::rom::text::SunText;
+use crate::games::sm::screens::moved::{Word, Words};
 use crate::py::Result;
 
 pub const PROCESS: &str = "N3app3bag7BagProcE";
@@ -133,14 +140,14 @@ fn pocket_line(lines: &[(i64, i64)], pocket: i64) -> Option<i64> {
 /// The name of the item the Bag's frame says its list's cursor is on, and of its pocket as it
 /// changes, while the Bag runs.
 pub struct BagSource {
-    memory: Rc<dyn Memory>,
-    now: Rc<dyn Memory>,
-    names: Rc<ClassNames>,
+    memory: Arc<dyn Memory>,
+    now: Arc<dyn Memory>,
+    names: Arc<ClassNames>,
     text: Option<Rc<SunText>>,
     items: i64,
     process: Rc<dyn Fn() -> Option<i64>>,
     view: Rc<dyn Fn() -> i64>,
-    frame: Option<(i64, i64, i64)>,
+    frame: (i64, i64, i64),
     medicine: i64,
     /// The list's cursor: the one whose words named the item the frame had chosen. Sun's
     /// cursors mark no menu rows (`CursorPoll.rows`), as gen 6's Bag finds its list's by.
@@ -165,25 +172,27 @@ pub struct BagSource {
     /// The layouts of a battle's Bag's list while its pocket is empty, which then shows its
     /// empty word with no cursor over it. A set only tested and subtracted from.
     pub empty: HashSet<i64>,
+    /// Whether the Bag the last poll found is a battle's, which names no item.
+    pub battle: bool,
 }
 
 impl BagSource {
     /// `process` is the running process and `view` the Bag's view the chains last found, or
-    /// 0; `frame` the version's (process -> frame, item, pocket) offsets, None where they are
-    /// not measured, and `medicine` its number for the first pocket; `items` the item names'
+    /// 0; `frame` the version's (process -> frame, item, pocket) offsets, and `medicine` its
+    /// number for the first pocket; `items` the item names'
     /// file. `now` reads the frame's choice as asked, where `memory` may answer from reads
     /// fetched as the poll began. Python's `view` defaults to `lambda: 0`, and `now` to None.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        memory: Rc<dyn Memory>,
-        names: Rc<ClassNames>,
+        memory: Arc<dyn Memory>,
+        names: Arc<ClassNames>,
         text: Option<Rc<SunText>>,
         items: i64,
         process: Rc<dyn Fn() -> Option<i64>>,
-        frame: Option<(i64, i64, i64)>,
+        frame: (i64, i64, i64),
         medicine: i64,
         view: Rc<dyn Fn() -> i64>,
-        now: Option<Rc<dyn Memory>>,
+        now: Option<Arc<dyn Memory>>,
     ) -> Self {
         BagSource {
             now: now.unwrap_or_else(|| memory.clone()),
@@ -203,15 +212,17 @@ impl BagSource {
             viewed: false,
             lists: HashSet::new(),
             empty: HashSet::new(),
+            battle: false,
         }
     }
 
     /// Every tick: the item and pocket the frame the last poll found has chosen
     /// (`moved.Moved`).
     pub fn words(&self) -> Result<Words> {
-        let (Some(at), Some((_at, item_at, pocket_at))) = (self.at, self.frame) else {
+        let Some(at) = self.at else {
             return Ok(Words::new());
         };
+        let (_at, item_at, pocket_at) = self.frame;
         Ok(Words::from([(
             at,
             Word::Bytes(self.memory.read(at + item_at, pocket_at + 4 - item_at)?),
@@ -241,16 +252,16 @@ impl BagSource {
         }
         self.lists = HashSet::new();
         self.empty = HashSet::new();
+        self.battle = false;
         let frame = self.frame_at()?;
         self.at = frame;
-        let (Some(frame), Some(text), Some((_at, item_at, pocket_at))) =
-            (frame, self.text.clone(), self.frame)
-        else {
+        let (Some(frame), Some(text)) = (frame, self.text.clone()) else {
             self.cursor = None;
             self.pocket_number = None;
             self.pocket = None;
             return Ok((IndexMap::new(), None));
         };
+        let (_at, item_at, pocket_at) = self.frame;
         let data = self.now.read(frame + item_at, pocket_at + 4 - item_at)?;
         let (number, pocket) = (u16(&data, 0)?, u32(&data, pocket_at - item_at)?);
         let name = if number != 0 {
@@ -269,6 +280,7 @@ impl BagSource {
             }
         }
         let battle = self.battle(frame)?;
+        self.battle = battle;
         if self.cursor.is_none() && !battle {
             return Ok((IndexMap::new(), None));
         }
@@ -351,9 +363,7 @@ impl BagSource {
     /// view's (`viewed`).
     fn frame_at(&mut self) -> Result<Option<i64>> {
         self.viewed = false;
-        let Some(layout) = self.frame else {
-            return Ok(None);
-        };
+        let layout = self.frame;
         let process = (self.process)();
         let frame = match process {
             Some(process) if self.names.of_object(process)?.as_deref() == Some(PROCESS) => {
@@ -392,5 +402,243 @@ impl BagSource {
         }
         let setup = u32(&self.memory.read(frame + SETUP, 4)?, 0)?;
         Ok(readable(setup, 1) && self.memory.read(setup, 1)? == [BATTLE_MODE])
+    }
+}
+
+/// The Bag list's cursor's items, as its frame names them (`items`).
+#[derive(Default)]
+pub struct BagRows {
+    /// The words of the Bag list's cursor's item last, by cursor, and whether they were cut
+    /// from more (`items`).
+    words: IndexMap<i64, (Vec<String>, bool, String)>,
+    /// The words a battle's Bag's row last said, by cursor: it names no item
+    /// (`items`).
+    rows: IndexMap<i64, Vec<String>>,
+    /// A battle's Bag's row that read as its last words cut short, waiting a poll for
+    /// others (`items`).
+    torn: IndexMap<i64, CursorItem>,
+}
+
+impl BagRows {
+    pub fn new() -> Self {
+        BagRows::default()
+    }
+
+    /// The Bag list's cursor's items as its frame names them. A pocket turning slides the
+    /// list under the cursor, over the last pocket's item and the new one's at once for a poll,
+    /// "Poké Ball, Work Up", "Oran Berry, Work Up" (us_party): an item is the words naming the
+    /// item the frame has chosen, or, none naming it, the words not naming the one it had chosen
+    /// before: a TM is chosen by its number, "TM01", and its row says its move, "Work Up". The
+    /// words the cursor last had, either item cut so, are no move: the frame a poll behind the
+    /// slide, or the slide ending on them. An item carried with Y is said again as it moves, its
+    /// words the same (us_bag). A row caught as the game writes it, the chosen item's name cut
+    /// short, "Poké B" (us_pokemart's Sell), or the last one's, "Paraly" for Paralyze Heal as
+    /// the Free Space came to Potion (us_bag), waits a poll for its words. And words that change
+    /// to name another item than the one the frame still has chosen are the frame's item: as
+    /// an item carried with Y was dropped, the row under the cursor said "Potion" for most of a
+    /// second, the frame on Awakening, the item dropped and the next key's step up from it
+    /// (sun_bag, 103.33 s). So a drop says the item dropped, which gen 6's says nothing of
+    /// (`common.bag_sort`): its row is said as no other's would be.
+    ///
+    /// A battle's Bag names no item, and `rows` are its list's layouts. A row caught as the
+    /// game writes it there is the words its cursor last had, cut to the new row's length:
+    /// "Super Pot" as the pocket turned with the cursor on its fourth row, Super Potion, to a
+    /// pocket whose fourth is Awakening, nine letters, and "Antidote" the poll after
+    /// (sun_battle_and_z_moves). Such a row waits a poll, and is said then where no other
+    /// words have come for its cursor: nothing tells it from a name that is all there.
+    ///
+    /// Python's `rows` defaults to none.
+    pub fn items(
+        &mut self,
+        items: Vec<CursorItem>,
+        chosen: &IndexMap<i64, String>,
+        rows: &HashSet<i64>,
+    ) -> Vec<CursorItem> {
+        let waiting = std::mem::take(&mut self.torn);
+        let moved: HashSet<i64> = items.iter().map(|item| item.cursor).collect();
+        let mut out: Vec<CursorItem> = Vec::new();
+        for (cursor, item) in &waiting {
+            if !moved.contains(cursor) {
+                self.rows.insert(
+                    *cursor,
+                    item.pieces.iter().map(|piece| piece.text.clone()).collect(),
+                );
+                out.push(item.clone());
+            }
+        }
+        for item in items {
+            let Some(name) = chosen.get(&item.cursor) else {
+                self.words.shift_remove(&item.cursor);
+                if item.pieces.iter().any(|piece| rows.contains(&piece.root)) {
+                    let words: Vec<String> =
+                        item.pieces.iter().map(|piece| piece.text.clone()).collect();
+                    let torn = !waiting.contains_key(&item.cursor)
+                        && words.iter().any(|text| {
+                            self.rows.get(&item.cursor).is_some_and(|last| {
+                                last.iter().any(|was| {
+                                    !text.is_empty()
+                                        && text != was
+                                        && was.starts_with(text.as_str())
+                                })
+                            })
+                        });
+                    if torn {
+                        self.torn.insert(item.cursor, item);
+                        continue;
+                    }
+                    self.rows.insert(item.cursor, words);
+                }
+                out.push(item);
+                continue;
+            };
+            let (last, last_cut, left) =
+                self.words
+                    .get(&item.cursor)
+                    .cloned()
+                    .unwrap_or((Vec::new(), false, name.clone()));
+            if item.pieces.iter().any(|piece| {
+                !piece.text.is_empty()
+                    && piece.text != *name
+                    && (name.starts_with(&piece.text) || left.starts_with(&piece.text))
+            }) {
+                continue;
+            }
+            // An item with no pieces, which Python's `item.pieces[0]` would fail on, is left as it
+            // is.
+            let item = match item.pieces.first() {
+                Some(first)
+                    if self.words.contains_key(&item.cursor)
+                        && *name == left
+                        && !item
+                            .pieces
+                            .iter()
+                            .any(|piece| piece.text.contains(name.as_str()))
+                        && !item.pieces.iter().map(|piece| &piece.text).eq(last.iter()) =>
+                {
+                    CursorItem {
+                        pieces: vec![ScreenText {
+                            text: name.clone(),
+                            ..first.clone()
+                        }],
+                        ..item
+                    }
+                }
+                _ => item,
+            };
+            let named = _naming(&item, name, &left);
+            let words: Vec<String> = named
+                .pieces
+                .iter()
+                .map(|piece| piece.text.clone())
+                .collect();
+            let cut = named.pieces != item.pieces;
+            let cursor = item.cursor;
+            if named.opened || words != last || !(cut || last_cut) {
+                out.push(named);
+            }
+            self.words.insert(cursor, (words, cut, name.clone()));
+        }
+        out
+    }
+}
+
+/// The Bag's party plate under its cursor, while the Bag asks which Pokémon an item
+/// is for (`BagSource.plate`).
+pub struct PartyPlate {
+    memory: Arc<dyn Memory>,
+    names: Arc<ClassNames>,
+    layouts: Rc<Layouts>,
+    source: Rc<RefCell<BagSource>>,
+    seen: Vec<String>,
+    /// The Bag's party plate's words as last said, or none while no plate is chosen
+    /// (`poll`).
+    said: Vec<String>,
+}
+
+impl PartyPlate {
+    /// `memory` reads the plate's Pokémon; `source` finds the plate.
+    pub fn new(
+        memory: Arc<dyn Memory>,
+        names: Arc<ClassNames>,
+        layouts: Rc<Layouts>,
+        source: Rc<RefCell<BagSource>>,
+    ) -> Self {
+        PartyPlate {
+            memory,
+            names,
+            layouts,
+            source,
+            seen: Vec::new(),
+            said: Vec::new(),
+        }
+    }
+
+    /// The cursors with the Bag's party plate under its cursor as an item of its own while
+    /// the Bag asks which Pokémon (`BagSource.plate`): its words, "Nyah Lv. 8 1/25", once the
+    /// plate shows its Pokémon's name, as the plate chosen opens to; a plate still closing
+    /// showed the last one's. Said as it changes, once its words read the same two polls
+    /// running: the plate opening was caught half written, "Puka5 l" (us_bag).
+    pub fn poll(&mut self, cursors: CursorPoll, on_screen: &[ScreenText]) -> Result<CursorPoll> {
+        let found = self.source.borrow().plate()?;
+        let held = match found {
+            None => None,
+            Some((_plates, _number, param)) => {
+                pokemon::read(&*self.memory, &self.names, param, SPECIES_MAX)?
+            }
+        };
+        let (Some((plates, number, _param)), Some(held)) = (found, held) else {
+            self.said.clear();
+            self.seen.clear();
+            return Ok(cursors);
+        };
+        let pane = format!("{PLATE_PANE}{number:02}");
+        let mut under: Vec<ScreenText> = Vec::new();
+        for piece in on_screen {
+            for at in self.layouts.parents(piece.r#box, MAX_DEPTH) {
+                if self.layouts.pane_name(at?)? == pane {
+                    under.push(piece.clone());
+                    break;
+                }
+            }
+        }
+        let pieces = by_rows(under);
+        let words: Vec<String> = pieces.iter().map(|piece| piece.text.clone()).collect();
+        let steady = words == self.seen;
+        self.seen = words.clone();
+        if !steady || !words.contains(&held.nickname) || words == self.said {
+            return Ok(cursors);
+        }
+        let opened = self.said.is_empty();
+        self.said = words;
+        let mut cursors = cursors;
+        cursors.items.push(CursorItem::new(plates, pieces, opened));
+        Ok(cursors)
+    }
+}
+
+/// The item's pieces naming `name`, where any do; else those not naming `left`, where any
+/// do not; else the item as it is.
+fn _naming(item: &CursorItem, name: &str, left: &str) -> CursorItem {
+    let mut pieces: Vec<ScreenText> = item
+        .pieces
+        .iter()
+        .filter(|piece| piece.text.contains(name))
+        .cloned()
+        .collect();
+    if pieces.is_empty() {
+        pieces = item
+            .pieces
+            .iter()
+            .filter(|piece| !piece.text.contains(left))
+            .cloned()
+            .collect();
+    }
+    if pieces.is_empty() {
+        item.clone()
+    } else {
+        CursorItem {
+            pieces,
+            ..item.clone()
+        }
     }
 }

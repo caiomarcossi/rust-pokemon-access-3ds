@@ -2,7 +2,7 @@
 //! Rowlet, the HP box one layout with a panel a side, names and numbers as TextBoxes, and a
 //! `btl::BtlvGaugeBase` a panel.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::fake_layouts::FakeLayouts;
 use super::fake_memory::{CODE, FakeClasses, FakeMemory};
@@ -11,9 +11,9 @@ use crate::core::rtti::ClassNames;
 use crate::games::common::battle::{GAUGE_RECORD, MAX_ASKS, RECORD_PARAM};
 use crate::games::common::screen::ScreenText;
 use crate::games::common::{lyt, pokemon};
-use crate::games::sm::battle as hp;
-use crate::games::sm::battle::{SunBattleReader, SunOpponentsParty};
 use crate::games::sm::lyt::SHAPE;
+use crate::games::sm::screens::battle as hp;
+use crate::games::sm::screens::battle::{SunBattleReader, SunOpponentsParty};
 
 const BOX: i64 = 0x30330000;
 const MINE: i64 = BOX + 0x1000;
@@ -31,7 +31,7 @@ const MAXIMUM: i64 = 5;
 const FULLWIDTH_22: &str = "\u{ff12}\u{ff12}";
 
 struct Battle {
-    memory: Rc<FakeMemory>,
+    memory: Arc<FakeMemory>,
     gauge_class: i64,
     param_class: i64,
     fake: FakeLayouts,
@@ -54,7 +54,7 @@ impl Battle {
             fake.pane(panel, root);
         }
         fake.track().unwrap();
-        let names = Rc::new(ClassNames::new(memory.clone(), CODE));
+        let names = Arc::new(ClassNames::new(memory.clone(), CODE));
         let reader = SunBattleReader::new(memory.clone(), names, fake.layouts.clone());
         let mut battle = Battle {
             memory,
@@ -134,7 +134,7 @@ fn test_a_trainer_s_party_is_the_balls_its_tray_queues_once_they_hold() {
     fake.project(work, 400.0);
     let mut reader = SunOpponentsParty::new(
         memory.clone(),
-        Rc::new(ClassNames::new(memory.clone(), CODE)),
+        Arc::new(ClassNames::new(memory.clone(), CODE)),
         fake.layouts.clone(),
     );
     let queues: [[i64; 6]; 2] = [[4, 1, 0, -1, -1, -1], [3, 0, -1, -1, -1, -1]];
@@ -187,6 +187,17 @@ fn screen(battle: &Battle) -> Vec<ScreenText> {
     screen_with(battle, "22", FULLWIDTH_22, "5", "5")
 }
 
+/// `screen(battle, theirs=theirs)`.
+fn screen_of(battle: &Battle, theirs: &str) -> Vec<ScreenText> {
+    let mut pieces = screen(battle);
+    for piece in &mut pieces {
+        if piece.r#box == 10 + NAME {
+            piece.text = theirs.to_string();
+        }
+    }
+    pieces
+}
+
 /// The box as sun_9 drew it: the name and level on one row, the HP on another with the
 /// layout file's "/", the maximum in fullwidth digits; the enemy's panel with the name and level
 /// alone.
@@ -227,6 +238,39 @@ fn test_each_side_is_said_from_its_panel_with_the_sign_of_the_pokemon_its_gauge_
     assert_eq!(
         settle(&mut battle, &pieces),
         strings(&["Rowlet♀ L5 22/22", "Popplio♂ L5 100%"])
+    );
+}
+
+/// The reader reads the Ultra games' battles too, and a record of Poipole's species, 803, was
+/// no Pokémon to it while Sun's last, 802, bounded the record: its side went unsaid.
+#[test]
+fn test_an_ultra_games_species_past_suns_last_is_read() {
+    let mut battle = Battle::new();
+    battle.memory.write(
+        PARAMS + 0x200 + pokemon::RECORD_IN_PARAM,
+        &record_of("Popplio", pokemon::MALE, 803),
+    );
+    let pieces = screen(&battle);
+    assert_eq!(
+        settle(&mut battle, &pieces),
+        strings(&["Rowlet♀ L5 22/22", "Popplio♂ L5 100%"])
+    );
+}
+
+/// The story names Nihilego "???" in the Aether Foundation's battle, its panel's name with no
+/// letter or digit in it, and its side went unsaid: the HP key said "no battle", where the bar
+/// was drawn (sun_aether_foundation_nihilego_encounter).
+#[test]
+fn test_a_name_with_no_letter_in_it_is_a_side_s_name() {
+    let mut battle = Battle::new();
+    battle.memory.write(
+        PARAMS + 0x200 + pokemon::RECORD_IN_PARAM,
+        &record_of("???", 2, 793),
+    );
+    let pieces = screen_of(&battle, "???");
+    assert_eq!(
+        settle(&mut battle, &pieces),
+        strings(&["Rowlet♀ L5 22/22", "??? L5 100%"])
     );
 }
 
@@ -288,6 +332,20 @@ fn test_the_players_hp_is_said_once_the_count_has_held_for_a_poll() {
     let hurt = screen_with(&battle, "18", FULLWIDTH_22, "5", "5");
     assert_eq!(battle.heard(&hurt), strings(&[]));
     assert_eq!(battle.heard(&hurt), strings(&["Rowlet♀ L5 18/22"]));
+}
+
+/// A Z-Move took the box a fifth of a second after Venoshock's count ended, and Neptune's HP
+/// was said after the Z-Move or not at all (sun_aether_foundation_nihilego_encounter).
+#[test]
+fn test_a_reading_held_a_poll_short_is_said_as_the_box_goes() {
+    let mut battle = Battle::new();
+    let full = screen(&battle);
+    settle(&mut battle, &full);
+    battle.counting(battle.mine, 18, 18);
+    let hurt = screen_with(&battle, "18", FULLWIDTH_22, "5", "5");
+    assert_eq!(battle.heard(&hurt), strings(&[]));
+    assert_eq!(battle.heard(&[]), strings(&["Rowlet♀ L5 18/22"]));
+    assert_eq!(settle(&mut battle, &hurt), strings(&[]));
 }
 
 /// Screen text said "Rowlet 5 22 22" and each step of the count.

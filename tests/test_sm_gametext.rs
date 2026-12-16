@@ -6,22 +6,17 @@ use std::collections::HashSet;
 use indexmap::IndexMap;
 
 use crate::games::common::field::things::{FURNITURE_SOURCE, WARP_SOURCE};
-use crate::games::sm::field::place_of;
-use crate::games::sm::gametext::{self, Sign};
-use crate::games::sm::script;
-use crate::games::sm::text::SunText;
-use crate::games::sm::zones::{self, Area, Record, SunZones};
-
-const PROC: i64 = 46;
-const RETN: i64 = 48;
-const CALL: i64 = 49;
-const SWITCH: i64 = 129;
-const CASETBL: i64 = 130;
-const SYSREQ_N: i64 = 135;
+use crate::games::common::pawn::{self, CALL, CASETBL, PROC, PUSH_C, RETN, SWITCH, SYSREQ_N};
+use crate::games::sm::field::reader::place_of;
+use crate::games::sm::field::zones::{self, Area, Record, SunZones};
+use crate::games::sm::rom::gametext::{self, Sign};
+use crate::games::sm::rom::script;
+use crate::games::sm::rom::text::SunText;
+use crate::py;
 
 /// A packed push of a constant: the opcode low, the value high.
 fn push(value: i64) -> i64 {
-    (value & 0xFFFF) << 16 | script::PUSH_P_C
+    (value & 0xFFFF) << 16 | pawn::PUSH_P_C
 }
 
 /// One cell in Pawn's compact encoding, 7 bits a byte, the first byte's 0x40 its sign.
@@ -85,7 +80,7 @@ fn zone_script() -> Vec<u8> {
     // struct.pack("<IHBBHHIIIIIIIIII", ...)
     let mut head: Vec<u8> = Vec::new();
     head.extend((cod + body.len() as u32).to_le_bytes());
-    head.extend((script::MAGIC as u16).to_le_bytes());
+    head.extend((pawn::MAGIC as u16).to_le_bytes());
     head.extend([10u8, 10u8]);
     head.extend(0x1Cu16.to_le_bytes());
     head.extend(8u16.to_le_bytes());
@@ -118,6 +113,74 @@ fn test_a_case_shows_the_first_line_passed_to_a_call_that_comes_to_the_message_w
     assert_eq!(read.line(6, None).unwrap(), None);
 }
 
+/// Six helpers each calling the next, the last calling the one that shows text, seven calls
+/// in all, past `script.DEPTH`: case 3 hands line 7 to the first, and case 4 line 8 to the
+/// last.
+fn chained_script() -> Vec<u8> {
+    let rel = |at: i64, target: i64| (target - at) & 0xFFFFFFFF;
+
+    let mut code: Vec<i64> = vec![PROC, SYSREQ_N, 0, 0, RETN]; // 0x00 shows text
+    let helpers: Vec<i64> = (0..6).map(|k| 0x14 + 0x14 * k).collect();
+    for (k, &start) in helpers.iter().enumerate() {
+        let next = if k < 5 { helpers[k + 1] } else { 0 };
+        code.extend([PROC, push(0), CALL, rel(start + 8, next), RETN]);
+    }
+    #[rustfmt::skip]
+    let cases = [
+        PROC, push(7), push(4), CALL, rel(0x98, helpers[0]), RETN,    // 0x8c case 3's
+        PROC, push(8), push(4), CALL, rel(0xB0, helpers[5]), RETN,    // 0xa4 case 4's
+        PROC, SWITCH, rel(0xC0, 0xE4),                                 // 0xbc main
+        push(0), CALL, rel(0xCC, 0x8C),                                // 0xc8 case 3
+        push(0), CALL, rel(0xD8, 0xA4),                                // 0xd4 case 4
+        RETN,                                                          // 0xe0
+    ];
+    code.extend(cases);
+    let table = 0xE4;
+    code.extend([
+        CASETBL,
+        2,
+        rel(table + 4, 0xE0),
+        3,
+        rel(table + 12, 0xC8),
+        4,
+        rel(table + 20, 0xD4),
+    ]);
+    let cod: u32 = 0x40;
+    let body: Vec<u8> = code.iter().flat_map(|&cell| compact(cell)).collect();
+    // struct.pack("<IHBBHHIIIIIIIIII", ...)
+    let mut head: Vec<u8> = Vec::new();
+    head.extend((cod + body.len() as u32).to_le_bytes());
+    head.extend((pawn::MAGIC as u16).to_le_bytes());
+    head.extend([10u8, 10u8]);
+    head.extend(0x1Cu16.to_le_bytes());
+    head.extend(8u16.to_le_bytes());
+    head.extend(le32(&[
+        cod as i64,
+        cod as i64 + 4 * code.len() as i64,
+        0,
+        0,
+        0xBC,
+        0x38,
+        0x38,
+        0x40,
+        0x40,
+        0x40,
+    ]));
+    head.resize(0x38, 0);
+    head.extend(le32(&[0, script::MESSAGE]));
+    head.extend(body);
+    head
+}
+
+/// The last helper is met at the bottom of case 3's search, with no call left to follow to
+/// the text, and was kept as showing nothing: case 4, calling it straight, showed no line.
+#[test]
+fn test_a_helper_first_met_too_deep_still_shows_its_line_when_called_nearer() {
+    let read = script::ZoneScript::new(&chained_script()).unwrap();
+    assert_eq!(read.line(3, None).unwrap(), None);
+    assert_eq!(read.line(4, None).unwrap(), Some(8));
+}
+
 #[test]
 fn test_a_pack_reads_each_zone_s_script_and_none_for_one_it_cannot() {
     let (first, broken) = (zone_script(), b"not a script".to_vec());
@@ -134,6 +197,265 @@ fn test_a_pack_reads_each_zone_s_script_and_none_for_one_it_cannot() {
     let read = script::scripts(&pack).unwrap();
     assert!(read.len() == 2 && read[1].is_none());
     assert_eq!(read[0].as_ref().unwrap().line(3, None).unwrap(), Some(5));
+}
+
+/// Numbers a tunnel's case hands a helper before the place: read as one, (64, 0) on the ground.
+const OTHER: [f64; 4] = [-1.0, 64.0, 500.0, 0.0];
+
+/// A zone's script as the Trainers' School's: each case calls a function of its own handing
+/// a helper these numbers, the last pushed first, as Pawn passes them; the helper's code is
+/// `helper`, then a return. A case of `native` hands the helper `OTHER` first and then its
+/// numbers to the script's one native, whose hash is `named`, as Sun's tunnel does.
+fn crossing_script(
+    cases: &[(i64, Vec<f64>)],
+    helper: &[i64],
+    native: &[i64],
+    named: i64,
+) -> Vec<u8> {
+    let rel = |at: i64, target: i64| (target - at) & 0xFFFFFFFF;
+    let bits = |number: f64| (number as f32).to_bits() as i64;
+
+    let mut code: Vec<i64> = vec![PROC];
+    code.extend(helper);
+    code.push(RETN); // 0x00 the helper
+    let mut starts: Vec<i64> = Vec::new();
+    for (case, numbers) in cases {
+        starts.push(4 * code.len() as i64);
+        code.push(PROC);
+        let first: &[f64] = if native.contains(case) {
+            &OTHER
+        } else {
+            numbers
+        };
+        for &number in first.iter().rev() {
+            code.extend([PUSH_C, bits(number)]);
+        }
+        code.extend([push(4 * first.len() as i64), CALL]);
+        code.push(rel(4 * (code.len() as i64 - 1), 0));
+        if native.contains(case) {
+            for &number in numbers.iter().rev() {
+                code.extend([PUSH_C, bits(number)]);
+            }
+            code.extend([SYSREQ_N, 0, 4 * numbers.len() as i64]);
+        }
+        code.push(RETN);
+    }
+    let main = 4 * code.len() as i64;
+    code.extend([PROC, SWITCH, 0]);
+    let mut entries: Vec<i64> = Vec::new();
+    for &start in &starts {
+        entries.push(4 * code.len() as i64);
+        code.extend([push(0), CALL]);
+        code.push(rel(4 * (code.len() as i64 - 1), start));
+    }
+    code.push(RETN);
+    let table = 4 * code.len() as i64;
+    code[(main / 4 + 2) as usize] = rel(main + 4, table);
+    code.extend([CASETBL, cases.len() as i64, rel(table + 4, table - 4)]);
+    for (index, ((value, _numbers), &entry)) in cases.iter().zip(&entries).enumerate() {
+        code.extend([*value, rel(table + 4 * (3 + 2 * index as i64), entry)]);
+    }
+    let cod = 0x40;
+    let body: Vec<u8> = code.iter().flat_map(|&cell| compact(cell)).collect();
+    // struct.pack("<IHBBHHIIIIIIIIII", ...)
+    let mut head: Vec<u8> = Vec::new();
+    head.extend((cod + body.len() as u32).to_le_bytes());
+    head.extend((pawn::MAGIC as u16).to_le_bytes());
+    head.extend([10u8, 10u8]);
+    head.extend(0x1Cu16.to_le_bytes());
+    head.extend(8u16.to_le_bytes());
+    head.extend(le32(&[
+        cod as i64,
+        cod as i64 + 4 * code.len() as i64,
+        0,
+        0,
+        main,
+        0x38,
+        0x38,
+        0x40,
+        0x40,
+        0x40,
+    ]));
+    head.resize(0x38, 0);
+    head.extend(le32(&[0, named]));
+    head.extend(body);
+    head
+}
+
+/// The Trainers' School's fence's two cases, the angle and the place each puts the player, west
+/// and east; and a case handing three numbers, no place.
+fn school() -> Vec<(i64, Vec<f64>)> {
+    vec![
+        (12, vec![270.0, 896.1, 0.0, 725.36]),
+        (13, vec![90.0, 1215.57, 0.0, 725.36]),
+        (14, vec![1.0, 2.0, 3.0]),
+    ]
+}
+
+const FENCE: (f64, f64) = (1056.0, 724.6);
+const REACH: f64 = zones::CROSSING_REACH;
+
+/// `found == pytest.approx(expected)`: within a millionth of each.
+fn approx(found: Option<(f64, f64, f64)>, expected: (f64, f64, f64)) -> bool {
+    found.is_some_and(|(x, y, z)| {
+        [(x, expected.0), (y, expected.1), (z, expected.2)]
+            .iter()
+            .all(|&(value, expected)| {
+                (value - expected).abs() <= f64::max(1e-6 * f64::abs(expected), 1e-12)
+            })
+    })
+}
+
+#[test]
+fn test_a_case_handing_an_angle_and_a_place_first_says_where_it_puts_the_player() {
+    let read =
+        script::ZoneScript::new(&crossing_script(&school(), &[], &[], script::MESSAGE)).unwrap();
+    let moved = read.moves_to(12, FENCE, REACH).unwrap();
+    assert!(moved.is_some() && approx(moved, (896.1, 0.0, 725.36)));
+    assert_eq!(
+        read.moves_to(12, (2000.0, 724.6), REACH).unwrap(),
+        None,
+        "a place far from the thing"
+    );
+    assert_eq!(read.moves_to(14, FENCE, REACH).unwrap(), None);
+    assert_eq!(read.moves_to(15, FENCE, REACH).unwrap(), None);
+}
+
+/// Verdant Cavern's tunnel: Sun's case of the end at the top of the east ramp, handing the native
+/// the place and an angle, and Ultra Sun's of the other end, handing a helper who is moved and the
+/// place.
+fn tunnel() -> Vec<(i64, Vec<f64>)> {
+    vec![
+        (3, vec![3122.35, 440.0, 1107.4, 180.0]),
+        (2, vec![-1.0, 3043.56, 440.0, 1492.24]),
+    ]
+}
+const RAMP: (f64, f64) = (3034.4, 1486.0);
+const LEDGE: (f64, f64) = (3123.5, 1121.3);
+
+/// Verdant Cavern's tunnel was two objects no way went through, and the den on the terrace
+/// past it had none (sun_verdant_cavern_pathfinding_glitch): each end's case hands on the place
+/// at the other, after numbers that are no place near it.
+#[test]
+fn test_a_tunnel_s_end_says_where_it_puts_the_player_handed_to_the_native_or_a_helper() {
+    let read =
+        script::ZoneScript::new(&crossing_script(&tunnel(), &[], &[3], script::PUT)).unwrap();
+    assert!(approx(
+        read.moves_to(3, RAMP, REACH).unwrap(),
+        (3122.35, 440.0, 1107.4)
+    ));
+    assert!(approx(
+        read.moves_to(2, LEDGE, REACH).unwrap(),
+        (3043.56, 440.0, 1492.24)
+    ));
+    let other =
+        script::ZoneScript::new(&crossing_script(&tunnel(), &[], &[3], script::MESSAGE)).unwrap();
+    assert_eq!(
+        other.moves_to(3, RAMP, REACH).unwrap(),
+        None,
+        "numbers handed to another native"
+    );
+
+    let end = |place: (f64, f64), code: i64| Record {
+        x: place.0,
+        z: place.1,
+        shape: None,
+        zone: Some(0x18),
+        kind: 0x3C,
+        code,
+        ..Default::default()
+    };
+    let area = Area {
+        warps: Vec::new(),
+        things: vec![vec![end(RAMP, 3), end(LEDGE, 2)]],
+        ..Default::default()
+    };
+    let crossed = zones::crossed(&area, &[Some(read)]).unwrap();
+    let [ramp, ledge] = &crossed.things[0][..] else {
+        panic!("two records");
+    };
+    assert_eq!(
+        [ramp.crosses.len(), ledge.crosses.len()],
+        [1, 1],
+        "an end holds its one place"
+    );
+    assert!(approx(Some(ramp.crosses[0]), (3122.35, 440.0, 1107.4)));
+}
+
+/// Hau'oli City's gates of wet paint hand their helper a 1 after the place, and the helper,
+/// given it, moves nobody while work 0x4143 holds under 5; the other gates hand a 0, and the
+/// Trainers' School's fence no fifth number at all.
+#[test]
+fn test_a_gate_handing_its_helper_a_fifth_number_opens_once_the_work_the_helper_tests_holds_enough()
+{
+    let tests = [
+        push(0x4143),
+        SYSREQ_N,
+        0,
+        4,
+        (5 << 16) | pawn::CONST_P_ALT,
+        pawn::JSGEQ,
+        8,
+    ];
+    let school = school();
+    let read = script::ZoneScript::new(&crossing_script(
+        &[
+            (40, vec![0.0, 10301.9, -1000.0, 19497.1, 1.0]),
+            (33, vec![0.0, 10300.7, -1000.0, 18747.5, 0.0]),
+            school[0].clone(),
+        ],
+        &tests,
+        &[],
+        script::MESSAGE,
+    ))
+    .unwrap();
+    assert_eq!(read.opens(40).unwrap(), Some((0x4143, 5)));
+    assert!(read.opens(33).unwrap().is_none() && read.opens(12).unwrap().is_none());
+    assert!(approx(
+        read.moves_to(40, (10301.9, 19397.1), REACH).unwrap(),
+        (10301.9, -1000.0, 19497.1)
+    ));
+}
+
+/// The field lists two things at one place as one, so each of the pair holds where the
+/// other puts the player too; a thing of a crossing's kind putting the player further than ten
+/// cells is no crossing, nor one of another kind.
+#[test]
+fn test_both_things_of_a_crossings_pair_carry_both_places() {
+    let thing = |x: f64, code: i64, kind: i64| Record {
+        x,
+        z: 724.6,
+        shape: None,
+        zone: Some(0x35),
+        kind,
+        code,
+        ..Default::default()
+    };
+    let area = Area {
+        warps: Vec::new(),
+        things: vec![vec![
+            thing(1056.0, 12, 0x2A),
+            thing(1056.0, 13, 0x2A),
+            thing(1056.0, 13, 0x15),
+            thing(2000.0, 12, 0x2A),
+        ]],
+        ..Default::default()
+    };
+    let scripts = [Some(
+        script::ZoneScript::new(&crossing_script(&school(), &[], &[], script::MESSAGE)).unwrap(),
+    )];
+    let read = zones::crossed(&area, &scripts).unwrap();
+    let [first, second, sign, far] = &read.things[0][..] else {
+        panic!("four records");
+    };
+    assert_eq!(first.crosses, second.crosses);
+    let rounded: Vec<(f64, f64, f64)> = first
+        .crosses
+        .iter()
+        .map(|&(x, y, z)| (py::round_to(x, 2), py::round_to(y, 2), py::round_to(z, 2)))
+        .collect();
+    assert_eq!(rounded, [(896.1, 0.0, 725.36), (1215.57, 0.0, 725.36)]);
+    assert!(sign.crosses.is_empty() && far.crosses.is_empty());
 }
 
 const TOWN: i64 = 0x0;
@@ -183,12 +505,10 @@ fn doors_rom() -> SunZones {
     let city = vec![door(2000.0, CITY, OTHER_CENTER)];
     SunZones {
         rows,
-        places: SunText {
-            files: IndexMap::from([(
-                zones::PLACE_NAMES,
-                PLACE_LINES.iter().map(|line| line.to_string()).collect(),
-            )]),
-        },
+        text: SunText::new(IndexMap::from([(
+            zones::PLACE_NAMES,
+            PLACE_LINES.iter().map(|line| line.to_string()).collect(),
+        )])),
         areas: IndexMap::from([
             (
                 0,
@@ -208,6 +528,7 @@ fn doors_rom() -> SunZones {
             ),
         ]),
         plaza: Default::default(),
+        parts: IndexMap::new(),
     }
 }
 
@@ -296,6 +617,120 @@ fn test_a_mark_far_from_every_door_names_none() {
     assert!(!named.contains_key(&(TOWN, place_of(WARP_SOURCE, 3000.0, 1000.0).unwrap())));
 }
 
+/// Hau'oli City's Shopping Mall is walked into where no door is, and the Town Map marks it in
+/// no zone, 1.3 cells from its entrance, as Ultra Sun marks every facility: listed "path" with
+/// no name, the one way a player could not walk through led nobody knew where
+/// (sun_parts_glitch). A cave's mouth nearer the mark is no building, and with no town of the
+/// mark's island on the map it names nothing.
+#[test]
+fn test_a_facility_of_no_zone_names_the_opening_into_a_room_its_mark_is_at() {
+    let (mall, cave) = (0x14, 0x15);
+    let base = doors_rom();
+    let mut rows = base.rows.clone();
+    for (zone, kind) in [(mall, zones::INDOORS), (cave, zones::ENCLOSED)] {
+        pack_u16(&mut rows, zone * zones::ZONE_ROW + zones::ROW_KIND, kind);
+    }
+
+    let opening = |x: f64, to: i64| Record {
+        x,
+        z: 1000.0,
+        shape: None,
+        zone: Some(TOWN),
+        leads_to: Some(to),
+        kind: zones::WARP_OPENING,
+        ..Default::default()
+    };
+    let mut town = base.areas[&0].warps[0].clone();
+    town.extend([opening(7000.0, mall), opening(7100.0, cave)]);
+    let mut areas = base.areas.clone();
+    areas.insert(
+        0,
+        Area {
+            warps: vec![town],
+            things: vec![],
+            ..Default::default()
+        },
+    );
+    let rom = SunZones {
+        rows,
+        areas,
+        ..base
+    };
+    let mut facilities: Vec<String> = vec![String::new(); 21];
+    facilities.extend(["Battle Buffet".to_string(), "Shopping Mall".to_string()]);
+    let loose = (gametext::NO_ZONE, 0x11, 7060, 1000, 22);
+    let (named, _signs) = gametext::doors(
+        &rom,
+        &town_map(&[(TOWN, gametext::MARKED_FACILITY, 0, 0, 21), loose]),
+        &facilities,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        named[&(TOWN, place_of(WARP_SOURCE, 7000.0, 1000.0).unwrap())],
+        "Shopping Mall"
+    );
+    assert!(!named.contains_key(&(TOWN, place_of(WARP_SOURCE, 7100.0, 1000.0).unwrap())));
+    let (named, _signs) = gametext::doors(&rom, &town_map(&[loose]), &facilities, &[]).unwrap();
+    assert!(named.is_empty());
+}
+
+/// Mount Hokulani's Pokémon Center was said "door" where every other was named
+/// (sun/mislabeled_pokemon_center): the zone table counts the mountain a cave's ground, and the
+/// Town Map lists its Center under Route 10, so the mountain lists no facility. A door into a
+/// room from a cave's ground is a building's, and a place listing none says nothing of a kind;
+/// a cave's mouth into another cave is no building.
+#[test]
+fn test_a_mountain_s_pokemon_center_is_one_by_its_kind_though_the_mountain_lists_none() {
+    let (mountain, center, tunnel) = (0x14, 0x15, 0x16);
+    let base = doors_rom();
+    let mut rows = base.rows.clone();
+    for (zone, kind, music) in [
+        (mountain, zones::ENCLOSED, 3),
+        (center, zones::INDOORS, 14),
+        (tunnel, zones::ENCLOSED, 4),
+    ] {
+        let at = zone * zones::ZONE_ROW;
+        pack_u16(&mut rows, at + gametext::ROW_MUSIC, music);
+        pack_u16(&mut rows, at + zones::ROW_PLACE, 2);
+        pack_u16(&mut rows, at + zones::ROW_KIND, kind);
+    }
+
+    let door = |x: f64, to: i64| Record {
+        x,
+        z: 1000.0,
+        shape: None,
+        zone: Some(mountain),
+        leads_to: Some(to),
+        kind: zones::WARP_DOOR,
+        ..Default::default()
+    };
+    let mut areas = base.areas.clone();
+    areas.insert(
+        2,
+        Area {
+            warps: vec![vec![door(9000.0, center), door(9500.0, tunnel)]],
+            things: vec![],
+            ..Default::default()
+        },
+    );
+    let rom = SunZones {
+        rows,
+        areas,
+        ..base
+    };
+    let marks = town_map(&[
+        (TOWN, gametext::MARKED_CENTER, 1000, 1000, 20),
+        (CITY, gametext::MARKED_FACILITY, 0, 0, 20),
+    ]);
+    let mut facilities: Vec<String> = vec![String::new(); 20];
+    facilities.push("Pokémon Center".to_string());
+    let (named, _signs) = gametext::doors(&rom, &marks, &facilities, &[]).unwrap();
+    let at = |x: f64| (mountain, place_of(WARP_SOURCE, x, 1000.0).unwrap());
+    assert_eq!(named[&at(9000.0)], "Pokémon Center");
+    assert!(!named.contains_key(&at(9500.0)));
+}
+
 #[test]
 fn test_a_model_trainers_of_one_class_stand_as_is_that_class_and_each_trainer_their_own() {
     let trainer = |number: i64, model: i64, record: i64| Record {
@@ -311,9 +746,7 @@ fn test_a_model_trainers_of_one_class_stand_as_is_that_class_and_each_trainer_th
 
     let rom = SunZones {
         rows: vec![0u8; zones::ZONE_ROW as usize],
-        places: SunText {
-            files: IndexMap::new(),
-        },
+        text: SunText::new(IndexMap::new()),
         areas: IndexMap::from([(
             0,
             Area {
@@ -328,6 +761,7 @@ fn test_a_model_trainers_of_one_class_stand_as_is_that_class_and_each_trainer_th
             },
         )]),
         plaza: Default::default(),
+        parts: IndexMap::new(),
     };
     let classes: Vec<String> = ["", "", "Youngster", "Lass"]
         .iter()

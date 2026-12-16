@@ -18,7 +18,7 @@ use crate::games::common::dialogue::{PageShown, Shown};
 use crate::games::common::scenes::{
     Described, FILE, GameClock, Recall, Scene, Scenes, last_page, load, shipped,
 };
-use crate::games::sm::field;
+use crate::games::sm::field::reader as field;
 use crate::py::{Log, Result};
 
 /// A part of a story line: text, or a control sequence given as (code, args...).
@@ -324,6 +324,46 @@ id = "room-1"
     reader.arrived(0xDF, &mut say)?;
     reader.arrived(0xE0, &mut say)?;
     assert_eq!(*said.borrow(), ["Your room.", "Your room."]);
+    Ok(())
+}
+
+/// After "Oh no! The Pokémon spotted you!" a battle starts, and the field comes back in the zone
+/// it left, which is no arrival (sun_acerola's_trial): the beat waits for the field, comes as it
+/// starts and not as the battle does, and is let go where the player arrives elsewhere first.
+#[test]
+fn test_a_beat_waiting_for_an_app_comes_as_it_starts() -> Result<()> {
+    let tmp_path = TmpDir::new();
+    let spotted = "Oh no! The Pokémon spotted you!";
+    let (scenes, words) = described(
+        tmp_path.path(),
+        r#"
+[[scene]]
+after = "story:235:16"
+zone = 0xc0
+[[scene.beat]]
+app = "Field::FieldProc"
+id = "run-1"
+"#,
+        "run-1 = A Pikachu runs past.\n",
+        &[(("story", 235, 16), line(&[Part::Text(spotted)]))],
+        &[],
+        None,
+        &quiet(),
+        None,
+    )?;
+    let said: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let mut reader = Scenes::with_monotonic(scenes, said_of(&words));
+    let mut say = |text: &str| said.borrow_mut().push(text.to_string());
+    reader.heard(0, spotted, Some(0xC0), &mut say)?;
+    assert!(!reader.app_started("btl::BattleProc", &mut say)?);
+    assert!(said.borrow().is_empty());
+    assert!(reader.app_started("Field::FieldProc", &mut say)?);
+    assert_eq!(*said.borrow(), ["A Pikachu runs past."]);
+    assert!(!reader.app_started("Field::FieldProc", &mut say)?);
+    reader.heard(0, spotted, Some(0xC0), &mut say)?;
+    reader.arrived(0x91, &mut say)?;
+    reader.app_started("Field::FieldProc", &mut say)?;
+    assert_eq!(*said.borrow(), ["A Pikachu runs past."]);
     Ok(())
 }
 
@@ -889,12 +929,27 @@ fn test_a_beat_is_timed_by_the_games_frames_where_they_can_be_read() -> Result<(
 /// the call opens 2 s into its demo, the chase is described from Sun's own file as it
 /// starts, a beat as each second comes, and the arrival after it once the field has come,
 /// in Route 1's zone 0x0. What follows a line of the call or the field is left out with
-/// no ROM to read the line from.
+/// no ROM to read the line from; a trainer's or a Pokémon's name is the ROM's too, and Wicke's
+/// and Lillie's, lines of its text, given here.
 #[test]
 fn test_a_scene_of_suns_is_said_over_the_demo_it_plays_as() -> Result<()> {
     let (log, logged) = logging();
     use_words(ENGLISH, &field::names())?;
-    let words = nothing_described()?;
+    let words = Rc::new(Described::new(
+        Rc::new(|archive: &str, file: i64, number: i64| {
+            Ok(match (archive, file, number) {
+                ("text", 58, 22) => Some(line(&[Part::Text("Wicke")])),
+                ("text", 58, 6) => Some(line(&[Part::Text("Lillie")])),
+                _ => None,
+            })
+        }),
+        Rc::new(|kind: &str, _: i64| match kind {
+            "trainer" => Some("Hau".to_string()),
+            "pokemon" => Some("Hypno".to_string()),
+            _ => None,
+        }),
+        None,
+    )?);
     let scenes = load(
         shipped(&field::names()),
         &|_: &str, _: i64, _: i64| Ok(None),
@@ -1020,8 +1075,64 @@ fn test_what_kukuis_call_shows_follows_his_line_of_suns_system_text() -> Result<
     Ok(())
 }
 
+/// Kiawe's trial (sun_kiawe's_trial): each round's first dance ends under "Watch carefully
+/// and memorize this dance.", the same words in story files 149, 150 and 152, so each round's
+/// beats follow it only after the round's own first line. "Show me again!" says it again in the
+/// same round. The dancers are what the player's game calls species 105, and the Ultra games'
+/// trial is another, hearing none of Sun's.
+#[test]
+fn test_kiawes_dances_are_told_apart_by_each_rounds_first_line() -> Result<()> {
+    use_words(ENGLISH, &field::names())?;
+    let words = Rc::new(Described::new(
+        Rc::new(|_: &str, _: i64, _: i64| Ok(None)),
+        Rc::new(|kind: &str, number: i64| {
+            (kind == "pokemon" && number == 105).then(|| "Marowak".to_string())
+        }),
+        None,
+    )?);
+    let shown = "Watch carefully and memorize this dance.";
+    let lined = |archive: &str, file: i64, number: i64| {
+        let said = match (archive, file, number) {
+            ("story", 149, 0) => "Begin!",
+            ("story", 150, 0) => "Onward to the second dance!",
+            ("story", 152, 0) => "Onward...to the final dance!",
+            ("story", 149 | 150 | 152, 1) => shown,
+            ("story", 149 | 150 | 152, 2) => "What was different from the previous dance?",
+            _ => return Ok(None),
+        };
+        Ok(Some(line(&[Part::Text(said)])))
+    };
+    for (title, heard) in [(0x0004000000164800, true), (0x00040000001B5000, false)] {
+        let scenes = load(
+            shipped(&field::names()),
+            &lined,
+            &|message: &str| words.known(message),
+            &quiet(),
+            Some(title),
+        )?;
+        let said: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let mut reader = Scenes::new(scenes, said_of(&words), Rc::new(|| Ok(0.0)));
+        let mut say = |text: &str| said.borrow_mut().push(text.chars().take(30).collect());
+        for text in ["Begin!", shown, shown, "Onward to the second dance!", shown] {
+            reader.heard(0, text, Some(0x57), &mut say)?;
+        }
+        let wanted: &[&str] = if heard {
+            &[
+                "Three Marowak stand in a row, ",
+                "Three Marowak stand in a row, ",
+                "The three Marowak dance, twirl",
+            ]
+        } else {
+            &[]
+        };
+        assert_eq!(*said.borrow(), wanted);
+    }
+    Ok(())
+}
+
 /// The timing and the words are two files: each beat's id in one is a message in the other, and
-/// no message is left over (ADR-0040).
+/// no message is left over (ADR-0040). A beat is in one scene of a version: scenes of versions
+/// apart share the words both show, Sun's demo 23 and Moon's 24.
 #[test]
 fn test_every_beat_of_every_scene_shipped_has_english_words() {
     let sun = field::names();
@@ -1034,13 +1145,26 @@ fn test_every_beat_of_every_scene_shipped_has_english_words() {
             .unwrap()
             .parse()
             .unwrap();
-        let beats: Vec<String> = timing["scene"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|scene| scene["beat"].as_array().unwrap().iter())
-            .map(|beat| beat["id"].as_str().unwrap().to_string())
-            .collect();
+        let mut versions: IndexMap<String, Vec<Option<HashSet<i64>>>> = IndexMap::new();
+        for scene in timing["scene"].as_array().unwrap() {
+            let titles: Option<HashSet<i64>> = scene.get("title").map(|only| match only {
+                ::toml::Value::Array(titles) => {
+                    titles.iter().map(|one| one.as_integer().unwrap()).collect()
+                }
+                only => HashSet::from([only.as_integer().unwrap()]),
+            });
+            for beat in scene["beat"].as_array().unwrap() {
+                let id = beat["id"].as_str().unwrap();
+                let others = versions.entry(id.to_string()).or_default();
+                for other in others.iter() {
+                    let (Some(titles), Some(other)) = (&titles, other) else {
+                        panic!("{} {id} in two scenes of a version", game.display());
+                    };
+                    assert!(titles.is_disjoint(other), "{} {id}", game.display());
+                }
+                others.push(titles.clone());
+            }
+        }
         let source = fs::read_to_string(game.join("en").join("scenes.ftl")).unwrap();
         let body = match fluent_syntax::parser::parse(source.as_str()) {
             Ok(resource) => resource.body,
@@ -1054,9 +1178,8 @@ fn test_every_beat_of_every_scene_shipped_has_english_words() {
             })
             .collect();
         messages.remove("scene-yours");
-        let unique: HashSet<String> = beats.iter().cloned().collect();
-        assert_eq!(beats.len(), unique.len(), "{}", game.display());
-        assert_eq!(unique, messages, "{}", game.display());
+        let beats: HashSet<String> = versions.keys().cloned().collect();
+        assert_eq!(beats, messages, "{}", game.display());
     }
 }
 
@@ -1078,6 +1201,10 @@ fn test_a_description_is_the_narrators_named_as_a_speaker_is() -> Result<()> {
         Rc::new(|_: &str| {}),
         Some(speaker),
         false,
+        None,
+        None,
+        false,
+        None,
     );
     let shown = |window: i64, text: &str| vec![Shown::Page(PageShown::new(window, 0, text))];
     announcements.pages(&shown(1, "Behold!"))?;
@@ -1116,6 +1243,10 @@ fn test_a_screens_words_between_two_lines_name_their_speaker_again() -> Result<(
             Ok((window == 1).then(|| "Wally".to_string()))
         })),
         false,
+        None,
+        None,
+        false,
+        None,
     );
     let shown = |index: i64, text: &str| vec![Shown::Page(PageShown::new(1, index, text))];
     announcements.narrate("The title screen.");

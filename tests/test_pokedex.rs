@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::fake_memory::{FakeClasses, FakeMemory};
 use crate::games::common::cursors::shared::{CursorItem, CursorPoll, Rect};
@@ -180,7 +181,7 @@ const PLATE_ROOT: i64 = 0x082EC748;
 
 /// Omega Ruby's list: `ZukanLaunch` with the chosen entry in its fifth record and the panes
 /// showing it in its fourth (spike 310).
-fn oras_list(index: i64) -> (Rc<FakeMemory>, pokedex::OrasList) {
+fn oras_list(index: i64) -> (Arc<FakeMemory>, pokedex::OrasList) {
     let memory = FakeMemory::new();
     memory.u32(PROCESS + pokedex::LAUNCH, &[LAUNCH]);
     memory.u32(
@@ -541,7 +542,7 @@ fn regions_files() -> pokedex::Files {
 /// X's regions: the process's `Graphics`, its view of the screen up now the regions', the
 /// rows it has built and the region under the cursor (spike 315 on x_pokedex). Python's `built`
 /// defaults to 3.
-fn regions(region: i64, built: i64) -> (Rc<FakeMemory>, pokedex::XyRegions) {
+fn regions(region: i64, built: i64) -> (Arc<FakeMemory>, pokedex::XyRegions) {
     let memory = FakeMemory::new();
     let classes = FakeClasses::new(memory.clone());
     memory.u32(PROCESS + pokedex::GRAPHICS, &[GRAPHICS]);
@@ -623,6 +624,45 @@ fn test_the_region_under_the_cursor_is_said_in_its_row_s_words() -> Result<()> {
     }
     assert!(!source.moved()?);
     assert!(source.cursors(no_cursors(), &screen()).items.is_empty());
+    Ok(())
+}
+
+/// A save holding the National Pokédex shows four rows, and the view's count as it comes up
+/// still ends at 3: waited for to reach the rows shown, nothing on the screen was said (spike
+/// 315's fourth region).
+#[test]
+fn test_a_fourth_region_is_said_though_the_view_counts_no_further_than_three() -> Result<()> {
+    let mut rows = screen();
+    for (half, (left, text)) in [(80.0, "27"), (-100.0, "NATIONAL POKÉDEX")]
+        .into_iter()
+        .enumerate()
+    {
+        rows.push(piece(
+            0x300 + half as i64,
+            text,
+            false,
+            -50.0,
+            left,
+            REGIONS_ROOT,
+        ));
+    }
+    let (memory, mut source) = regions(0, 2);
+    assert!(source.moved()?);
+    assert!(source.cursors(no_cursors(), &rows).items.is_empty());
+    memory.u32(VIEW + pokedex::BUILT, &[3]);
+    assert!(source.moved()?);
+    let items = source.cursors(no_cursors(), &rows).items;
+    let [opened] = items.as_slice() else {
+        panic!("one item: {items:?}");
+    };
+    assert!(opened.opened && join(&opened.pieces, false) == "CENTRAL KALOS POKÉDEX 14");
+    memory.u32(VIEW + pokedex::REGION, &[3]);
+    assert!(source.moved()?);
+    let items = source.cursors(no_cursors(), &rows).items;
+    let [item] = items.as_slice() else {
+        panic!("one item: {items:?}");
+    };
+    assert_eq!(join(&item.pieces, false), "NATIONAL POKÉDEX 27");
     Ok(())
 }
 

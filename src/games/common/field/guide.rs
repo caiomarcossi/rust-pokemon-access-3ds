@@ -5,26 +5,29 @@
 //! - ADR-0024: P's way is said as legs and guided turn by turn; a player who leaves it is given a
 //!   new one quietly.
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
 
 use crate::core::config::Navigation;
-use crate::core::pathfind::{self, Cell, Leg, Step};
-use crate::core::words::{listed, own};
+use crate::core::lock;
+use crate::core::pathfind::{self, Cell, Compass, Event, Leg, Step};
+use crate::core::words::{InPlace, listed, own};
 use crate::games::common::field::arrow::ARROW;
 use crate::games::common::field::chunk::ANY_FLOOR;
 use crate::games::common::field::climb;
 use crate::games::common::field::grind::GRIND;
 use crate::games::common::field::ground::{
-    BLOCK, CUT, Ground, IceRoom, NO_ZONE, Of, ROCK_SMASH, SOLID, STRENGTH, SURF, StepWords,
+    CUT, GALLOP, Ground, IceRoom, JET, NO_ZONE, Of, ROCK_SMASH, SOLID, STRENGTH, SURF, StepWords,
     WATERFALL, WHOLE,
 };
 use crate::games::common::field::ride;
 use crate::games::common::field::things::{self as field, Field, Interactable};
-use crate::py::{self, Error, Log, Result};
+use crate::py::{self, Error, Kind, Log, Result};
 
 /// How far from a room of thin ice's exits a way may stop short and be taken over the ice
 /// instead: Sootopolis Gym's shut corridors stop it two cells up from the first room's exit, one up
@@ -46,14 +49,14 @@ pub const SLIDE: &str = "slide";
 /// What a run of steps up or down a ramp is said with, as one leg by the way it starts, the key
 /// held all along it (`_ramps`): the rail carries the player round the ramp's curve. In the Tower
 /// of Mastery the player held right round the whole second lap, under three cameras
-/// (x_tower_of_mastery), and where each curve was said as legs of its own, "4 south-east, 9 south,
-/// 5 south-west, 11 west", pressed each leg's key in turn (x_tower_2, spike 248). The game names
+/// (x_tower_of_mastery), and where each curve was said as legs of its own, "4 southeast, 9 south,
+/// 5 southwest, 11 west", pressed each leg's key in turn (x_tower_2, spike 248). The game names
 /// no such thing.
 pub const RAMP_UP: &str = "up the ramp";
 pub const RAMP_DOWN: &str = "down the ramp";
 /// How far a run of steps on a ramp may rise or fall and be said as steps, not up or down it: a
 /// stair's step, `chunk.CLIMB`. Along the Tower of Mastery's ramp a step climbs 6 to 10, one across
-/// it 2 at most, and a step off its foot alone was said "down the ramp 1 south-west" (spike 248).
+/// it 2 at most, and a step off its foot alone was said "down the ramp 1 southwest" (spike 248).
 pub const LEVEL: f64 = 18.0;
 
 /// What a leg a conveyor belt carries the player along is said with, a run of them as one by where
@@ -215,12 +218,14 @@ fn rest(leg: &Leg, at: i64) -> Leg {
 
 /// What a leg is said with where the ROM's move names cannot be read: pa3ds's own word for where
 /// the leg goes.
-pub const OWN_MOVE_WORDS: [(i64, &str); 5] = [
+pub const OWN_MOVE_WORDS: [(i64, &str); 7] = [
     (SURF, "water"),
     (CUT, "bush"),
     (STRENGTH, "boulder"),
     (ROCK_SMASH, "rock"),
+    (JET, "rock"),
     (WATERFALL, "waterfall"),
+    (GALLOP, "rough ground"),
 ];
 
 /// What a leg up a sandy slope is said with where the ROM's name for the Mach Bike cannot be
@@ -298,8 +303,8 @@ pub struct Guidance {
     /// The leg last said: the whole path is said first, so the first leg is said already.
     /// Python's default is 0.
     pub leg: i64,
-    /// On a rail, where the camera looked when the way was last said (`Field.bearing`). Python's
-    /// default is None.
+    /// On a rail, where the camera looked when the way was last said (`Field.bearing`); in Sun,
+    /// the eighth the ways were said by. Python's default is None.
     pub camera: Option<f64>,
     /// Where it looked when it last moved, and `since` when that was: it has stopped turning
     /// once it has stayed there `SETTLE` seconds. Python's default is None.
@@ -399,6 +404,183 @@ struct After {
 /// Seconds between looks, while a way waits at the switch, at whether it has been pressed.
 pub const AFTER_EVERY: f64 = 0.5;
 
+/// Seconds a search in a player's run goes on before it is given up, saying no path was found in
+/// time: on P's thread (`Guide.searched`), and on the main loop too (`Guide.seek`), where pa3ds
+/// answers no key until it ends, so nothing else could stop it. P to Hau'oli City's Shopping Mall,
+/// shuttered, from the way out to Route 2 held pa3ds 29 s (spike 336).
+pub const SEARCH_LIMIT: f64 = 10.0;
+
+/// `NotReadyError`: an answer still being worked out on P's thread (`Guide.later`): the key that
+/// asked for it waits, pressed again each poll until it comes (`Navigator.press`).
+pub fn not_ready() -> Error {
+    Error::new(Kind::NotReadyError, "")
+}
+
+/// Work on P's thread, given up when `stop` is set (`pathfind.stopping`).
+pub(crate) struct Job<T> {
+    /// What it answers: asked anything else, it is given up (`Guide.later`).
+    asked: Box<dyn Any>,
+    pub(crate) stop: Arc<Event>,
+    pub(crate) done: Arc<Event>,
+    /// What it answered or raised, raised again on the main loop, where a reader's errors are
+    /// caught; None, given up. Python's `value` and `error`.
+    answer: Arc<Mutex<Option<Result<T>>>>,
+}
+
+/// Sets its event once dropped: Python's `finally`, the work answering, raising or panicking.
+struct SetOnDrop(Arc<Event>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.set();
+    }
+}
+
+impl<T: Send + 'static> Job<T> {
+    /// `_job(asked)`.
+    fn new(asked: Box<dyn Any>) -> Self {
+        Job {
+            asked,
+            stop: Arc::new(Event::new()),
+            done: Arc::new(Event::new()),
+            answer: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Run `work` on a thread of its own, named P, keeping what it answers or raises.
+    fn start(&self, work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<()> {
+        let (stop, done, answer) = (self.stop.clone(), self.done.clone(), self.answer.clone());
+        std::thread::Builder::new()
+            .name("P".to_string())
+            .spawn(move || {
+                let _done = SetOnDrop(done);
+                pathfind::stopping(Some(stop));
+                match work() {
+                    Err(error) if error.is(Kind::StoppedError) => {}
+                    answered => *lock(&answer) = Some(answered),
+                }
+            })?;
+        Ok(())
+    }
+
+    /// What it answered, or raised, once it is done: none where it was given up, or panicked,
+    /// which Python's `value` of None would have raised over in its asker.
+    fn taken(&self) -> Result<T> {
+        lock(&self.answer)
+            .take()
+            .unwrap_or_else(|| Err(Error::new(Kind::RuntimeError, "P's thread gave no answer")))
+    }
+}
+
+/// A search on P's thread (`Guide.seek`), taken up by the first poll after it finishes.
+pub(crate) struct Search {
+    say: Rc<dyn Fn(&str)>,
+    /// The field's `visit` as it began: a way found on a map the player has warped off is
+    /// dropped.
+    visit: Option<(i64, i64)>,
+    since: f64,
+    pub(crate) job: Job<Searched>,
+    /// Whether a key waits on it, the working sound playing (`Guide.searched`).
+    waited: bool,
+}
+
+/// What a search on P's thread leaves: Python's `_Search.worker`, the copy of the guide it ran in,
+/// whose way is followed once it has finished, and `said`, what it said, to say once it has
+/// finished.
+pub(crate) struct Searched {
+    guidance: Option<Guidance>,
+    after: Option<After>,
+    said: Vec<String>,
+}
+
+/// A copy of the guide to work on P's thread (`Guide._worker`): Python's `copy.copy(self)`, made
+/// again on the thread out of what can go there. The field stays on the main loop: the copy is
+/// handed the `visit` it had and the ground read there, all that `to`, `_pushes` and
+/// `_reachable` ask of it. What it tells and logs goes nowhere, as they do neither, and the way
+/// walked and what waits at the switch start empty, as `to` drops both first.
+struct Worker {
+    played: bool,
+    visit: Option<(i64, i64)>,
+    place: Place,
+    label: Label,
+    name_of: NameOf,
+    wording: Navigation,
+    clock: Clock,
+    moves: IndexMap<i64, String>,
+    words: StepWords,
+    routes: bool,
+    slack: i64,
+    ground: Ground,
+    /// The main loop's words and compass, put in place on P's thread, which has its own.
+    in_place: InPlace,
+    compass: Compass,
+}
+
+/// The field P's thread is handed: the `visit` it had, and nothing it can read.
+struct Visited(Option<(i64, i64)>);
+
+impl Visited {
+    fn unread() -> Error {
+        Error::new(Kind::RuntimeError, "the field is read on the main loop")
+    }
+}
+
+impl FieldSource for Visited {
+    fn visit(&self) -> Option<(i64, i64)> {
+        self.0
+    }
+
+    fn poll(&self) -> Result<Option<Field>> {
+        Err(Visited::unread())
+    }
+
+    fn interactables(&self, _where: &Field) -> Result<Field> {
+        Err(Visited::unread())
+    }
+
+    fn ground(&self, _where: &Field) -> Result<Ground> {
+        Err(Visited::unread())
+    }
+
+    fn held(&self) -> Result<bool> {
+        Err(Visited::unread())
+    }
+}
+
+impl Worker {
+    /// The copy, on P's thread, with the main loop's words and compass.
+    fn guide(self) -> Result<Guide> {
+        self.in_place.put()?;
+        self.compass.put();
+        Ok(Guide {
+            played: self.played,
+            threaded: false,
+            search: None,
+            jobs: RefCell::new(IndexMap::new()),
+            #[cfg(test)]
+            instead_of_to: None,
+            field: Rc::new(Visited(self.visit)),
+            place: self.place,
+            label: self.label,
+            name_of: self.name_of,
+            tell: Rc::new(|_text: &str| {}),
+            log: Rc::new(|_line: &str| {}),
+            wording: self.wording,
+            clock: self.clock,
+            moves: self.moves,
+            words: self.words,
+            routes: self.routes,
+            slack: self.slack,
+            guidance: None,
+            drift: Vec::new(),
+            reached: RefCell::new(None),
+            after: None,
+            after_next: 0.0,
+            ground: Some(self.ground),
+        })
+    }
+}
+
 /// What the navigator reads the map through: ORAS's `field.FieldReader`, or Sun's reader.
 pub trait FieldSource {
     /// `visit`, a property in Python.
@@ -418,7 +600,7 @@ pub trait FieldSource {
 }
 
 /// `Callable[[], float]`: `time.monotonic` unless a test or a tape says otherwise.
-pub type Clock = Rc<dyn Fn() -> f64>;
+pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 /// Where a way falls short by a room of thin ice not yet cleared, the way onto it and over every
 /// whole tile once, ending on one of its exits, which clears it; None where there is no such
@@ -623,7 +805,7 @@ fn dive_again(
         up,
         format!(
             ", {}",
-            own("p-surface", &[("bearing", &field::bearing(rise, down))])
+            own("p-surface", &[("bearing", &field::bearing(rise, down)?)])
         ),
     )))
 }
@@ -671,7 +853,8 @@ type Through = (
 ///
 /// In Seafloor Cavern the way north was a gap a cell wide between two pillars, and the player,
 /// told "2 north" there, stood 0.18 to 0.46 of a cell east or west of its line and was refused it
-/// for a hundred seconds (movie38, spike 202).
+/// for a hundred seconds (movie38, spike 202). None on a ground with a search of its own, whose
+/// way sets off from where the player stands (`Ground.search`).
 fn nudge(
     ground: &Ground,
     place: Option<(f64, f64)>,
@@ -681,7 +864,7 @@ fn nudge(
     let Some(place) = place else {
         return Ok(None);
     };
-    if at + 1 >= path.len() as i64 {
+    if at + 1 >= path.len() as i64 || ground.search.is_some() {
         return Ok(None);
     }
     let cell = path[at as usize];
@@ -749,10 +932,25 @@ fn lined(nudge: &str, place: (f64, f64), cell: Cell) -> bool {
     }
 }
 
+/// Whether a way through `cells` breaks a rock in the water, which Sun's Sharpedo Jet does
+/// (`JET`).
+fn jets(ground: &Ground, cells: &[Cell]) -> bool {
+    cells
+        .iter()
+        .any(|cell| ground.cleared.get(cell) == Some(&JET))
+}
+
 /// Whether `ground` takes the step from `cell` to `step`, a step of a way found on another: into
 /// a cell it walks, not up a slope it walks only down, or over a ledge or a mud pit's mud it jumps
-/// (`Ground.ledge`, `Ground.over`).
+/// (`Ground.ledge`, `Ground.over`). A ground with a search of its own takes every step of such a
+/// way but one into what a move clears, or onto water where it does not surf: Sun's ways go
+/// round a body by its shape, through cells closed for it, so P to a rock past another said
+/// "then can't continue" and not what it needed.
 fn walks(ground: &Ground, cell: Cell, step: Cell) -> Result<bool> {
+    if ground.search.is_some() {
+        return Ok(!ground.cleared.contains_key(&step)
+            && (ground.surf || (!ground.water(step, None)? && !ground.rough.contains(&step))));
+    }
     let way = pathfind::towards(cell, step);
     if ground.ledge(step)? == Some(way) || ground.over(step)? {
         return Ok(true);
@@ -868,16 +1066,50 @@ fn near(path: &[Cell], cell: Cell, slack: i64) -> Option<i64> {
     }
 }
 
-/// What is left of the way from its `at`th cell, said from where the player stands.
+/// What is left of the way from its `at`th cell, said from where the player stands: the leg
+/// in hand by the camera now, the legs after by where each starts (`leaned`).
 fn left(guidance: &Guidance, at: i64, r#where: &Field) -> Result<String> {
     let leg = guidance
         .legs
         .iter()
         .position(|leg| leg.end > at)
         .expect("a leg ends past the cell");
-    let mut legs = vec![rest(&guidance.legs[leg], at)];
+    let mut legs = vec![Leg {
+        lean: None,
+        ..rest(&guidance.legs[leg], at)
+    }];
     legs.extend_from_slice(&guidance.legs[leg + 1..]);
     spoken(&legs, r#where, &guidance.crossings)
+}
+
+/// Each leg after the first said by where the camera's regions say up will walk where it
+/// starts (`Field.lean_at`), as the player turns onto it and the game reads the camera again; a
+/// held key keeps the angle it set off with, so a leg is never cut where the camera turns
+/// along it. The first is walked from where the player stands, by the camera now, or where they
+/// walk into another region, by the one the camera eases to (`Field.lean_here`).
+fn leaned(legs: Vec<Leg>, cells: &[Cell], r#where: &Field) -> Result<Vec<Leg>> {
+    let Some(lean_at) = &r#where.lean_at else {
+        return Ok(legs);
+    };
+    if legs.is_empty() {
+        return Ok(legs);
+    }
+    let first = match &r#where.lean_here {
+        None => legs[0].clone(),
+        Some(lean_here) => Leg {
+            lean: (lean_here.0)()?,
+            ..legs[0].clone()
+        },
+    };
+    let mut out = vec![first];
+    for pair in legs.windows(2) {
+        let (before, leg) = (&pair[0], &pair[1]);
+        out.push(Leg {
+            lean: (lean_at.0)(cells[before.end as usize])?,
+            ..leg.clone()
+        });
+    }
+    Ok(out)
 }
 
 /// Each leg of `path` that ends in another place than it starts in, by its end, with what
@@ -885,16 +1117,20 @@ fn left(guidance: &Guidance, at: i64, r#where: &Field) -> Result<String> {
 /// onto Route 117 and back, and said bare, "10 east" led the player out of the town with no
 /// word of why (or_pathfinding_through_multiple_entrances); asked for instead: "10
 /// east into Route 117, ..., 23 west into Verdanturf Town"). Two zones of one place, as Route
-/// 119's, are one place.
+/// 119's, are one place. The zone is the grid's block's, or where there is none the ground's
+/// own (`Ground.zone_of`), Sun's.
 fn crossings(
     ground: &Ground,
     path: &[Cell],
     legs: &[Leg],
     place: &Place,
 ) -> Result<IndexMap<i64, String>> {
-    let Some(grid) = &ground.grid else {
-        return Ok(IndexMap::new());
-    };
+    let zone_of: Box<dyn Fn(Cell) -> Result<Option<i64>> + '_> =
+        match (&ground.zone_of, &ground.grid) {
+            (Some(zone_of), _) => Box::new(|cell| Ok(zone_of(cell))),
+            (None, Some(grid)) => Box::new(|cell| grid.of(cell).map(Some)),
+            (None, None) => return Ok(IndexMap::new()),
+        };
     let mut out: IndexMap<i64, String> = IndexMap::new();
     let mut start = 0;
     for leg in legs {
@@ -905,10 +1141,13 @@ fn crossings(
                 .copied()
                 .ok_or_else(|| Error::index("tuple index out of range"))
         };
-        let ((x0, z0), (x1, z1)) = (cell(start)?, cell(leg.end)?);
-        let here = grid.at(py::floordiv(x0, BLOCK), py::floordiv(z0, BLOCK))?;
-        let there = grid.at(py::floordiv(x1, BLOCK), py::floordiv(z1, BLOCK))?;
-        if here != there && here != NO_ZONE && there != NO_ZONE {
+        let here = zone_of(cell(start)?)?;
+        let there = zone_of(cell(leg.end)?)?;
+        if here != there
+            && let (Some(here), Some(there)) = (here, there)
+            && here != NO_ZONE
+            && there != NO_ZONE
+        {
             let into = place(there)?;
             if let Some(into) = into
                 && Some(&into) != place(here)?.as_ref()
@@ -951,7 +1190,10 @@ fn spoken(legs: &[Leg], r#where: &Field, crossings: &IndexMap<i64, String>) -> R
     for leg in legs.iter().map(Some).chain([None]) {
         if drift != (0, 0) && leg.is_none_or(|leg| leg.how != how) {
             let message = carried(how).ok_or_else(|| Error::key(py::repr(how)))?;
-            parts.push(own(message, &[("bearing", &field::bearing((0, 0), drift))]));
+            parts.push(own(
+                message,
+                &[("bearing", &field::bearing((0, 0), drift)?)],
+            ));
             drift = (0, 0);
         }
         if let Some(leg) = leg
@@ -1003,18 +1245,31 @@ fn apart(one: f64, other: f64) -> f64 {
 }
 
 /// `Callable[[Interactable, int], str]`: what a thing is said as (`Navigator.label`).
-pub type Label = Rc<dyn Fn(&Interactable, i64) -> Result<String>>;
+pub type Label = Arc<dyn Fn(&Interactable, i64) -> Result<String> + Send + Sync>;
 /// `Callable[[Interactable, int], str]`: what a thing is called (`Navigator.name_of`).
-pub type NameOf = Rc<dyn Fn(&Interactable, i64) -> Result<String>>;
+pub type NameOf = Arc<dyn Fn(&Interactable, i64) -> Result<String> + Send + Sync>;
 /// `Callable[[str], None]`: say something about the way unasked (`Navigator._tell`).
 pub type Tell = Rc<dyn Fn(&str)>;
 /// `Callable[[int], str | None]`: what the game calls the place a zone is in. It reads the
 /// game's words, so it can raise.
-pub type Place = Rc<dyn Fn(i64) -> Result<Option<String>>>;
+pub type Place = Arc<dyn Fn(i64) -> Result<Option<String>> + Send + Sync>;
 
 /// P and guiding: the way on foot to a thing, said as its legs, and the player followed along
 /// it, the next leg said at each turn and the thing on arriving.
 pub struct Guide {
+    /// Whether a player is at the keys, a search given up after `SEARCH_LIMIT` (`seek`). A
+    /// replay presses no keys, and finds what ways it finds where they are asked for, however
+    /// long each takes, so that it says the same whatever the machine (ADR-0041).
+    played: bool,
+    /// Whether P searches on a thread of its own (`seek`).
+    threaded: bool,
+    /// The search running on P's thread, or None.
+    pub(crate) search: Option<Search>,
+    /// The other work on P's thread, by its kind, until its answer is taken (`later`).
+    pub(crate) jobs: RefCell<IndexMap<&'static str, Job<Box<dyn Any + Send>>>>,
+    /// What P's thread does in place of `to`, as Python's tests monkeypatch `Guide.to`.
+    #[cfg(test)]
+    pub(crate) instead_of_to: Option<Arc<dyn Fn() + Send + Sync>>,
     field: Rc<dyn FieldSource>,
     /// What the game calls the place a zone is in.
     place: Place,
@@ -1035,8 +1290,8 @@ pub struct Guide {
     /// a hop up a bumpy slope and a leg along a rail, its name for the Acro Bike, said on it too
     /// (spikes 159, 267 and 271).
     words: StepWords,
-    /// Whether the field's walls are read, so P can find a way. Sun keeps its walls as
-    /// meshes pa3ds does not read, and a way found without them would lead through them.
+    /// Whether the field's walls are read, so P can find a way: a way found without them
+    /// would lead through them.
     routes: bool,
     /// Cells either way a player may be off the path and still be walking it. None in ORAS,
     /// where every step lands in a cell of the grid. Sun's player walks anywhere, a body a cell
@@ -1050,24 +1305,30 @@ pub struct Guide {
     /// Where the player was last looked at on the water and every cell a current carries them
     /// through from there, so it is said once (`swept`).
     drift: Vec<Cell>,
-    /// What `reachable` was last asked and found.
-    reached: RefCell<Option<(Asked, HashSet<Key>)>>,
+    /// What `reachable` last answered, where and on which visit, with the things it judged:
+    /// the keys walk the list a category at a time, and asked again for every listing, whose
+    /// people walk about, each press judged it all again.
+    reached: RefCell<Option<(Asked, HashSet<Key>, HashSet<Key>)>>,
     /// The thing a way through the belts' switch goes on to once it is pressed, or None.
     after: Option<After>,
     /// When to look next at whether the switch has been pressed.
     after_next: f64,
-    /// The ground the census reads once for every way it finds (`ways`), or None, where each
-    /// way reads the field's afresh.
+    /// The ground the census reads once for every way it finds (`ways`), and a search on P's
+    /// thread reads before it starts (`seek`); None, where each way reads the field's afresh.
     ground: Option<Ground>,
 }
 
-/// What `reachable` is asked: the zone, the player's cell, what is listed and the visit.
-type Asked = (i64, Cell, Vec<Interactable>, Option<(i64, i64)>);
+/// What `reachable` is asked: the zone, the player's cell and the visit.
+type Asked = (i64, Cell, Option<(i64, i64)>);
+
+/// What `pushes` is asked: the zone, the player's cell, the visit, and the boulder's key and cell.
+type PushesAsked = (i64, Cell, Option<(i64, i64)>, Key, Cell);
 
 impl Guide {
     /// `label` and `name_of` say a thing as the navigator does; `tell` says what is said
     /// unasked, as the player walks; `place` what the game calls the place a zone is in.
-    /// Python's `clock` defaults to `time.monotonic`, `routes` to True and `slack` to 0.
+    /// Python's `clock` defaults to `time.monotonic`, `routes` to True, `slack` to 0 and
+    /// `played` to False.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         field: Rc<dyn FieldSource>,
@@ -1083,6 +1344,7 @@ impl Guide {
         bike: Option<String>,
         acro: Option<String>,
         place: Option<Place>,
+        played: bool,
     ) -> Self {
         let mut own: IndexMap<i64, String> = OWN_MOVE_WORDS
             .iter()
@@ -1090,8 +1352,14 @@ impl Guide {
             .collect();
         own.extend(moves.unwrap_or_default());
         Guide {
+            played,
+            threaded: played && wording.search_in_background,
+            search: None,
+            jobs: RefCell::new(IndexMap::new()),
+            #[cfg(test)]
+            instead_of_to: None,
             field,
-            place: place.unwrap_or_else(|| Rc::new(|_zone| Ok(None))),
+            place: place.unwrap_or_else(|| Arc::new(|_zone| Ok(None))),
             label,
             name_of,
             tell,
@@ -1125,6 +1393,218 @@ impl Guide {
         }
     }
 
+    /// Find the way as `to` does; where P searches on a thread of its own (a player's run
+    /// under `[pa3ds.navigation] search_in_background`), on that thread, giving up any search
+    /// still running there. Keys, dialogue and menus are answered however long it takes, and
+    /// what it says is said, and its way followed, by the first poll after it finishes
+    /// (`searched`). `waited` where a key waits on it, with the working sound: a way found
+    /// again as the player walked off it sounded each time in Hau'oli City, so it, the DexNav's
+    /// find and the way on past the belts' switch are looked for unheard.
+    ///
+    /// On the main loop, in a player's run, no key is answered until the search ends, so it
+    /// gives itself up after `SEARCH_LIMIT` as the thread's is given up, saying the same, and
+    /// leaves no way to follow.
+    ///
+    /// Python's `heading`, `hm`, `held`, `named`, `asked`, `push` and `waited` default to "",
+    /// False, None, False, True, None and False.
+    #[allow(clippy::too_many_arguments)]
+    pub fn seek(
+        &mut self,
+        r#where: &Field,
+        item: &Interactable,
+        say: Rc<dyn Fn(&str)>,
+        heading: &str,
+        hm: bool,
+        held: Option<Rc<RefCell<Guidance>>>,
+        named: bool,
+        asked: bool,
+        push: Option<&str>,
+        waited: bool,
+    ) -> Result<()> {
+        if !self.threaded {
+            if self.played {
+                pathfind::stopping(Some(Arc::new(pathfind::Deadline {
+                    clock: self.clock.clone(),
+                    at: (self.clock)() + SEARCH_LIMIT,
+                })));
+            }
+            // Python's `finally`: the main loop's searches are given up by nothing after.
+            struct Unstop;
+            impl Drop for Unstop {
+                fn drop(&mut self) {
+                    pathfind::stopping(None);
+                }
+            }
+            let _unstop = Unstop;
+            return match self.to(r#where, item, &*say, heading, hm, held, named, asked, push) {
+                Err(error) if error.is(Kind::StoppedError) => {
+                    say(&own("p-too-long", &[]));
+                    Ok(())
+                }
+                found => found,
+            };
+        }
+        self.stop();
+        let worker = self.worker(r#where)?;
+        let search = Search {
+            say,
+            visit: self.field.visit(),
+            since: (self.clock)(),
+            job: Job::new(Box::new(())),
+            waited,
+        };
+        let (r#where, item, heading) = (r#where.clone(), item.clone(), heading.to_string());
+        let held = held.map(|held| held.borrow().clone());
+        let push = push.map(str::to_string);
+        #[cfg(test)]
+        let instead = self.instead_of_to.clone();
+        let started = search.job.start(move || {
+            #[cfg(test)]
+            if let Some(instead) = instead {
+                instead();
+                return Ok(Searched {
+                    guidance: None,
+                    after: None,
+                    said: Vec::new(),
+                });
+            }
+            let mut worker = worker.guide()?;
+            let said: RefCell<Vec<String>> = RefCell::new(Vec::new());
+            worker.to(
+                &r#where,
+                &item,
+                &|text| said.borrow_mut().push(text.to_string()),
+                &heading,
+                hm,
+                held.map(|held| Rc::new(RefCell::new(held))),
+                named,
+                asked,
+                push.as_deref(),
+            )?;
+            Ok(Searched {
+                guidance: worker.guidance.map(|guidance| {
+                    Rc::try_unwrap(guidance)
+                        .map(RefCell::into_inner)
+                        .unwrap_or_else(|shared| shared.borrow().clone())
+                }),
+                after: worker.after,
+                said: said.into_inner(),
+            })
+        });
+        self.search = Some(search);
+        started
+    }
+
+    /// A copy of this guide to work on P's thread, the ground of `where` read here, on the
+    /// main loop, with every event work the camera's regions there may ask for. What the thread
+    /// still reads, the place a leg goes into and an exit's, waits for the poll's phase to end
+    /// (`memory.PageCache`).
+    fn worker(&self, r#where: &Field) -> Result<Worker> {
+        let ground = self.field.ground(r#where)?;
+        if let Some(lean_read) = &r#where.lean_read {
+            (lean_read.0)()?;
+        }
+        Ok(Worker {
+            played: self.played,
+            visit: self.field.visit(),
+            place: self.place.clone(),
+            label: self.label.clone(),
+            name_of: self.name_of.clone(),
+            wording: self.wording.clone(),
+            clock: self.clock.clone(),
+            moves: self.moves.clone(),
+            words: self.words.clone(),
+            routes: self.routes,
+            slack: self.slack,
+            ground,
+            in_place: InPlace::here(),
+            compass: Compass::here(),
+        })
+    }
+
+    /// `work`'s answer for `asked`, worked out by a guide over the ground of `where`: this
+    /// one, at once, where P searches inline; and otherwise a copy on P's thread
+    /// (`_worker`), `NotReadyError` raised until it has finished, the key that asked held and
+    /// pressed again each poll. One job of a `kind` at a time: asked anything else, the one
+    /// running is given up.
+    fn later<A: PartialEq + 'static, T: Send + 'static>(
+        &self,
+        kind: &'static str,
+        asked: A,
+        r#where: &Field,
+        work: impl FnOnce(&Guide, &Field) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        if !self.threaded {
+            return work(self, r#where);
+        }
+        {
+            let mut jobs = self.jobs.borrow_mut();
+            if let Some(job) = jobs.get(kind)
+                && job.asked.downcast_ref::<A>() == Some(&asked)
+            {
+                if !job.done.is_set() {
+                    return Err(not_ready());
+                }
+                let job = jobs.shift_remove(kind).expect("just found");
+                let value = job.taken()?;
+                return Ok(*value
+                    .downcast::<T>()
+                    .expect("a kind's work answers one type"));
+            }
+            if let Some(job) = jobs.get(kind) {
+                job.stop.set();
+            }
+        }
+        let worker = self.worker(r#where)?;
+        let job = Job::new(Box::new(asked));
+        let r#where = r#where.clone();
+        let started = job.start(move || {
+            let worker = worker.guide()?;
+            work(&worker, &r#where).map(|value| Box::new(value) as Box<dyn Any + Send>)
+        });
+        self.jobs.borrow_mut().insert(kind, job);
+        started?;
+        Err(not_ready())
+    }
+
+    /// Whether a search runs on P's thread (`seek`).
+    pub fn searching(&self) -> bool {
+        self.search.is_some()
+    }
+
+    /// Take up the search on P's thread once it has finished: what it found said, and its way
+    /// followed, unless the player has warped off the map it was found on; or give it up once it
+    /// has run `SEARCH_LIMIT` seconds, saying so. Whether one a key waits on is still running.
+    /// Every poll; with none, nothing is read and the clock is not asked.
+    pub fn searched(&mut self) -> Result<bool> {
+        let Some(search) = &self.search else {
+            return Ok(false);
+        };
+        if !search.job.done.is_set() {
+            if (self.clock)() - search.since < SEARCH_LIMIT {
+                return Ok(search.waited);
+            }
+            let say = search.say.clone();
+            self.stop();
+            say(&own("p-too-long", &[]));
+            return Ok(false);
+        }
+        let search = self.search.take().expect("just found");
+        let found = search.job.taken()?;
+        if self.field.visit() != search.visit {
+            (self.log)("path: a warp as P searched, its way is left");
+            return Ok(false);
+        }
+        self.guidance = found
+            .guidance
+            .map(|guidance| Rc::new(RefCell::new(guidance)));
+        self.after = found.after;
+        for text in &found.said {
+            (search.say)(text);
+        }
+        Ok(false)
+    }
+
     /// What P and Shift and P say of the way to each thing listed in `where`, from where the
     /// player stands, as `to` would: the ground read once for them all, and the way being
     /// walked, if any, left as it was (ADR-0041's census). Python yields each thing with what is
@@ -1144,7 +1624,8 @@ impl Guide {
     /// The ways a big boulder can be pushed that the player can get to the side of, without
     /// going through it: from the east side of a boulder filling a path, "moveable west", though
     /// it would move east too for someone west of it (or_boulder_pathfinding_glitch). Every way
-    /// it moves where they can get to no side of it, or no way can be found here.
+    /// it moves where they can get to no side of it, or no way can be found here. Worked out on
+    /// P's thread in a player's run (`later`).
     pub fn pushes(
         &self,
         r#where: &Field,
@@ -1154,6 +1635,26 @@ impl Guide {
         if ways.is_empty() || !self.routes || r#where.on_rail || r#where.steer.is_some() {
             return Ok(ways);
         }
+        let asked: PushesAsked = (
+            r#where.zone,
+            r#where.cell,
+            self.field.visit(),
+            item.key(),
+            item.cell,
+        );
+        let item = item.clone();
+        self.later("pushes", asked, r#where, move |guide, r#where| {
+            guide.pushes_of(r#where, &item, ways)
+        })
+    }
+
+    /// `_pushes`: `pushes`' answer, worked out.
+    fn pushes_of(
+        &self,
+        r#where: &Field,
+        item: &Interactable,
+        ways: Vec<(&'static str, bool)>,
+    ) -> Result<Vec<(&'static str, bool)>> {
         let ground = round_it(self.ground(r#where, true)?, item);
         let sides = aimed(
             ground.goals(item)?,
@@ -1209,8 +1710,9 @@ impl Guide {
     }
 
     /// The keys of the things listed in `where` that Shift and P finds a way to, ending at
-    /// them and not short of them: every one where no way is found on this ground (Sun's, the
-    /// rails', the sky). Judged as Shift and P judges its own way, with the same pieces: the
+    /// them and not short of them: every one where no way is found on this ground (the rails',
+    /// the sky); on Sun's, whose search is its own, every one a way has an open cell to end on
+    /// (`_reachable`). Judged as Shift and P judges its own way, with the same pieces: the
     /// same ground, the same cells at each thing, a side a big boulder is
     /// pushed from (`_aims`), the same moves from floor to floor (`Ground.reached`, one walk out
     /// to every thing at once where Shift and P searches for one), the same end at it
@@ -1221,6 +1723,10 @@ impl Guide {
     /// most of them in rooms the player was not in. Walked a cell at a time, any floor of it,
     /// Victory Road's stacked 1F kept all 13 things listed, 8 of them short of Shift and P's
     /// reach (movie47, spike 215).
+    ///
+    /// Judged again once the player has moved a cell, and in a player's run on P's thread
+    /// (`later`); kept while they stand there, though people walk about, and anything listed
+    /// since shown.
     pub fn reachable(&self, r#where: &Field) -> Result<HashSet<Key>> {
         let everything: HashSet<Key> = r#where
             .interactables
@@ -1230,26 +1736,49 @@ impl Guide {
         if !self.routes || r#where.on_rail || r#where.steer.is_some() {
             return Ok(everything);
         }
-        let asked: Asked = (
-            r#where.zone,
-            r#where.cell,
-            r#where.interactables.clone(),
-            self.field.visit(),
-        );
-        if let Some((last, keys)) = &*self.reached.borrow()
-            && *last == asked
-        {
-            return Ok(keys.clone());
+        let asked: Asked = (r#where.zone, r#where.cell, self.field.visit());
+        let known = matches!(&*self.reached.borrow(), Some((last, _, _)) if *last == asked);
+        if !known {
+            let all = everything.clone();
+            let (judged, out) =
+                self.later("reachable", asked, r#where, move |guide, r#where| {
+                    Ok((all, guide.reachable_of(r#where)?))
+                })?;
+            *self.reached.borrow_mut() = Some((asked, judged, out));
         }
+        let reached = self.reached.borrow();
+        let (_asked, judged, out) = reached.as_ref().expect("just judged");
+        Ok(out
+            .iter()
+            .chain(everything.iter().filter(|key| !judged.contains(*key)))
+            .cloned()
+            .collect())
+    }
+
+    /// `_reachable`: `reachable`'s answer, worked out.
+    fn reachable_of(&self, r#where: &Field) -> Result<HashSet<Key>> {
         let mut out: HashSet<Key> = HashSet::new();
         let ground = self.ground(r#where, true)?;
-        // ponytail: a walk over the whole matrix each time the player has moved, 0.9 s on one of
-        // 8 by 8 chunks and tens of milliseconds in a cave; keep it while they stay where it
-        // reached, if a route's wait is heard.
         let mut goals: Vec<(&Interactable, IndexMap<Cell, Option<&'static str>>)> = Vec::new();
         for item in &r#where.interactables {
             goals.push((item, aims(&ground, item, None)?));
         }
+        if ground.search.is_some() {
+            // Sun's ways are its own walk's (`Ground.search`), which goes through the corner of
+            // two cells and down corridors the cells close, where theirs, side to side, does not:
+            // beside Rising Star Leilani on Route 12, P found ways to Punk Girl Yoko and Punk Guy
+            // Lane that the cells' walk never reached, and Ctrl and P left them out (the save
+            // mudsdale_gallop_pathfinding_glitch). The ground has closed every pocket nothing
+            // joins to the player's (`AreaWalls.chunks`), so whatever has a cell open for a way
+            // to end on is kept, and only what is surely out of reach is left out.
+            return Ok(goals
+                .iter()
+                .filter(|(_item, cells)| !cells.is_empty())
+                .map(|(item, _cells)| item.key())
+                .collect());
+        }
+        // ponytail: a walk over the whole matrix each time the player has moved a cell, 0.9 s on
+        // one of 8 by 8 chunks and tens of milliseconds in a cave.
         let cells: Vec<Cell> = goals
             .iter()
             .flat_map(|(_, cells)| cells.keys().copied())
@@ -1314,14 +1843,13 @@ impl Guide {
             }
             out.extend(over);
         }
-        *self.reached.borrow_mut() = Some((asked, out.clone()));
         Ok(out)
     }
 
     /// The belts' switch, where the way to `item` falls short and goes there past it: listed
     /// in `where`, reached on this ground, and from beside it a way reaching `item` with the
     /// belts as it turns them (`Ground.turned`). In the Poké Ball Factory a Team Flare Grunt
-    /// stands on the walkway to the north-east room, and the way there goes by the switch, down to
+    /// stands on the walkway to the northeast room, and the way there goes by the switch, down to
     /// the belt it turns, and up the stairs past the room it sets the player down in (spike
     /// 259).
     fn switch_first(
@@ -1367,10 +1895,13 @@ impl Guide {
         })
     }
 
-    /// Walk no way, and wait at no switch.
+    /// Walk no way, wait at no switch, and give up a search on P's thread.
     pub fn stop(&mut self) {
         self.guidance = None;
         self.after = None;
+        if let Some(search) = self.search.take() {
+            search.job.stop.set();
+        }
     }
 
     /// Whether a way waits at the belts' switch for it to be pressed (`_pressed`).
@@ -1404,16 +1935,8 @@ impl Guide {
             .cloned();
         if let Some(item) = item {
             let tell = self.tell.clone();
-            self.to(
-                &listed,
-                &item,
-                &|text| tell(text),
-                "",
-                after.hm,
-                None,
-                false,
-                true,
-                None,
+            self.seek(
+                &listed, &item, tell, "", after.hm, None, false, true, None, false,
             )?;
         }
         Ok(())
@@ -1438,23 +1961,33 @@ impl Guide {
             return Ok(None);
         }
         let mut goals = aims(&ground, item, push)?;
+        // `dict(item.talked_from)`: the last way given for a cell.
+        if let Some(&(_cell, way)) = item
+            .talked_from
+            .iter()
+            .rev()
+            .find(|(cell, _way)| *cell == r#where.cell)
+        {
+            // Where the game's own range for talking to them reaches, the player is there: at a
+            // Pokémon Center's counter, in the nurse's range, P said "1 south" to the cell
+            // straight before her (us_pokemon_center_pathfinding_glitch, us_cafe).
+            goals.insert(r#where.cell, way);
+        }
         let mut path = ground.find(r#where.cell, &goals, heading, Some(item), true, None)?;
         let mut short = !reached(&ground, item, &goals, &path)?;
         if short && !item.talked_from.is_empty() {
             // Walled in, they are talked to from where the game's own range for it reaches.
-            let talked: IndexMap<Cell, Option<&'static str>> = item
-                .talked_from
-                .iter()
-                .map(|&(cell, way)| (cell, Some(way)))
-                .collect();
+            let talked: IndexMap<Cell, Option<&'static str>> =
+                item.talked_from.iter().copied().collect();
             let over = ground.find(r#where.cell, &talked, heading, Some(item), true, None)?;
             if reached(&ground, item, &talked, &over)? {
                 (goals, path, short) = (talked, over, false);
             }
         }
-        // Out of a door, the player stands in its own cells, which are walked round: Sun's are
-        // cells deep, and from Iki Town's houses no first step was left. A warp fires walked
-        // into, not walked out of, so its cells are crossed on the way out.
+        // Come through a warp, the player stands in its own cells, which are walked round: Sun's
+        // are cells deep, and from Iki Town's houses no first step was left. A warp fires walked
+        // into, not walked out of, so its cells are crossed on the way out. A door of Sun's is
+        // no longer one of them: it is one cell, pressed A at (`Interactable.pressed_from`).
         let doorway: HashSet<Cell> = r#where
             .interactables
             .iter()
@@ -1721,24 +2254,46 @@ impl Guide {
             Some(pushing) => own("p-to-push", &[("way", &pathfind::way(pushing))]) + " ",
         };
         if path.len() == 1 {
-            let text = format!(
-                "{to_push}{name}, {}",
-                item.bearing(r#where.cell, r#where.heading)?
-            );
+            // Before an exit A takes the player through already, the way's last words still:
+            // without them a step from a door said less than three steps from it did. Where the
+            // search says the way to face, that: Sun's door is opened from anywhere before it.
+            let bearing = match ground.faced(&path) {
+                None => item.bearing(r#where.cell, r#where.heading)?,
+                Some(toward) => pathfind::way(toward),
+            };
+            let mut text = format!("{to_push}{name}, {bearing}");
+            if !item.pressed_from.is_empty() {
+                text += &format!(", {}", own("p-then-interact", &[]));
+            }
             say(&text);
             return Ok(());
         }
-        // A player already surfing needs no telling that the water is crossed with Surf.
+        // A player already surfing needs no telling that the water is crossed with Surf, nor one
+        // on Mudsdale that rough ground is crossed with Mudsdale Gallop.
         let surfing = ground.water(r#where.cell, None)?;
+        let galloping = ground.galloping || ground.rough.contains(&r#where.cell);
         let (cells, walked) = (pathfind::cells(&path), ground.walked(&path)?);
+        // A way that breaks a rock in the water rides Sharpedo across all of its water, as the
+        // jet crosses water as Lapras does: not Lapras Paddle up to the rock and after it.
+        let afloat = if jets(&ground, &cells) { JET } else { SURF };
 
         let standing = |cells: &HashSet<Cell>| -> Result<String> {
-            for thing in &r#where.interactables {
-                if thing.move_model && thing.cells().iter().any(|cell| cells.contains(cell)) {
-                    return (self.label)(thing, r#where.zone);
-                }
+            // Someone first, a Pokémon to ride, and then anything else: a crossing.
+            let there: Vec<&Interactable> = r#where
+                .interactables
+                .iter()
+                .filter(|thing| thing.cells().iter().any(|cell| cells.contains(cell)))
+                .collect();
+            // Python's stable sort by `not thing.move_model`: the first move model, or else the
+            // first of them.
+            match there
+                .iter()
+                .find(|thing| thing.move_model)
+                .or(there.first())
+            {
+                Some(thing) => (self.label)(thing, r#where.zone),
+                None => Ok(String::new()),
             }
-            Ok(String::new())
         };
 
         let (ramped, ramp_ways) = self::ramped(&ground, &cells, &walked)?;
@@ -1780,14 +2335,19 @@ impl Guide {
                 i
             };
             let wet = ground.water(cells[lands], Some(floor(lands)?))?;
-            if !surfing && wet {
-                return self
+            let ride = if ground.rough.contains(&cells[lands]) {
+                (!galloping).then_some(GALLOP)
+            } else {
+                (!surfing && wet).then_some(afloat)
+            };
+            match ride {
+                None => Ok(String::new()),
+                Some(ride) => self
                     .moves
-                    .get(&SURF)
+                    .get(&ride)
                     .cloned()
-                    .ok_or_else(|| Error::key(SURF.to_string()));
+                    .ok_or_else(|| Error::key(ride.to_string())),
             }
-            Ok(String::new())
         };
 
         let key = |cell: Cell, step: Cell| ground.key(cell, step);
@@ -1808,6 +2368,7 @@ impl Guide {
                 &ramp_ways,
             ),
         )?;
+        let legs = leaned(legs, &cells, r#where)?;
         let visit = self.field.visit();
         let nudge = nudge(&ground, r#where.place, &cells, 0)?;
         let crossings = crossings(&ground, &cells, &legs, &self.place)?;
@@ -1855,6 +2416,11 @@ impl Guide {
             text += &spoken(&legs, r#where, &crossings)?;
             if short {
                 text += &format!(", {}{blocker}", own("p-then-cant-continue", &[]));
+            }
+            // An exit A takes the player through, which walking into does not: the game
+            // draws its A over one faced, and the way says so, by no key's name.
+            if !item.pressed_from.is_empty() && !short {
+                text += &format!(", {}", own("p-then-interact", &[]));
             }
             if ice {
                 text += &format!(", {}", own("p-and-ice-cleared", &[]));
@@ -1944,12 +2510,19 @@ impl Guide {
             return self.again(r#where, &guidance, heading);
         };
         let last = guidance.borrow().path.len() as i64 - 1;
-        if at == last {
+        // A ride stops as near a thing as its body gets, short of the cell a walker stands in.
+        // ponytail: so a rider that near the end of a way whose last cells are walked has
+        // arrived too; ask the search which cells are ridden if a walk that short is missed.
+        let near_end = ground.stands_off != 0
+            && guidance.borrow().path[at as usize..].iter().all(|&(x, z)| {
+                (x - r#where.cell.0).abs().max((z - r#where.cell.1).abs()) <= ground.stands_off
+            });
+        if at == last || near_end {
             self.guidance = None;
             let listed = self.field.interactables(r#where)?;
             let item = self.find(&listed, &guidance.borrow());
             if let Some(item) = item {
-                let text = format!(
+                let mut text = format!(
                     "{}{}{}, {}",
                     if guidance.borrow().short {
                         format!(
@@ -1968,6 +2541,9 @@ impl Guide {
                     guidance.borrow().name,
                     item.bearing(r#where.cell, r#where.heading)?
                 );
+                if !item.pressed_from.is_empty() && !guidance.borrow().short {
+                    text += &format!(", {}", own("p-then-interact", &[]));
+                }
                 (self.tell)(&text);
             }
             return Ok(());
@@ -2045,7 +2621,7 @@ impl Guide {
                 "p-current",
                 &[(
                     "bearing",
-                    &field::bearing(r#where.cell, drift[drift.len() - 1]),
+                    &field::bearing(r#where.cell, drift[drift.len() - 1])?,
                 )],
             );
             (self.tell)(&text);
@@ -2246,11 +2822,15 @@ impl Guide {
             return Ok(None);
         }
         let mut moves: Vec<String> = Vec::new();
+        let jets = jets(&hm, &cells);
         for i in 1..cells.len() {
             if walks(ground, cells[i - 1], cells[i])? {
                 continue;
             }
-            let r#move = self.r#move(ground, &hm, cells[i - 1], cells[i])?;
+            let mut r#move = self.r#move(ground, &hm, cells[i - 1], cells[i])?;
+            if jets && r#move.as_ref() == self.moves.get(&SURF) {
+                r#move = self.moves.get(&JET).cloned();
+            }
             if r#move.is_none() && moves.is_empty() && stood.is_none() {
                 return Ok(None);
             }
@@ -2301,6 +2881,8 @@ impl Guide {
             Some(word(WATERFALL)?)
         } else if hm.water(step, None)? || hm.shore(step)? {
             Some(word(SURF)?)
+        } else if hm.rough.contains(&step) {
+            Some(word(GALLOP)?)
         } else if hm.on_rails(cell, step) {
             Some(self.words.rail.clone())
         } else if hm.hopping(cell, step) {
@@ -2338,7 +2920,8 @@ impl Guide {
     /// and leaves the camera where it was, or between two ways, and the way said before is
     /// wrong for it, and a hold makes a turn said done, which is worth hearing (spike 105). In
     /// Glittering Cave a turn swings the camera after the player, and the way on is said from
-    /// where it settles (spike 239).
+    /// where it settles (spike 239). In Sun, where the ways are said in the keys and the camera
+    /// settles on another eighth, the leg in hand is said again in the new keys.
     fn turned(
         &self,
         r#where: &Field,
@@ -2433,15 +3016,20 @@ impl Guide {
             let guidance = guidance.borrow();
             (guidance.hm, guidance.asked, guidance.push)
         };
-        let log = self.log.clone();
-        let quietly = move |text: &str| log(&format!("path, quietly: {text}"));
-        let tell = self.tell.clone();
-        let say: &dyn Fn(&str) = if asked { &*tell } else { &quietly };
-        self.to(&listed, &item, say, heading, hm, None, false, asked, push)
+        let say: Rc<dyn Fn(&str)> = if asked {
+            self.tell.clone()
+        } else {
+            let log = self.log.clone();
+            Rc::new(move |text: &str| log(&format!("path, quietly: {text}")))
+        };
+        self.seek(
+            &listed, &item, say, heading, hm, None, false, asked, push, false,
+        )
     }
 
     /// The field's ground, crossing water for a way with HMs and for a player already on it:
-    /// P from the water keeps to it, or there is no first step to take. Only a way with HMs cuts
+    /// P from the water keeps to it, or there is no first step to take. So is Sun's rough ground
+    /// for a player on Mudsdale, called anywhere (`Ground.galloping`). Only a way with HMs cuts
     /// through a bush. A slope is ridden up with HMs and by a player on the Mach Bike, and a
     /// rail or a bumpy slope by one on the Acro Bike, either where which bike is not known, but
     /// not on a Pokémon they ride, which sets the bike's bits too (`Ground.riding`, spike
@@ -2452,7 +3040,10 @@ impl Guide {
             None => self.field.ground(r#where)?,
         };
         let bike = r#where.on_bike && !ground.riding;
-        ground.surf = hm || ground.water(r#where.cell, None)?;
+        ground.surf = hm
+            || ground.water(r#where.cell, None)?
+            || ground.galloping
+            || ground.rough.contains(&r#where.cell);
         ground.hm = hm;
         ground.bike = bike && r#where.acro != Some(true);
         ground.acro = bike && r#where.acro != Some(false);
@@ -2460,11 +3051,14 @@ impl Guide {
     }
 
     /// What the path leads to, where it is now, or None, said, when it has gone: a person
-    /// walks, and a ball is picked up.
+    /// walks, and a ball is picked up. Found in another part of the player's place too
+    /// (`Field.beyond`): a way in Sun's Hau'oli City may cross into the Marina and back, and the
+    /// way to a path into the Marina ends in it.
     fn find(&self, listed: &Field, guidance: &Guidance) -> Option<Interactable> {
         let item = listed
             .interactables
             .iter()
+            .chain(&listed.beyond)
             .find(|item| item.key() == guidance.key)
             .cloned();
         if item.is_none() {

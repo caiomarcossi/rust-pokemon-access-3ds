@@ -2,7 +2,7 @@
 ###
 ### A key is the model a person is drawn as, model n file n of a/1/9/6 (findings, spike
 ### 291). A name is looked for in order: what the player has called them, then what the
-### game itself calls them, out of the player's own ROM (`sm.gametext`), and only then
+### game itself calls them, out of the player's own ROM (`sm.rom.gametext`), and only then
 ### this file. Each table names what the English one does, and each entry says where
 ### it came from: the ROM's own class and trainer names in this language, ORAS's table's
 ### word for townsfolk, the story text's, or pa3ds's own. Townsfolk are named by their
@@ -125,5 +125,46 @@ sprite-0xc8 = モンスターボール
 # What a thing running one of the game's shared scripts (a/0/9/2, cases from 5000) is, by the case, the same thing wherever it stands, as ORAS's furniture is named. Every other thing runs its zone's own script and is said as an object.
 # TV: case 5042, one in every house; facing it, the show on now plays ("There are mounds of malasada waitin' for you!" in an Iki Town house); pa3ds's own words
 furniture-0x13b2 = テレビ
-# fishing spot: case 5165, the 14 on routes' water, three in Poni Wilds; facing it, "You can see the shadow of rocks in the water. Will you try a bit of fishing?"; pa3ds's own words
-furniture-0x142d = 釣りスポット
+# Berry tree: case 5165, a pile of Berries under a tree, 14 of them, from Route 2 and its Berry Fields to Poni Wilds' three; facing it, "It's a Berry tree!": the word of story text 3 line 0, the game's own in each language (said "fishing spot" until 2026-12-07, by a guessed line)
+furniture-0x142d = きのみの　なる　き
+# den: cases 31360 to 31364, the five of Verdant Cavern's trial and nothing else in Sun or Ultra Sun; facing one, "There is a small den here... Will you look inside it?": the word of Sun's story text 95 line 0, the game's own in each language
+furniture-0x7a80 = すあな
+furniture-0x7a81 = すあな
+furniture-0x7a82 = すあな
+furniture-0x7a83 = すあな
+furniture-0x7a84 = すあな
+
+## models
+# What a thing that stands still in the player's way is, by the model the game draws it as, the same thing wherever it stands.
+# sturdy-looking rock: models 0xb and 0xc, a big rock and a smaller one, 79 of them on land in Sun and 77 in Ultra Sun, from Route 1 on, each with an action record of type 1 at its place (findings, spike 335); facing one without Tauros Charge, "It's a sturdy-looking rock. Maybe a powerful Pokémon could break it...": the words of Sun's story text 11 line 4, the game's own in each language
+model-0xb = がんじょうそうな いわ
+model-0xc = がんじょうそうな いわ
+model-0xd = がんじょうそうな いわ
+model-0xe = がんじょうそうな いわ
+# big heavy-looking boulder: model 0xcb, the boulder of a pushing puzzle, in six of Sun's areas and seven of Ultra Sun's, Ten Carat Hill's the first, each named by a record of its area's 'PR' section (findings, spike 339); facing one without Machamp Shove, "It's a big heavy-looking boulder. Maybe a powerful Pokémon could move it...": the words of Sun's story text 11 line 6, the game's own in each language
+model-0xcb = おおきくて おもたそうな いわ
+# Zygarde Cell, Zygarde Core: models 0x23 and 0x22, Sun's 95 Cells and five Cores, and 0x27 and 0x10027 Ultra Sun's Cells, each listed only while the game shows it, from when the player has the Zygarde Cube until it is picked up (sun_zygarde_cube); the words the game calls them by in Sina's lines as each is first picked up, Sun's story text 774 lines 2 and 6, the game's own in each language
+model-0x22 = ジガルデ・コア
+model-0x23 = ジガルデ・セル
+model-0x27 = ジガルデ・セル
+model-0x10027 = ジガルデ・セル
+
+## places
+# A thing running its own zone's script, which every other thing in the game does as well, so named by its slot as the player's names file names one: zone, furniture, and its cell, x times 65536 plus z. Sun's and Ultra Sun's zones differ, and neither key names a thing in the other game.
+# fence: the Trainers' School's, crossed by facing it and pressing A, the game moving the player to the far side (kind 0x2a, cases 12 and 13; the block's mesh f0102i0108_schoolfence); Sun's zone 0x35, Ultra Sun's 0x3e; pa3ds's own words
+place-0x35-furniture-1376270 = 柵
+place-0x3e-furniture-1376270 = 柵
+# tunnel: Verdant Cavern's, its two ends, one at the top of the east ramp and one on the ledge over a den's terrace, gone through by facing an end and pressing A, the game moving the player to the other (kind 0x3c, the only two things of it in either game; findings, spike 334); Sun's zone 0x18, Ultra Sun's 0x21; pa3ds's own words, in the game's word for a tunnel in each language (Sun's story text 562 line 5)
+place-0x18-furniture-3932189 = トンネル
+place-0x18-furniture-4063254 = トンネル
+place-0x21-furniture-3932189 = トンネル
+place-0x21-furniture-4063254 = トンネル
+# hedge: Po Town's southwest gap, crawled through by facing either end and pressing A, the game putting the player before the other, (21, 162) north of the hedge and (21, 165) south of it, in a row of clipped shrubs (seen in the rig, 2026-12-14); keyed by its north end, which the two ends listed as one keep (`sm.field.reader._ends`); Sun's zone 0x98, Ultra Sun's 0xb0; pa3ds's own words
+place-0x98-warp-1376419 = 生け垣
+place-0xb0-warp-1376419 = 生け垣
+# conveyor belt, shopping cart, dolls: the three things of Acerola's trial in the Thrifty Megamart that move on their own, each faced to fire up the Poké Finder at it (kinds 0x40, 0x2b and 0x29, the global script's cases 36461, 36481 and 36501); Sun's zone 0xc0, which Moon shares, Ultra Sun's trial being another; the words of Sun's story text 235 lines 0, 2 and 4, the game's own in each language
+place-0xc0-furniture-2490434 = ベルトコンベアー
+place-0xc0-furniture-917560 = ショッピングカート
+place-0xc0-furniture-3473440 = ぬいぐるみ
+# lock: the Megamart's door to its back room, faced: "The door is locked!" until the three are photographed, and then "You didn't do a thing, but the lock clicked open!" (story text 235 lines 10 and 11; case 34002, its record's +0x24 940); Sun's zone 0xc0; the word of line 11 in English and Japanese, whose other languages say the door, pa3ds's own in those
+place-0xc0-furniture-2228249 = かぎ

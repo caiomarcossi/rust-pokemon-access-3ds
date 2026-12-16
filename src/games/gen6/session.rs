@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -15,6 +16,7 @@ use crate::core::discovery::{Found, HEAP_SPAN};
 use crate::core::heaps::{Block, Heaps};
 use crate::core::memory::{Cache, Memory, PageCache, RpcMemory};
 use crate::core::names::Names;
+use crate::core::pathfind;
 use crate::core::rpc::Rpc;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
@@ -35,13 +37,13 @@ use crate::py::Result;
 /// `image` is the executable as read from `code`, where the game keeps tables no ROM file has.
 pub fn start(
     game: &'static Game,
-    rpc: Rc<dyn Rpc>,
+    rpc: Arc<dyn Rpc>,
     speech: Rc<Speech>,
     code: (i64, i64),
     setup: Setup,
     image: &[u8],
 ) -> Result<Session> {
-    let memory = Rc::new(PageCache::new(rpc.clone()));
+    let memory = Arc::new(PageCache::new(rpc.clone()));
     let language = if setup.tables.ui.language.is_empty() {
         &setup.language
     } else {
@@ -53,15 +55,17 @@ pub fn start(
         IndexMap::new(),
         setup.log.clone(),
     )?)));
+    pathfind::start(setup.tables.ui.pauses);
     // The game's own words come from the game; these are for what it never names at all.
     let title = window::game_title(window::EMULATOR);
-    let named = Rc::new(Names::load(
+    let named = Arc::new(Names::load(
         &setup.process.name,
         setup.names_home.as_deref(),
-        &title,
+        &game.name,
         None,
+        Some(&*setup.log),
     )?);
-    let text = Rc::new(game_text_with(&setup, &game.rom, &game.teleporting)?);
+    let text = Arc::new(game_text_with(&setup, &game.rom, &game.teleporting)?);
     let mut pictures = None;
     if !game.rom.textures.is_empty()
         && let Some(home) = &setup.names_home
@@ -104,7 +108,7 @@ pub fn start(
     let sounds = feedback::load(&setup, &game.rom, image, speech.clone())?;
     let profile = Rc::new(Gen6Profile::new(
         memory.clone(),
-        Rc::new(ClassNames::new(memory.clone(), code)),
+        Arc::new(ClassNames::new(memory.clone(), code)),
         speech,
         setup.log.clone(),
         game,
@@ -125,9 +129,10 @@ pub fn start(
             title: Some(setup.process.title_id),
             census: setup.census,
             ways: setup.ways.clone(),
+            played: setup.played,
             drawn: rpc
                 .reads_beside_gpu()
-                .then(|| Rc::new(RpcMemory::new(rpc.clone())) as Rc<dyn Memory>),
+                .then(|| Arc::new(RpcMemory::new(rpc.clone())) as Arc<dyn Memory>),
         },
     ));
     // What the game allocates is found where it was allocated, the look after (spike 110).
@@ -151,7 +156,7 @@ pub fn start(
         profile: profile as Rc<dyn Profile>,
         required: REQUIRED.iter().map(|class| class.to_string()).collect(),
         heaps,
-        watched: memory.clone() as Rc<dyn Cache>,
+        watched: memory.clone() as Arc<dyn Cache>,
         adopt: Rc::new(move |found: &Found| {
             adopting
                 .borrow_mut()

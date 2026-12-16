@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -15,8 +16,9 @@ use crate::games::common::cursors::reader::CursorReader;
 use crate::games::common::lyt;
 use crate::games::common::screen::{ScreenText, ScreenTextReader};
 use crate::games::common::screen_order::join;
+use crate::games::sm::field::reader as field;
 use crate::games::sm::lyt::SHAPE;
-use crate::games::sm::{field, msgwin};
+use crate::games::sm::msgwin;
 
 const MENU: i64 = 0x08200000;
 const CURSOR: i64 = 0x08300000;
@@ -53,7 +55,7 @@ fn continue_words() -> Vec<String> {
 /// cursor's size, and the cursor a plain pane alone under the root of a layout of its own,
 /// holding the arrow's picture, moved and sized onto the chosen button's `Null_Cur`.
 struct Title {
-    memory: Rc<FakeMemory>,
+    memory: Arc<FakeMemory>,
     classes: FakeClasses,
     textbox: i64,
     fake: FakeLayouts,
@@ -80,7 +82,7 @@ impl Title {
         let (work, root) = fake.screen_with(MENU, true, false);
         fake.project(work, 400.0);
         // The readers go first, as the struct wants every field: they read nothing until polled.
-        let names = Rc::new(ClassNames::new(memory.clone(), CODE));
+        let names = Arc::new(ClassNames::new(memory.clone(), CODE));
         let screen = ScreenTextReader::with(
             memory.clone(),
             names.clone(),
@@ -328,7 +330,7 @@ fn test_a_button_of_pictures_alone_is_said_by_pa3ds_own_words_where_it_has_some(
     )));
     title.reader = CursorReader::with(
         title.fake.layouts.clone(),
-        Rc::new(ClassNames::new(title.memory.clone(), CODE)),
+        Arc::new(ClassNames::new(title.memory.clone(), CODE)),
         None,
         true,
         None,
@@ -508,7 +510,7 @@ fn test_the_party_screens_level_glyph_is_said_as_the_games_words_for_a_level() {
     title.fake.track().unwrap();
     let mut screen = ScreenTextReader::with(
         title.memory.clone(),
-        Rc::new(ClassNames::new(title.memory.clone(), CODE)),
+        Arc::new(ClassNames::new(title.memory.clone(), CODE)),
         title.fake.layouts.clone(),
         msgwin::CLASSES.iter().map(|c| c.to_string()).collect(),
         Some("Lv.".to_string()),
@@ -540,7 +542,7 @@ fn test_ultra_sun_s_level_hangs_from_the_glyph_and_is_said_all_the_same() {
     title.fake.track().unwrap();
     let mut screen = ScreenTextReader::with(
         title.memory.clone(),
-        Rc::new(ClassNames::new(title.memory.clone(), CODE)),
+        Arc::new(ClassNames::new(title.memory.clone(), CODE)),
         title.fake.layouts.clone(),
         msgwin::CLASSES.iter().map(|c| c.to_string()).collect(),
         Some("Lv.".to_string()),
@@ -571,7 +573,7 @@ fn test_the_pc_box_s_level_in_a_group_of_its_own_is_said_all_the_same() {
     title.fake.track().unwrap();
     let mut screen = ScreenTextReader::with(
         title.memory.clone(),
-        Rc::new(ClassNames::new(title.memory.clone(), CODE)),
+        Arc::new(ClassNames::new(title.memory.clone(), CODE)),
         title.fake.layouts.clone(),
         msgwin::CLASSES.iter().map(|c| c.to_string()).collect(),
         Some("Lv.".to_string()),

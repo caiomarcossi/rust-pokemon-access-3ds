@@ -66,7 +66,7 @@ pub type Data = fn() -> PathBuf;
 
 /// `Callable[[Memory, bytes, GameText], Feature]`: a plain `fn`, since a `Game` is built once
 /// and kept in a `static`, where an `Rc<dyn Fn>` cannot be.
-pub type FeatureFactory = fn(Rc<dyn Memory>, &[u8], &GameText) -> Rc<dyn Feature>;
+pub type FeatureFactory = fn(Arc<dyn Memory>, &[u8], &GameText) -> Rc<dyn Feature>;
 /// `Callable[[Kit], Own]`.
 pub type OwnFactory = fn(&Kit) -> Rc<dyn Own>;
 
@@ -196,7 +196,8 @@ pub struct Game {
     /// five behind Viola, and AZ's room five (spike 223).
     pub gates: bool,
     /// Where the player's move model says what they move as, on foot, on the bike or on a
-    /// Pokémon (`mmodel.FORM`), or None where it was not read: X's.
+    /// Pokémon (`mmodel.FORM`), or None in X and Y, whose byte there reads the same surfing and on
+    /// a Skiddo, and which tell the water by `mmodel.RIDE` instead (`mmodel.WATER_XY`).
     pub form: Option<i64>,
     /// Where its move model keeps a step's moment and which ground it plays no footstep on
     /// (`footsteps.Steps`): ORAS's, or X's (spike 231).

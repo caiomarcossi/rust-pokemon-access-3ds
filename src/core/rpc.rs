@@ -21,7 +21,7 @@
 //! Bound by:
 //! - ADR-0001: the game is read over Azahar's RPC, and nothing patches the ROM.
 
-use std::cell::{Cell, RefCell};
+use crate::core::{RLock, SyncCell, SyncRefCell};
 use std::net::{SocketAddr, UdpSocket};
 use std::time::Duration;
 
@@ -110,7 +110,7 @@ pub struct Process {
 /// [`UdpRpc`] asks a running Azahar; a tape (`crate::tape`) answers from a recorded run; a test
 /// may answer from memory. Methods take `&self` because readers share one connection, as every
 /// Python reader held the same `Rpc`.
-pub trait Rpc {
+pub trait Rpc: Send + Sync {
     /// Read `size` bytes. Sizes above MAX_READ are refused by the server, not truncated.
     fn read(&self, address: i64, size: i64) -> Result<Vec<u8>>;
 
@@ -161,14 +161,17 @@ pub trait Rpc {
 pub struct UdpRpc {
     addr: SocketAddr,
     window: usize,
-    reply_seconds: Cell<f64>,
-    version: Cell<u32>,
-    next_id: Cell<u32>,
-    pid: Cell<Option<i64>>,
-    stalled: Cell<bool>,
-    last_reply: Cell<f64>,
+    reply_seconds: SyncCell<f64>,
+    version: SyncCell<u32>,
+    next_id: SyncCell<u32>,
+    pid: SyncCell<Option<i64>>,
+    stalled: SyncCell<bool>,
+    last_reply: SyncCell<f64>,
     sock: UdpSocket,
-    buffer: RefCell<Vec<u8>>,
+    buffer: SyncRefCell<Vec<u8>>,
+    /// Held through each request and its replies: P's thread reads too, and a reply taken by
+    /// the other thread's wait is dropped there, its own read timing out.
+    lock: RLock,
 }
 
 #[track_caller]
@@ -211,14 +214,15 @@ impl UdpRpc {
         Ok(UdpRpc {
             addr,
             window,
-            reply_seconds: Cell::new(0.0),
-            version: Cell::new(PROTOCOL_VERSIONS[0]),
-            next_id: Cell::new(1),
-            pid: Cell::new(None),
-            stalled: Cell::new(false),
-            last_reply: Cell::new(0.0),
+            reply_seconds: SyncCell::new(0.0),
+            version: SyncCell::new(PROTOCOL_VERSIONS[0]),
+            next_id: SyncCell::new(1),
+            pid: SyncCell::new(None),
+            stalled: SyncCell::new(false),
+            last_reply: SyncCell::new(0.0),
             sock,
-            buffer: RefCell::new(vec![0; HEADER_SIZE + MAX_READ as usize]),
+            buffer: SyncRefCell::new(vec![0; HEADER_SIZE + MAX_READ as usize]),
+            lock: RLock::default(),
         })
     }
 
@@ -282,6 +286,7 @@ impl UdpRpc {
     }
 
     fn call(&self, packet_type: PacketType, payload: &[u8]) -> Result<Vec<u8>> {
+        let _held = self.lock.hold();
         let began = time::perf_counter();
         let sent = self.send(packet_type, payload)?;
         loop {
@@ -379,6 +384,8 @@ impl Rpc for UdpRpc {
     }
 
     fn read_each(&self, reads: &[(i64, i64)]) -> Result<IndexMap<i64, Vec<u8>>> {
+        // Python's `_read_each`, inside `with self._lock`.
+        let _held = self.lock.hold();
         let mut todo: Vec<(i64, i64)> = reads.to_vec();
         let (began, count) = (time::perf_counter(), todo.len());
         for &(_address, size) in &todo {

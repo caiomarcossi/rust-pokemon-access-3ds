@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use indexmap::IndexMap;
 
@@ -18,6 +18,7 @@ use crate::app::{
     Busy, DATA_IN_TEST, Every, Failure, Faults, MISSING_DATA, PATIENCE, Settings, run, run_with,
     wait_for_game,
 };
+use crate::core::SyncCell;
 use crate::core::config::{Tables, Ui};
 use crate::core::memory::{self, Memory};
 use crate::core::rpc::{DEFAULT_PORT, MAX_READ, Process, Rpc, UdpRpc};
@@ -103,8 +104,8 @@ fn quiet() -> Log {
     Rc::new(|_line: &str| {})
 }
 
-fn connect(emu: &FakeEmulator) -> Rc<dyn Rpc> {
-    Rc::new(UdpRpc::connect(emu.port()).unwrap())
+fn connect(emu: &FakeEmulator) -> Arc<dyn Rpc> {
+    Arc::new(UdpRpc::connect(emu.port()).unwrap())
 }
 
 /// The player's `config.toml`, which is where a setting lives now there is no flag for it,
@@ -311,7 +312,7 @@ fn test_a_time_asked_for_is_kept_when_the_period_comes_due_before_it() {
 
 /// An emulator whose answers took as long as `reply_seconds` says, and that is asked nothing
 /// else.
-struct Answering(Cell<f64>);
+struct Answering(SyncCell<f64>);
 
 impl Rpc for Answering {
     fn read(&self, _address: i64, _size: i64) -> Result<Vec<u8>> {
@@ -347,7 +348,7 @@ impl Rpc for Answering {
 /// polling up 0.4 to 1.2 s (sun_10.ctm, 2026-09-27).
 #[test]
 fn test_work_that_can_wait_is_put_off_while_the_emulator_answers_slowly_but_not_for_long() {
-    let rpc = Rc::new(Answering(Cell::new(0.0)));
+    let rpc = Arc::new(Answering(SyncCell::new(0.0)));
     let busy = Busy::new(rpc.clone());
     rpc.0.set(0.00002);
     assert!(!busy.now(10.0));
@@ -471,7 +472,7 @@ fn test_no_log_and_a_log_path_cannot_both_be_asked_for() {
 fn keeping(
     seen: Rc<RefCell<Vec<Settings>>>,
     then: impl Fn(&Speech) + 'static,
-) -> Box<dyn Fn(Rc<dyn Rpc>, Rc<Speech>, Settings, &dyn Fn() -> bool, Log) -> Result<()>> {
+) -> Box<dyn Fn(Arc<dyn Rpc>, Rc<Speech>, Settings, &dyn Fn() -> bool, Log) -> Result<()>> {
     Box::new(move |_rpc, speech, settings, _until, _log| {
         seen.borrow_mut().push(settings);
         then(&speech);
@@ -493,6 +494,40 @@ fn test_a_run_keeps_the_players_own_names_beside_pa3ds() {
     assert_eq!(
         seen.borrow()[0].names_home.as_deref(),
         Some(home.home.as_path())
+    );
+}
+
+/// Joined only as a game of the pair started, a player of Sun kept X's two files.
+#[test]
+fn test_a_run_joins_every_pair_s_names_files_before_any_game_is_read() {
+    let tmp_path = TmpDir::new();
+    let folder = tmp_path.path().join("names").join("en");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("kujira-1.toml"),
+        "[sprites]\n\"0x13f\" = \"Grant\"\n",
+    )
+    .unwrap();
+    let (log, logged) = logger();
+    let emu = FakeEmulator::with(emulator_running_a_game(), game(), 0, 0);
+    run(
+        connect(&emu),
+        Rc::new(Speech::plain(Recorder::new())),
+        Settings {
+            tick: 0.0,
+            wait: 0.0,
+            names_home: Some(tmp_path.path().to_path_buf()),
+            ..Settings::default()
+        },
+        &|| true,
+        log,
+    )
+    .unwrap();
+    assert!(folder.join("kujira.toml").exists());
+    assert!(
+        logged
+            .borrow()
+            .contains(&"names in kujira-1.toml joined into kujira.toml".to_string())
     );
 }
 
@@ -847,7 +882,7 @@ impl Profile for Patched {
 /// The catalog's game, with its dialogue poll made `patch(session, real profile)`.
 fn patched(
     patch: impl Fn(&Session) -> Box<dyn Fn(&dyn Profile) -> Result<bool>> + 'static,
-) -> impl Fn(Running, Rc<dyn Rpc>, Rc<Speech>, (i64, i64), Setup, &[u8]) -> Result<Session> {
+) -> impl Fn(Running, Arc<dyn Rpc>, Rc<Speech>, (i64, i64), Setup, &[u8]) -> Result<Session> {
     move |game, rpc, speech, code, setup, image| {
         let mut session = catalog::start(game, rpc, speech, code, setup, image)?;
         let poll = patch(&session);
@@ -936,7 +971,7 @@ fn test_a_reader_that_raises_does_not_stop_the_loop() {
 fn lose_the_emulator(
     emu: Rc<FakeEmulator>,
     restart: bool,
-) -> impl Fn(Running, Rc<dyn Rpc>, Rc<Speech>, (i64, i64), Setup, &[u8]) -> Result<Session> {
+) -> impl Fn(Running, Arc<dyn Rpc>, Rc<Speech>, (i64, i64), Setup, &[u8]) -> Result<Session> {
     let polls = Rc::new(Cell::new(0));
     patched(move |_session| {
         let (emu, polls) = (emu.clone(), polls.clone());

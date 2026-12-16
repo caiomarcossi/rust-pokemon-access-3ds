@@ -10,17 +10,19 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use indexmap::IndexMap;
 
-use crate::core::binary::{u16, u32};
-use crate::core::rom::{Rom, lz11_limit};
+use crate::core::binary::u16;
+use crate::core::rom::{Rom, lz11_limit, pack, unpacked};
 use crate::core::words::{current, own};
 use crate::games::common::field::things::{FURNITURE_SOURCE, WARP_SOURCE, place_source};
 use crate::games::common::garc::{garc_spans, message_lines, plain};
-use crate::games::common::pawn::{self as script, Script};
+use crate::games::common::pawn::{
+    self, CALL, CASETBL, JUMP, PUSH_P_C, RET, RETN, SWITCH, SYSREQ_N,
+};
 use crate::games::common::species_tags::{MODEL_NAMES, SPECIES_TAG};
-use crate::games::sm::field::CELL;
-use crate::games::sm::text::SunText;
-use crate::games::sm::zones::{self, SunZones};
-use crate::py::{self, Result};
+use crate::games::sm::field::reader::CELL;
+use crate::games::sm::field::zones::{self, SunZones};
+use crate::games::sm::rom::text::SunText;
+use crate::py::{self, Error, Result};
 
 const FIELD_MODELS: &str = "a/2/0/0";
 const BATTLE_MODELS: &str = "a/0/9/4";
@@ -46,15 +48,14 @@ impl AutomaticNames {
         if ![super::ULTRA_SUN, super::ULTRA_MOON].contains(&rom.title_id) {
             return Ok(Self::default());
         }
-        let text = SunText::load(rom, language, &[SPECIES, TRAINER_NAMES, TRAINER_CLASSES])?;
-        let species = &text.files[&SPECIES];
-        let mut sprites = pokemon_names(rom, species)?;
+        let text = SunText::load(rom, language)?;
+        let mut sprites = pokemon_names(rom, &text.lines(SPECIES))?;
         if let Some(zones) = zones {
             for (model, name) in trainer_names(
                 rom,
                 zones,
-                &text.files[&TRAINER_NAMES],
-                &text.files[&TRAINER_CLASSES],
+                &text.lines(TRAINER_NAMES),
+                &text.lines(TRAINER_CLASSES),
             )? {
                 sprites.entry(model).or_insert(name);
             }
@@ -70,7 +71,7 @@ impl AutomaticNames {
     }
 
     fn interactions(&mut self, rom: &Rom, language: &str, zones: &SunZones) -> Result<()> {
-        let Some((_, text_archive)) = crate::games::sm::text::TEXT_ARCHIVES
+        let Some((_, text_archive)) = crate::games::sm::rom::text::TEXT_ARCHIVES
             .iter()
             .find(|(lang, _)| *lang == language)
         else {
@@ -78,7 +79,7 @@ impl AutomaticNames {
         };
         let story_archive = text_archive.replace("/3/", "/4/");
         let (story_start, story_spans) = garc_spans(rom, &story_archive)?;
-        let (event_start, event_spans) = garc_spans(rom, zones::EVENTS)?;
+        let (event_start, event_spans) = garc_spans(rom, zones::events(rom))?;
         let rooms = current().prefixed("ultra-zone-");
         let mut proposed: HashMap<(i64, i64), HashSet<String>> = HashMap::new();
         let mut exit_fallbacks: HashMap<(i64, i64), String> = HashMap::new();
@@ -90,12 +91,12 @@ impl AutomaticNames {
                 let Some(&(begin, end)) = event_spans.get(index as usize) else {
                     return Ok(Vec::new());
                 };
-                let bytes = zones::unpacked(&rom.read_part(
-                    zones::EVENTS,
+                let bytes = unpacked(&rom.read_part(
+                    zones::events(rom),
                     event_start + begin,
                     end - begin,
                 )?)?;
-                zones::pack(&bytes, b"ZS")
+                pack(&bytes, b"ZS")
             })();
             let scripts = scripts.unwrap_or_default();
             for (part, warps) in records.warps.iter().enumerate() {
@@ -117,11 +118,14 @@ impl AutomaticNames {
                 let Some(body) = scripts.get(part) else {
                     continue;
                 };
-                let Ok(Some(script)) = script::read(body) else {
+                let Some(program) = pawn::read(body) else {
                     continue;
                 };
-                let Ok(hashes) = native_hashes(body) else {
-                    continue;
+                let hashes = program.natives;
+                let script = Script {
+                    entry: py::floordiv(program.entry, 4),
+                    order: program.instructions.keys().copied().collect(),
+                    instructions: program.instructions,
                 };
                 let file = u16(&zones.rows, zone * zones::ZONE_ROW + 0x0C)?;
                 let Some(&(begin, end)) = story_spans.get(file as usize) else {
@@ -500,15 +504,138 @@ fn pokemon_names(rom: &Rom, names: &[String]) -> Result<IndexMap<i64, String>> {
     Ok(out)
 }
 
-fn native_hashes(blob: &[u8]) -> Result<Vec<i64>> {
-    let (start, end) = (u32(blob, 36)?, u32(blob, 40)?);
-    if start > end || end > blob.len() as i64 || (end - start) % 8 != 0 {
-        return Ok(Vec::new());
+pub(crate) struct Script {
+    pub entry: i64,
+    pub instructions: IndexMap<i64, (i64, Vec<i64>)>,
+    pub order: Vec<i64>,
+}
+
+const SEARCH: i64 = 20;
+
+fn index_of(order: &[i64], start: i64) -> Result<usize> {
+    match order.iter().position(|&cell| cell == start) {
+        Some(at) => Ok(at),
+        None => Err(Error::value("tuple.index(x): x not in tuple")),
     }
-    (start..end)
-        .step_by(8)
-        .map(|at| u32(blob, at + 4))
-        .collect()
+}
+
+impl Script {
+    /// The entry point's cases: the number it is run for -> the cell its case starts at.
+    pub fn cases(&self) -> Result<IndexMap<i64, i64>> {
+        let Some(found) = self.first(self.entry, SWITCH)? else {
+            return Ok(IndexMap::new());
+        };
+        let table = self.target(found)?;
+        let (op, operands) = match self.instructions.get(&table) {
+            Some((op, operands)) => (Some(*op), operands.as_slice()),
+            None => (None, &[][..]),
+        };
+        if op != Some(CASETBL) || operands.is_empty() {
+            return Ok(IndexMap::new());
+        }
+        let count = operands[0];
+        let mut cases = IndexMap::new();
+        for j in 0..count {
+            if 3 + 2 * j < operands.len() as i64 {
+                cases.insert(
+                    operands[(2 + 2 * j) as usize],
+                    table + 3 + 2 * j + py::floordiv(operands[(3 + 2 * j) as usize], 4),
+                );
+            }
+        }
+        Ok(cases)
+    }
+
+    /// The function a case at `start` calls before it jumps anywhere, or None.
+    pub fn called(&self, start: i64) -> Result<Option<i64>> {
+        let at = if self.instructions.contains_key(&start) {
+            index_of(&self.order, start)? as i64
+        } else {
+            self.order.len() as i64
+        };
+        for &cell in py::slice(&self.order, at, at + SEARCH / 3) {
+            let (op, _) = &self.instructions[&cell];
+            if *op == CALL {
+                return Ok(Some(self.target(cell)?));
+            }
+            if *op == JUMP {
+                return Ok(None);
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn native(&self, number: i64) -> Result<Option<(i64, i64)>> {
+        Ok(match self.call(number)? {
+            Some((native, constants)) if constants.len() == 1 => Some((native, constants[0])),
+            _ => None,
+        })
+    }
+
+    /// The native the case `number` hands constants to, and the constants, the first
+    /// argument first, or None: its first call is to a function that pushes only constants,
+    /// the last argument first, and calls the native with their size. Each of Laverre Gym's
+    /// panels hands native 56 three, x, the floor in squares of height and z (spike 258).
+    pub fn call(&self, number: i64) -> Result<Option<(i64, Vec<i64>)>> {
+        let case = self.cases()?.get(&number).copied();
+        let function = match case {
+            None => None,
+            Some(case) => self.called(case)?,
+        };
+        let ops: Vec<&(i64, Vec<i64>)> = match function {
+            None => Vec::new(),
+            Some(function) => body(self, function)
+                .iter()
+                .map(|cell| &self.instructions[cell])
+                .collect(),
+        };
+        if ops.is_empty() || ops[0].0 != pawn::PROC {
+            return Ok(None);
+        }
+        let pushed: Vec<&(i64, Vec<i64>)> = ops[1..]
+            .iter()
+            .copied()
+            .take_while(|one| one.0 == PUSH_P_C)
+            .collect();
+        let native = ops.get(1 + pushed.len()).copied();
+        let Some(native) = native.filter(|native| {
+            native.0 == SYSREQ_N && py::slice_from(&native.1, 1) == [4 * pushed.len() as i64]
+        }) else {
+            return Ok(None);
+        };
+        let Some(&called) = native.1.first() else {
+            return Err(Error::index("tuple index out of range"));
+        };
+        let mut constants: Vec<i64> = Vec::new();
+        for (_, operands) in pushed.iter().rev() {
+            let Some(&constant) = operands.first() else {
+                return Err(Error::index("tuple index out of range"));
+            };
+            constants.push(constant);
+        }
+        Ok(Some((called, constants)))
+    }
+
+    fn first(&self, start: i64, wanted: i64) -> Result<Option<i64>> {
+        if !self.instructions.contains_key(&start) {
+            return Ok(None);
+        }
+        let at = index_of(&self.order, start)? as i64;
+        Ok(py::slice(&self.order, at, at + SEARCH)
+            .iter()
+            .copied()
+            .find(|cell| self.instructions[cell].0 == wanted))
+    }
+
+    fn target(&self, cell: i64) -> Result<i64> {
+        let Some((_, operands)) = self.instructions.get(&cell) else {
+            return Err(Error::key(cell.to_string()));
+        };
+        let Some(first) = operands.first() else {
+            return Err(Error::index("tuple index out of range"));
+        };
+        Ok(cell + py::floordiv(*first, 4))
+    }
 }
 
 fn body(script: &Script, start: i64) -> Vec<i64> {
@@ -518,7 +645,7 @@ fn body(script: &Script, start: i64) -> Vec<i64> {
     let mut out = Vec::new();
     for &cell in script.order.iter().skip(index).take(128) {
         out.push(cell);
-        if [script::RET, script::RETN].contains(&script.instructions[&cell].0) {
+        if [RET, RETN].contains(&script.instructions[&cell].0) {
             break;
         }
     }
@@ -531,14 +658,14 @@ fn reaches_message(script: &Script, hashes: &[i64], start: i64, depth: usize) ->
     }
     for cell in body(script, start) {
         let (op, args) = &script.instructions[&cell];
-        if *op == script::NATIVE
+        if *op == SYSREQ_N
             && args.len() == 2
             && args[1] == 44
             && usize::try_from(args[0]).ok().and_then(|n| hashes.get(n)) == Some(&SHOW_MESSAGE)
         {
             return true;
         }
-        if *op == script::CALL
+        if *op == CALL
             && args.len() == 1
             && reaches_message(script, hashes, cell + args[0] / 4, depth - 1)
         {
@@ -555,8 +682,8 @@ fn message_wrapper(script: &Script, hashes: &[i64], target: i64) -> bool {
             .iter()
             .zip(run)
             .all(|(&offset, cell)| script.instructions[cell] == (PUSH_STACK, vec![offset]))
-            && script.instructions[&run[3]] == (script::PUSH_CONSTANT, vec![12])
-            && script.instructions[&run[4]].0 == script::CALL
+            && script.instructions[&run[3]] == (PUSH_P_C, vec![12])
+            && script.instructions[&run[4]].0 == CALL
     }) && reaches_message(script, hashes, target, 4)
 }
 
@@ -576,26 +703,26 @@ fn reachable(script: &Script, start: i64) -> Vec<i64> {
         let Some(&(op, ref args)) = script.instructions.get(&cell) else {
             continue;
         };
-        if [script::RET, script::RETN].contains(&op) {
+        if [RET, RETN].contains(&op) {
             continue;
         }
         let next = positions
             .get(&cell)
             .and_then(|index| script.order.get(index + 1))
             .copied();
-        if (script::JUMP..=65).contains(&op) {
+        if (JUMP..=65).contains(&op) {
             if let Some(offset) = args.first() {
                 queue.push_back(cell + offset / 4);
             }
-            if op != script::JUMP
+            if op != JUMP
                 && let Some(next) = next
             {
                 queue.push_back(next);
             }
-        } else if op == script::SWITCH {
+        } else if op == SWITCH {
             if let Some(next) = next
                 && let Some((case_op, operands)) = script.instructions.get(&next)
-                && *case_op == script::CASETBL
+                && *case_op == CASETBL
                 && let Some(&count) = operands.first()
             {
                 for index in 0..count {
@@ -637,10 +764,10 @@ pub(crate) fn interaction_lines(script: &Script, hashes: &[i64], code: i64) -> V
         let Some(&index) = positions.get(&cell) else {
             continue;
         };
-        if *op != script::CALL || args.len() != 1 || index < 4 {
+        if *op != CALL || args.len() != 1 || index < 4 {
             continue;
         }
-        if script.instructions[&script.order[index - 1]] != (script::PUSH_CONSTANT, vec![12]) {
+        if script.instructions[&script.order[index - 1]] != (PUSH_P_C, vec![12]) {
             continue;
         }
         let pushed: Vec<_> = (2..=4)
@@ -648,7 +775,7 @@ pub(crate) fn interaction_lines(script: &Script, hashes: &[i64], code: i64) -> V
             .collect();
         if pushed
             .iter()
-            .any(|(op, values)| *op != script::PUSH_CONSTANT || values.len() != 1)
+            .any(|(op, values)| *op != PUSH_P_C || values.len() != 1)
         {
             continue;
         }

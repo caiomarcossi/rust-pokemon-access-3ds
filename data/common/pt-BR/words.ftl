@@ -172,7 +172,6 @@ how-ride-the-current = siga pela corrente
 p-current = siga pela corrente { $bearing }
 # The step off a ridden Pokémon, from flat ground onto plain ground, and the rest of its leg: "get
 # off 3 north" (spike 238). Getting on is said with the Pokémon's own name: "Rhyhorn 1 east".
-how-get-off = desça
 # The step into a rock the ridden Pokémon smashes with A: "smash 1 east" (spike 238).
 how-smash = quebre
 # A leg along a climbing wall's face, and the handholds climbed in place before or after one:
@@ -502,7 +501,7 @@ setting-pa3ds-azahar_folder-about = A pasta que contém um Azahar portátil, com
 setting-pa3ds-hide_window = Ocultar a janela do mod enquanto Azahar estiver aberto
 setting-pa3ds-hide_window-about = Ocultar a janela aberta pelo pa3ds enquanto o Azahar estiver aberto, evitando que ela apareça no Alt+Tab entre você e o jogo; false mantém a janela visível para que o OBS grave os sons do pa3ds por meio dela.
 setting-pa3ds-ui-pauses = Pausas no texto da tela
-setting-pa3ds-ui-pauses-about = Coloque pausas entre partes do texto da tela ditas juntas: dois pontos após um rótulo, como em "OT: Raiden", e uma vírgula entre o resto.
+setting-pa3ds-ui-pauses-about = Coloque pausas entre partes do texto da tela ditas juntas: dois pontos após um rótulo, como em "OT: Raiden", e uma vírgula entre o resto. Também faz uma pausa entre as duas direções, como em "4 leste, 1 norte".
 setting-pa3ds-ui-interrupt = Menus interrompem a fala
 setting-pa3ds-ui-interrupt-about = Interromper a fala quando o cursor de um menu se mover, em vez de colocá-la na fila; as teclas do próprio pa3ds sempre interrompem.
 setting-pa3ds-ui-unfocused = Fale enquanto Azahar estiver em segundo plano
@@ -772,3 +771,25 @@ window-copy-download = Copiar &link para baixar
 window-download-copied = O link para baixar a versão mais recente do pa3ds foi copiado para a área de transferência: { $link }
 window-download-not-copied = Não foi possível copiar o link para baixar a versão mais recente do pa3ds. Aqui está o link: { $link }
 azahar-too-old = Este Azahar está na versão { $build }. O pa3ds precisa do Azahar { $minimum } ou posterior.
+
+how-rough-ground = terreno acidentado
+how-dismount = desmonte
+p-through = passe por { $thing }
+p-then-interact = depois interaja
+p-face = vire para { $way }, { $then }
+p-too-long = nenhum caminho encontrado a tempo
+setting-pa3ds-navigation-search_in_background = Buscar em segundo plano
+setting-pa3ds-navigation-search_in_background-about = Enquanto P procura um caminho longo, continue ouvindo os textos e menus do jogo e usando os atalhos. Dois tons se repetem até sair a resposta. Com a opção desligada, o pa3ds espera em silêncio, o que pode acelerar a busca. Em ambos os casos, a busca termina após 10 segundos.
+setting-pa3ds-finder-feedback = Avisos automáticos do Poké Finder
+setting-pa3ds-finder-feedback-about = Escolha o que ouvir no Poké Finder de Sun e Moon sem pressionar uma tecla. A fala indica para onde a câmera aponta quando você para de girá-la e onde os Pokémon estão ao se moverem. Os tons guiam até o primeiro Pokémon e aceleram quando ele fica na mira. Escolha fala, tons, ambos ou desligado. Os atalhos funcionam em todos os modos e permitem ligar ou desligar os tons.
+setting-pa3ds-finder-feedback-both = Fala e tons
+setting-pa3ds-finder-feedback-speech = Fala
+setting-pa3ds-finder-feedback-tones = Tons
+setting-pa3ds-finder-feedback-off = Desligado
+setting-pa3ds-finder-directions = Direções do Poké Finder
+setting-pa3ds-finder-directions-about = Indica para onde a câmera aponta e onde está o Pokémon. Em graus, por exemplo, "virado para 135, olhando 20 para baixo" e "Gengar 40 à esquerda, 30 para baixo". Na bússola, por exemplo, "virado para sudeste, olhando para baixo" e "Gengar ao sul, olhando para baixo".
+setting-pa3ds-finder-directions-degrees = Graus
+setting-pa3ds-finder-directions-compass = Direções da bússola
+settings-page-finder = Poké Finder
+kind-dropped-item = item caído
+kind-gap = passagem estreita

@@ -3,8 +3,11 @@
 //!
 //! What agrees: the ROM's text files, a message window's fields, the string buffer's and the
 //! control sequences that break a message into pages. What does not: the classes' names, a
-//! TextBox's fields, where the heap is, and a speaker the game names itself. Moon shares Sun's
-//! definitions. Ultra shares the readers with the field differences described by `ultra` below.
+//! TextBox's fields, where the heap is, and a speaker the game names itself. Ultra Sun is read as
+//! Sun is, with offsets of its own where they differ (`VersionLayout`); Moon and Ultra Moon are the
+//! pairs' other versions and are taken to be laid out in RAM as theirs are. Their ROMs are their
+//! pairs' file for file, the text to the byte, but the event archive (`zones.events`) and a few
+//! files pa3ds does not read.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -39,15 +42,21 @@ pub struct VersionLayout {
     pub town_map: &'static str,
     /// The language choice's language under the cursor, the choice after it (`langselect`).
     pub chosen_language: i64,
-    /// Where a Poké Mart list's `ShopDraw` keeps the item under the cursor (`shop`), None where it
-    /// is not measured.
-    pub shop_item: Option<i64>,
+    /// Where a Poké Mart list's `ShopDraw` keeps the item under the cursor (`shop`).
+    pub shop_item: i64,
     /// Festival Plaza's zones, which the zone table gives the place of a Pokémon Center: named by
     /// the X menu's own line instead (`zones.PLAZA`). A `frozenset` only looked in.
     pub plaza: &'static [i64],
     /// Where the save keeps its trainer record, `Savedata::MyStatus` (`savedata`): 0xea0 in Sun
     /// and 0xee8 in Ultra Sun, as 68 and 73 of their functions reach it.
     pub my_status: i64,
+    /// Where the save keeps its event works, `Field::EventWork` (`savedata.Save`): 0x1590 in
+    /// Sun and 0x15d8 in Ultra Sun, as each camera's code asks for a region's work.
+    pub event_works: i64,
+    /// The archive whose first file is the field's resident 'FR' pack, the zones' default cameras
+    /// in it (`camera_regions.defaults`): Ultra Sun's one on, the only archive of its ROM's whose
+    /// first file is one.
+    pub resident: &'static str,
     /// Where the GameManager keeps its lists of the layouts drawn (`anchors`): Ultra Sun's fields
     /// from +0x54 on are 4 bytes on, a `RotomPowerManager` before them (spike 325).
     pub drawn: i64,
@@ -55,8 +64,11 @@ pub struct VersionLayout {
     pub gauges: i64,
     /// Where it keeps its four trays of balls (`anchors`).
     pub balls: i64,
-    /// Where the field's placement data keeps its warps', things' and balls' actors, and how many
-    /// slots each list has (`anchors`); the story's steps' (+0xb8, 32) are not read (`field`).
+    /// Where the field's placement data keeps its warps', things', balls' and dropped items'
+    /// actors, and how many slots each list has (`anchors`); the story's steps' (+0xb8, 32) are not
+    /// read (`field`). An item a broken rock drops is an item's actor in the last list, four slots
+    /// after the balls' sixteen (spike 348's sun_sharpedo_jet); Ultra Sun's 0x18 on, as its balls'
+    /// are (the decompile, findings sun-objects), not seen live.
     pub actor_lists: &'static [(i64, i64)],
     /// Where the summary's `StatusFrame` keeps the Pokémon it shows (`summary`): Ultra Sun's frame
     /// has an object of 0x30 bytes before it (spike 325).
@@ -71,16 +83,40 @@ pub struct VersionLayout {
     /// (`anchors`): 4 bytes on in Ultra Sun, as its own code updates it in each decompile.
     pub skill_cursor: i64,
     /// Where a battle's action menu, `BattleUIActSelectLowerDraw`, keeps its buttons' Parts panes,
-    /// a word each by the button's number, FIGHT first (`anchors.SunAnchors.chosen_action`): Ultra
+    /// a word each by the button's number, FIGHT first (`screens.battle.BattleMenus.chosen`): Ultra
     /// Sun's +0x458, as each decompile fills them from the menu's button table.
     pub act_buttons: i64,
     /// Where the Bag's process keeps its `BagFrame`, and where the frame keeps the item under the
-    /// cursor and the pocket (`bag`); None where not measured. Sun's and Ultra Sun's alike,
-    /// measured live over each (us_bag, sun_bag).
-    pub bag_frame: Option<(i64, i64, i64)>,
+    /// cursor and the pocket (`bag`). Sun's and Ultra Sun's alike, measured live over each
+    /// (us_bag, sun_bag).
+    pub bag_frame: (i64, i64, i64),
     /// The frame's number for its first pocket, Medicine, the rest in order after it: Sun's 0,
     /// Ultra Sun's 1 (sun_bag, us_bag).
     pub bag_medicine: i64,
+    /// The static models (`zones.MODELS`) drawn as a spray of water in Lana's trial, where a
+    /// Pokémon is: Sun's 0x87, two on Brooklet Hill's pond, and 0x8b, the totem's in its den,
+    /// alone in the ROM (spike 342, sun_brooklet_hill_3). Ultra Sun's are 0x88 and 0x8c: every
+    /// model of the trial's is Sun's plus one there, under the same numbers at the same places,
+    /// and their files in four archives are Sun's to the byte; no movie has shown one. A
+    /// `frozenset` only looked in.
+    pub sprays: &'static [i64],
+    /// The static models (`zones.MODELS`) drawn as Zygarde's Cores and Cells, each under the
+    /// number and flag of the thing that runs its case (`zones.ZYGARDE`): Sun's 0x22, its five
+    /// Cores, and 0x23, its 95 Cells. The field builds each one's actor with the area, its model
+    /// out of the scene until the player has the Zygarde Cube and again once it is picked up
+    /// (spike 342's `statics` over sun_pokefinder_tutorial and sun_zygarde_cube). Ultra Sun's Cells
+    /// are 0x27, and 0x10027 on four; its Cores were not found, and no movie has shown one. A
+    /// `frozenset` only looked in.
+    pub zygarde: &'static [i64],
+    /// The static models (`zones.MODELS`) drawn as a teleporter's panel, each with a story step on
+    /// it that moves the player to another zone: Sun's 0xe7, two in the ROM and no more, at the
+    /// north end of Lusamine's room in Aether Paradise, zone 0x117, and where it puts the player in
+    /// her collection, zone 0x118, the other's step there putting them back. Of the models on a
+    /// step nothing else is one: the rest are Lana's trial's sprays and one scene's ten models at
+    /// one place (a census, sun_aether_paradise_story). Ultra Sun's 0xe9, at the same places, in
+    /// its zone 0x13c and the room beyond, and once more in zone 0x153; no movie has shown one. A
+    /// `frozenset` only looked in.
+    pub panels: &'static [i64],
 }
 
 impl VersionLayout {
@@ -114,20 +150,25 @@ pub const SUN_LAYOUT: VersionLayout = VersionLayout {
     field_models: "a/1/9/6",
     town_map: "a/2/4/1",
     chosen_language: 0x12C,
-    shop_item: Some(0xC4),
+    shop_item: 0xC4,
     plaza: &[0x119, 0x11A],
     my_status: 0xEA0,
+    event_works: 0x1590,
+    resident: "a/1/1/4",
     drawn: 0xA8,
     gauges: 0x52C,
     balls: 0x544,
-    actor_lists: &[(0x138, 24), (0x25C, 24), (0x424, 16)],
+    actor_lists: &[(0x138, 24), (0x25C, 24), (0x424, 16), (0x464, 4)],
     status_pokemon: 0x70,
     status_page: 0xB5,
     dex_list: (0x70, 0x110),
     skill_cursor: 0x1C0,
     act_buttons: 0x448,
-    bag_frame: Some((0x54, 0x64, 0x6C)),
+    bag_frame: (0x54, 0x64, 0x6C),
     bag_medicine: 0,
+    sprays: &[0x87, 0x8B],
+    zygarde: &[0x22, 0x23],
+    panels: &[0xE7],
 };
 /// Ultra Sun's, read against Sun's in its ROM and its bedroom (spike 317, 2026-11-23): every class
 /// the readers find has Sun's name, and every field of each is where Sun's is but a move model's,
@@ -147,6 +188,7 @@ pub const ULTRA_LAYOUT: VersionLayout = VersionLayout {
         (51, 55),
         (55, 60),
         (67, 72),
+        (82, 87),
         (100, 105),
         (105, 110),
         (106, 111),
@@ -163,20 +205,25 @@ pub const ULTRA_LAYOUT: VersionLayout = VersionLayout {
     field_models: "a/2/0/0",
     town_map: "a/2/4/5",
     chosen_language: 0x130,
-    shop_item: Some(0xC4),
+    shop_item: 0xC4,
     plaza: &[0x13E, 0x13F],
     my_status: 0xEE8,
+    event_works: 0x15D8,
+    resident: "a/1/1/5",
     drawn: 0xAC,
     gauges: 0x548,
     balls: 0x560,
-    actor_lists: &[(0x140, 24), (0x264, 28), (0x43C, 16)],
+    actor_lists: &[(0x140, 24), (0x264, 28), (0x43C, 16), (0x47C, 4)],
     status_pokemon: 0x74,
     status_page: 0xBA,
     dex_list: (0x74, 0x114),
     skill_cursor: 0x1C4,
     act_buttons: 0x458,
-    bag_frame: Some((0x54, 0x64, 0x6C)),
+    bag_frame: (0x54, 0x64, 0x6C),
     bag_medicine: 1,
+    sprays: &[0x88, 0x8C],
+    zygarde: &[0x27, 0x10027],
+    panels: &[0xE9],
 };
 
 /// `GAME`: a function, since a `String` and a `HashSet` cannot be built in a constant.
@@ -190,7 +237,7 @@ pub fn game() -> &'static SunMoon {
 }
 
 /// Read as Sun, the same engine a year on, through its own `VersionLayout`. Ultra Moon is taken
-/// to be laid out as Ultra Sun, as Moon is as Sun, since none has been read.
+/// to be laid out as Ultra Sun, as Moon is as Sun: neither's RAM has been measured.
 ///
 /// `ULTRA`: a function for the same reason as [`game`].
 pub fn ultra() -> &'static SunMoon {
@@ -202,6 +249,10 @@ pub fn ultra() -> &'static SunMoon {
     })
 }
 
+/// The last species a Pokémon record of either pair may hold, the Ultra games' (`pokemon.parse`):
+/// Sun's ends at 802, and a battle's reader bounded by it read Poipole as no Pokémon.
+pub const SPECIES_MAX: i64 = 809;
+
 /// The layout of the versions a ROM or a process of `title` is: Sun's for any not Ultra.
 pub fn layout_of(title: i64) -> VersionLayout {
     if ultra().titles.contains(&title) {
@@ -212,33 +263,18 @@ pub fn layout_of(title: i64) -> VersionLayout {
 }
 
 pub mod apps;
-pub mod bag;
-pub mod battle;
-pub mod camera;
 pub mod field;
-pub mod gametext;
+pub mod finder;
 pub mod heaps;
-pub mod langselect;
-pub mod lists;
 pub mod lyt;
 pub mod msgwin;
 pub mod naming;
 pub mod profile;
-pub mod script;
+pub mod rom;
+pub mod screens;
 pub mod session;
 pub mod talk;
-pub mod text;
-pub mod walls;
-pub mod zones;
-
-pub mod shop;
-
-pub mod r#box;
 
 pub mod savedata;
 
-pub mod summary;
-
 pub mod anchors;
-
-pub mod moved;

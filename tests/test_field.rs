@@ -18,12 +18,13 @@ use crate::core::memory::Memory;
 use crate::core::pathfind;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Category;
+use crate::core::{SyncRefCell, lock};
 use crate::games::common::field::chunk::{
     ANY_FLOOR, BLOCKED, CHUNK, COUNTER, Chunk, Floor, KIND_SHIFT,
 };
 use crate::games::common::field::grind::GrindRail;
 use crate::games::common::field::ground::{
-    BLOCK, CRACKED, Ground, IceRoom, NO_ZONE, Of, WHOLE, pushes,
+    BLOCK, CRACKED, Ground, IceRoom, NO_ZONE, Of, ROCK_SMASH, WHOLE, pushes,
 };
 use crate::games::common::field::rotating::{Doors, RotatingDoor};
 use crate::games::common::field::things::{
@@ -170,7 +171,7 @@ fn given_feature(reader: Rc<dyn Feature>) -> FeatureFactory {
 }
 
 /// ORAS's DexNav, as its `Game.features` builds it.
-pub(crate) fn dexnav(memory: Rc<dyn Memory>, _image: &[u8], _text: &GameText) -> Rc<dyn Feature> {
+pub(crate) fn dexnav(memory: Arc<dyn Memory>, _image: &[u8], _text: &GameText) -> Rc<dyn Feature> {
     Rc::new(DexNav::new(memory))
 }
 
@@ -222,7 +223,7 @@ pub(crate) struct Given {
 /// `teleports` given, the shipped table's `tiles` and `furniture_words`, `[pa3ds.extras]
 /// hidden_items` and the executable's `image`; the places in `parts` listed whole unless `whole`
 /// says otherwise.
-pub(crate) fn field_reader(memory: Rc<FakeMemory>, given: Given, game: Game) -> Rc<FieldReader> {
+pub(crate) fn field_reader(memory: Arc<FakeMemory>, given: Given, game: Game) -> Rc<FieldReader> {
     let Given {
         words,
         tiles,
@@ -252,18 +253,18 @@ pub(crate) fn field_reader(memory: Rc<FakeMemory>, given: Given, game: Game) -> 
     };
     let text = GameText {
         pc: words.get(&PC_KIND).cloned(),
-        streets: streets.map(|streets| Rc::new(Streets(streets)) as Rc<dyn StreetSource>),
+        streets: streets.map(|streets| Arc::new(Streets(streets)) as Arc<dyn StreetSource>),
         outdoors,
         street_records,
         berries,
         zone_table,
         map_chunks: far.map(|cells| {
-            Rc::new(Chunks {
+            Arc::new(Chunks {
                 cells,
                 heights: far_heights,
                 floors: far_floors,
                 matrix: matrices,
-            }) as Rc<dyn ChunkSource>
+            }) as Arc<dyn ChunkSource>
         }),
         shared,
         natives,
@@ -479,7 +480,7 @@ pub(crate) fn chunk_file(origin: (i64, i64), blocked: &[(i64, i64)]) -> Vec<u8> 
     chunk_file_with(origin, blocked, &[], 7)
 }
 
-/// The file of the chunk whose north-west cell is `origin`, as spike 82 read it: the cell
+/// The file of the chunk whose northwest cell is `origin`, as spike 82 read it: the cell
 /// table in section 0, with the words the game uses for a path and for a tree, `tiles` as
 /// other words at their cells (a later pair over an earlier, as a dict is), and the other
 /// sections empty: six in ORAS, five in X.
@@ -531,7 +532,7 @@ pub(crate) fn border_with(z: i64, gaps: &[(i64, i64)]) -> Vec<(i64, i64)> {
 
 /// Littleroot as spike 78 found it, with the player outside the door.
 pub(crate) struct Town {
-    pub memory: Rc<FakeMemory>,
+    pub memory: Arc<FakeMemory>,
     pub vtable: i64,
     pub block_vtable: i64,
     /// The map blocks in use, by address, each with its file.
@@ -751,7 +752,7 @@ impl Town {
         self.block_tiles(address, file, origin, blocked, &[]);
     }
 
-    /// A map block holding the chunk whose north-west cell is `origin`, its file at `file`
+    /// A map block holding the chunk whose northwest cell is `origin`, its file at `file`
     /// in the linear heap, with trees at `blocked` and `tiles` as other words.
     pub(crate) fn block_tiles(
         &mut self,
@@ -825,8 +826,8 @@ fn test_the_player_is_the_model_with_index_ff() -> Result<()> {
 }
 
 /// Jagged Pass: +0x06 read 0x01 on foot and 0x21 on the Mach Bike (omega_ruby_bike.ctm,
-/// spike 158). Surfing sets it too, with +0x07 0x13 where the bike has 0x03, and is not the bike
-/// (omega_ruby_surf3.ctm, spike 162).
+/// spike 158). Surfing sets it too, and in a game whose `form` is not known, X and Y's, +0x59
+/// reads 3 surfing where the bike has 2, and is not the bike (y_surfing_vs_biking).
 #[test]
 fn test_the_player_is_on_the_bike_while_the_models_riding_bit_is_set() -> Result<()> {
     let town = Town::new();
@@ -834,9 +835,19 @@ fn test_the_player_is_on_the_bike_while_the_models_riding_bit_is_set() -> Result
     town.memory.write(POOL + 6, &[0x01, 0x00]);
     assert!(town.reader.poll()?.is_some_and(|r#where| !r#where.on_bike));
     town.memory.write(POOL + 6, &[0x21, 0x03]);
-    assert!(town.reader.poll()?.is_some_and(|r#where| r#where.on_bike));
-    town.memory.write(POOL + 6, &[0x21, 0x13]);
-    assert!(town.reader.poll()?.is_some_and(|r#where| !r#where.on_bike));
+    town.memory.write(POOL + mmodel::RIDE, &[2]);
+    assert!(
+        town.reader
+            .poll()?
+            .is_some_and(|r#where| r#where.on_bike && !r#where.surfing)
+    );
+    town.memory
+        .write(POOL + mmodel::RIDE, &[mmodel::WATER_XY as u8]);
+    assert!(
+        town.reader
+            .poll()?
+            .is_some_and(|r#where| !r#where.on_bike && r#where.surfing)
+    );
     Ok(())
 }
 
@@ -855,7 +866,7 @@ fn test_the_bike_is_told_from_a_pokemon_by_what_the_player_moves_as() -> Result<
     assert!(mmodel::on_bike(&head, Some(2))? && !mmodel::surfing(&head, Some(2))?);
     assert!(!mmodel::on_bike(&head, Some(0))? && mmodel::surfing(&head, Some(0))?);
     assert!(mmodel::surfing(&head, Some(1))?);
-    // X's, by +0x07 alone
+    // X's, +0x59 not 3
     assert!(mmodel::on_bike(&head, None)?);
     let head = riding(0x01, 0x00);
     assert!(!mmodel::on_bike(&head, Some(1))? && !mmodel::surfing(&head, Some(1))?);
@@ -1007,8 +1018,8 @@ fn test_a_warp_walked_through_is_stairs_by_its_height_over_the_ground_it_is_walk
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            far: Some(Rc::new(|_file| Ok(None))),
-            far_heights: Some(Rc::new(move |file| {
+            far: Some(Arc::new(|_file| Ok(None))),
+            far_heights: Some(Arc::new(move |file| {
                 Ok(if file == 7 {
                     Some(heights.clone())
                 } else {
@@ -1422,7 +1433,7 @@ fn test_a_teleporter_into_its_own_zone_says_the_cell_it_comes_out_at() -> Result
         ])
     );
     assert!(
-        town.listing()?[0].contains("teleporter to zone 0x6 1 east 1 north out at 6 east 4 south")
+        town.listing()?[0].contains("teleporter to zone 0x6 1 northeast out at 6 east 4 south")
     );
     Ok(())
 }
@@ -2225,7 +2236,7 @@ fn test_a_side_no_loaded_chunk_holds_narrows_an_edge_by_the_roms_chunk() -> Resu
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            far: Some(Rc::new(move |file| {
+            far: Some(Arc::new(move |file| {
                 Ok(if file == 8 { Some(route.clone()) } else { None })
             })),
             ..Given::default()
@@ -2599,7 +2610,7 @@ struct Gated {
 impl Landform for Gated {
     fn watch(
         &self,
-        _memory: Rc<dyn Memory>,
+        _memory: Arc<dyn Memory>,
         _image: &[u8],
         _text: &GameText,
     ) -> Option<Rc<dyn Tracked>> {
@@ -2802,7 +2813,7 @@ const ROOM_0X69: [&str; 14] = [
 ];
 
 /// Pushes movie37 made, the stick lined up with the replay (spike 202): record 0 went half onto
-/// the north-west hole at 246 s and dropped in at the next push, and against the wall west of it
+/// the northwest hole at 246 s and dropped in at the next push, and against the wall west of it
 /// it stayed; record 6 stayed against record 7, south of it, three times.
 #[test]
 fn test_a_big_boulder_moves_where_every_cell_ahead_is_floor_or_a_hole() {
@@ -2843,7 +2854,7 @@ fn test_a_big_boulder_moves_where_every_cell_ahead_is_floor_or_a_hole() {
 /// pushed into one stays a model on its four cells, which stay blocked in the chunk, and the
 /// player walked over it while the list said "big boulder, here". Guiding asks for the ground
 /// with nothing listed, and is told the same. A hole in a corner, walls north and west of it as
-/// room 0x69's north-west one has, is no place the game parks a model (movie37).
+/// room 0x69's northwest one has, is no place the game parks a model (movie37).
 #[test]
 fn test_a_hole_is_listed_until_a_big_boulder_fills_it_and_then_both_are_floor() -> Result<()> {
     let hole = 0x30020021;
@@ -3316,7 +3327,7 @@ fn test_a_person_behind_a_counter_is_talked_to_across_it() -> Result<()> {
             ..Field::new(0x103, (19, 19))
         },
         Of {
-            chunks: vec![Rc::new(Chunk::new((0, 0), words))],
+            chunks: vec![Arc::new(Chunk::new((0, 0), words))],
             ..Of::default()
         },
     )?;
@@ -3354,7 +3365,7 @@ fn test_a_person_is_walked_up_to_across_their_body_not_round_to_a_cell_behind_th
             ..Field::new(0x103, (19, 19))
         },
         Of {
-            chunks: vec![Rc::new(Chunk::new((0, 0), words))],
+            chunks: vec![Arc::new(Chunk::new((0, 0), words))],
             ..Of::default()
         },
     )?;
@@ -3385,6 +3396,162 @@ fn test_a_person_is_walked_up_to_across_their_body_not_round_to_a_cell_behind_th
     Ok(())
 }
 
+/// Hau'oli City's Shopping Mall (sun_parts_glitch): a shutter stands across its entrance
+/// until the story raises it, over the entrance's cells and the cells before them, and P's way
+/// ended before it as if the player had arrived; the way out of Kukui's lab did the same with
+/// Hau standing in it (sun_kukui_research_lab). An exit is walked into: the way ends short,
+/// before the body, and not in a nook beside it. A door, which its wall shuts, is walked up to
+/// as ever, whatever stands in it.
+#[test]
+fn test_an_exit_something_stands_in_is_shut_and_the_way_ends_before_the_body() -> Result<()> {
+    let mut floor: HashSet<(i64, i64)> = HashSet::new();
+    for x in 18..22 {
+        for z in 5..14 {
+            floor.insert((x, z));
+        }
+    }
+    for x in [19, 20] {
+        for z in [14, 15, 16] {
+            floor.insert((x, z));
+        }
+    }
+    floor.insert((21, 14));
+    let words: Vec<i64> = (0..CHUNK * CHUNK)
+        .map(|i| {
+            if floor.contains(&(i % CHUNK, i / CHUNK)) {
+                0
+            } else {
+                BLOCKED
+            }
+        })
+        .collect();
+    let way_out = Interactable {
+        size: (4, 1),
+        ..Interactable::new("exits", "way out", (18, 15))
+    };
+    let door = Interactable::new("exits", "door", (17, 10));
+    let ground = Ground::of(
+        &Field {
+            interactables: vec![way_out.clone(), door.clone()],
+            ..Field::new(0x103, (19, 5))
+        },
+        Of {
+            chunks: vec![Arc::new(Chunk::new((0, 0), words))],
+            ..Of::default()
+        },
+    )?;
+    let mut standing = ground.standing.clone();
+    for x in [19, 20] {
+        for z in [14, 15, 16] {
+            standing.insert((x, z));
+        }
+    }
+    standing.insert((17, 10));
+    let ground = Ground {
+        standing,
+        reach: 3,
+        ..ground
+    };
+    let goals = ground.goals(&way_out)?;
+    assert_eq!(goals, goals_of(&[((19, 15), None), ((20, 15), None)]));
+    let way = ground.find((19, 5), &goals, "", Some(&way_out), true, None)?;
+    let way = way.expect("a way");
+    assert_eq!(way[way.len() - 1].cell, (19, 13));
+    assert_eq!(
+        ground.goals(&door)?,
+        goals_of(&[((18, 10), Some(pathfind::WEST))])
+    );
+    Ok(())
+}
+
+/// Hau'oli City's apparel shop: the sightseer's Pyukumuku stands two cells south of him,
+/// their bodies touching. P went past both bodies to the cell south of the Pyukumuku and said
+/// the sightseer "3 north", through it, and A there spoke to the Pyukumuku (sun_boutique). A
+/// body's cell is the person's only while it is nearer them than anyone else.
+#[test]
+fn test_a_way_past_a_body_goes_past_the_person_s_own_body_alone() -> Result<()> {
+    let words: Vec<i64> = vec![0; (CHUNK * CHUNK) as usize];
+    let sightseer = Interactable {
+        move_model: true,
+        ..Interactable::new("people", "person", (19, 15))
+    };
+    let pyukumuku = Interactable {
+        move_model: true,
+        ..Interactable::new("people", "person", (19, 17))
+    };
+    let ground = Ground::of(
+        &Field {
+            interactables: vec![sightseer.clone(), pyukumuku.clone()],
+            ..Field::new(0x103, (19, 25))
+        },
+        Of {
+            chunks: vec![Arc::new(Chunk::new((0, 0), words))],
+            ..Of::default()
+        },
+    )?;
+    let mut standing = ground.standing.clone();
+    for x in [18, 19, 20] {
+        for z in [14, 15, 16, 17] {
+            standing.insert((x, z));
+        }
+    }
+    let ground = Ground {
+        standing,
+        reach: 3,
+        ..ground
+    };
+    assert_eq!(
+        ground.goals(&sightseer)?,
+        goals_of(&[
+            ((17, 15), Some(pathfind::EAST)),
+            ((21, 15), Some(pathfind::WEST)),
+            ((19, 13), Some(pathfind::SOUTH))
+        ])
+    );
+    assert_eq!(
+        ground.goals(&pyukumuku)?.get(&(19, 18)),
+        Some(&Some(pathfind::NORTH))
+    );
+    Ok(())
+}
+
+/// Route 1's three rocks stand touching: P's way to one ended across a corner of the next,
+/// two cells off it, where its way with HMs ended beside it
+/// (us_pokemon_center_pathfinding_glitch). What a move clears is another's body.
+#[test]
+fn test_a_way_past_a_body_does_not_go_past_a_rock_beside_the_thing() -> Result<()> {
+    let words: Vec<i64> = vec![0; (CHUNK * CHUNK) as usize];
+    let rock = Interactable::new("obstacles", "rock", (19, 15));
+    let other = Interactable::new("obstacles", "rock", (19, 16));
+    let ground = Ground::of(
+        &Field {
+            interactables: vec![rock.clone(), other],
+            ..Field::new(0x103, (19, 25))
+        },
+        Of {
+            chunks: vec![Arc::new(Chunk::new((0, 0), words))],
+            ..Of::default()
+        },
+    )?;
+    let mut standing = ground.standing.clone();
+    standing.extend([(19, 15), (19, 16)]);
+    let ground = Ground {
+        standing,
+        reach: 3,
+        cleared: IndexMap::from([((19, 15), ROCK_SMASH), ((19, 16), ROCK_SMASH)]),
+        ..ground
+    };
+    assert_eq!(
+        ground.goals(&rock)?,
+        goals_of(&[
+            ((18, 15), Some(pathfind::EAST)),
+            ((20, 15), Some(pathfind::WEST)),
+            ((19, 14), Some(pathfind::SOUTH))
+        ])
+    );
+    Ok(())
+}
+
 /// Spike 223: Santalune Gym's floor is a web whose open cells touch at corners, both
 /// neighbours walls, and the player walked them; they carry bit 3 of the cell word. A corner
 /// without the bit is a wall's corner.
@@ -3397,7 +3564,7 @@ fn test_two_open_cells_touching_at_a_corner_are_joined_only_by_a_strand() -> Res
             .map(|i| open.get(&(i % CHUNK, i / CHUNK)).copied().unwrap_or(wall))
             .collect();
         Ground {
-            chunks: vec![Rc::new(Chunk::new((0, 0), words))],
+            chunks: vec![Arc::new(Chunk::new((0, 0), words))],
             strands,
             ..Ground::default()
         }
@@ -3431,7 +3598,7 @@ fn test_the_ground_where_no_chunk_is_loaded_is_the_roms_chunk_the_field_map_list
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            far: Some(Rc::new(move |file| {
+            far: Some(Arc::new(move |file| {
                 Ok(if file == 7 {
                     Some(town_chunk.clone())
                 } else {
@@ -3467,10 +3634,10 @@ fn test_a_drop_is_not_walked_off_but_by_its_ladder() -> Result<()> {
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            far: Some(Rc::new(move |file| {
+            far: Some(Arc::new(move |file| {
                 Ok(if file == 7 { Some(words.clone()) } else { None })
             })),
-            far_heights: Some(Rc::new(move |file| {
+            far_heights: Some(Arc::new(move |file| {
                 Ok(if file == 7 {
                     Some(heights.clone())
                 } else {
@@ -3522,7 +3689,7 @@ fn test_the_search_is_the_whole_matrix_where_the_roms_chunks_are_read() -> Resul
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            far: Some(Rc::new(|_file| Ok(None))),
+            far: Some(Arc::new(|_file| Ok(None))),
             ..Given::default()
         },
         game(),
@@ -3555,7 +3722,7 @@ fn test_a_block_whose_file_is_not_a_chunk_is_left_out() -> Result<()> {
     Ok(())
 }
 
-/// A `coll` mesh of one level box of cells, ends out, counted from the chunk's north-west
+/// A `coll` mesh of one level box of cells, ends out, counted from the chunk's northwest
 /// corner: a tree one deep, its one leaf two triangles, as Mt. Chimney's catwalk's (spike 156).
 fn level_mesh(west_north: (i64, i64), east_south: (i64, i64), height: f64) -> Vec<u8> {
     let (w, n) = (west_north.0 * 18 - 360, west_north.1 * 18 - 360);
@@ -3838,7 +4005,7 @@ fn raised_lanes(points: &[(i64, (f64, f64))], lines: &[(i64, i64, i64)]) -> Resu
     };
     let rails = rail::Rails::new(
         FakeMemory::new(),
-        Some(Rc::new(move |_files: &[i64]| Ok(network.clone()))),
+        Some(Arc::new(move |_files: &[i64]| Ok(network.clone()))),
         rail::Records::default(),
         camera::ORAS,
         Vec::new(),
@@ -3851,8 +4018,8 @@ fn raised_lanes(points: &[(i64, (f64, f64))], lines: &[(i64, i64, i64)]) -> Resu
 }
 
 /// x_gym_4 (spike 250): Coumarine Gym's lowest platform curves round the tree, and holding right
-/// alone walked the player south-east, east and north-east along it from (56.2, 74.2) to (64.3,
-/// 73.7), where P said each bend as a leg of its own, "2 south-east, 2 north-east".
+/// alone walked the player southeast, east and northeast along it from (56.2, 74.2) to (64.3,
+/// 73.7), where P said each bend as a leg of its own, "2 southeast, 2 northeast".
 #[test]
 fn test_a_curving_street_one_key_walks_is_one_leg() -> Result<()> {
     let ground = raised_lanes(
@@ -3922,10 +4089,10 @@ fn ramp_terrain(streets: Option<rail::Streets>) -> Terrain {
     let (cells, heights) = (ground.words.clone(), ground.heights.clone());
     let floors = vec![ground, landing];
     Terrain::new(
-        Some(Rc::new(move |_file| Ok(Some(cells.clone()))) as FarCells),
-        Some(Rc::new(move |_file| Ok(floors.clone())) as FarFloors),
-        Some(Rc::new(move |_file| Ok(Some(heights.clone()))) as FarHeights),
-        Some(Rc::new(|_number| Ok(None)) as FarMatrices),
+        Some(Arc::new(move |_file| Ok(Some(cells.clone()))) as FarCells),
+        Some(Arc::new(move |_file| Ok(floors.clone())) as FarFloors),
+        Some(Arc::new(move |_file| Ok(Some(heights.clone()))) as FarHeights),
+        Some(Arc::new(|_number| Ok(None)) as FarMatrices),
         streets,
     )
 }
@@ -3991,13 +4158,13 @@ fn test_a_deck_level_with_the_ground_is_no_drop_wherever_the_player_stands() -> 
     let (cells, heights) = (ground.words.clone(), ground.heights.clone());
     let floors = vec![ground, deck];
     let terrain = Terrain::new(
-        Some(Rc::new(move |_file| Ok(Some(cells.clone()))) as FarCells),
-        Some(Rc::new(move |_file| Ok(floors.clone())) as FarFloors),
-        Some(Rc::new(move |_file| Ok(Some(heights.clone()))) as FarHeights),
-        Some(Rc::new(|_number| Ok(None)) as FarMatrices),
+        Some(Arc::new(move |_file| Ok(Some(cells.clone()))) as FarCells),
+        Some(Arc::new(move |_file| Ok(floors.clone())) as FarFloors),
+        Some(Arc::new(move |_file| Ok(Some(heights.clone()))) as FarHeights),
+        Some(Arc::new(|_number| Ok(None)) as FarMatrices),
         None,
     );
-    *terrain.files.borrow_mut() = (1, Rc::new(vec![0]));
+    *lock(&terrain.files) = (1, Arc::new(vec![0]));
     assert!(terrain.cliffs(&IndexMap::new())?.is_empty());
     let far = terrain.far(0, 0)?.expect("the chunk");
     let laid = Chunk {
@@ -4005,7 +4172,7 @@ fn test_a_deck_level_with_the_ground_is_no_drop_wherever_the_player_stands() -> 
         ..(*terrain.flattened(&far, None, false)?).clone()
     };
     let ground = Ground {
-        chunks: vec![Rc::new(laid)],
+        chunks: vec![Arc::new(laid)],
         stacked: terrain.stacked(&|| Ok(Vec::new()))?,
         level: Some(137.0),
         ..Ground::default()
@@ -4048,7 +4215,7 @@ fn test_a_gap_in_a_turning_floor_strip_is_a_wall_of_the_ground_floor_alone() -> 
         ramp: false,
     };
     let ground = Ground {
-        chunks: vec![Rc::new(Chunk {
+        chunks: vec![Arc::new(Chunk {
             floors: vec![floor.clone(), high],
             ..Chunk::new((0, 0), floor.words.clone())
         })],
@@ -4098,12 +4265,12 @@ fn test_a_ramp_in_the_streets_is_climbed_from_the_ground_to_the_landing_it_reach
         heights: IndexMap::from([(foot, 0.0), (top, 90.0)]),
         sides: IndexMap::from([(foot, (0.0, 9.0)), (top, (0.0, 9.0))]),
     };
-    let streets: rail::Streets = Rc::new(move |_files: &[i64]| Ok(street.clone()));
+    let streets: rail::Streets = Arc::new(move |_files: &[i64]| Ok(street.clone()));
 
     let goal = goals_of(&[((16, 8), None)]);
     for (read, found) in [(Some(streets), true), (None, false)] {
         let terrain = ramp_terrain(read);
-        *terrain.files.borrow_mut() = (1, Rc::new(vec![0]));
+        *lock(&terrain.files) = (1, Arc::new(vec![0]));
         let far = terrain.far(0, 0)?.expect("the chunk");
         let chunk = terrain.with_streets(&far)?;
         let laid = Chunk {
@@ -4111,7 +4278,7 @@ fn test_a_ramp_in_the_streets_is_climbed_from_the_ground_to_the_landing_it_reach
             ..(*terrain.flattened(&chunk, None, false)?).clone()
         };
         let ground = Ground {
-            chunks: vec![Rc::new(laid)],
+            chunks: vec![Arc::new(laid)],
             stacked: terrain.stacked(&|| Ok(Vec::new()))?,
             level: Some(0.0),
             ..Ground::default()
@@ -4573,7 +4740,7 @@ fn test_a_rotating_door_turns_only_where_its_arms_sweep_open_cells() -> Result<(
         })
         .collect();
     let ground = Ground {
-        chunks: vec![Rc::new(Chunk::new((0, 0), words))],
+        chunks: vec![Arc::new(Chunk::new((0, 0), words))],
         doors: vec![door],
         ..Ground::default()
     };
@@ -4625,7 +4792,7 @@ struct StandingDoors {
 impl Landform for StandingDoors {
     fn watch(
         &self,
-        _memory: Rc<dyn Memory>,
+        _memory: Arc<dyn Memory>,
         _image: &[u8],
         _text: &GameText,
     ) -> Option<Rc<dyn Tracked>> {
@@ -4698,7 +4865,7 @@ struct CrackedIce {
 impl Landform for CrackedIce {
     fn watch(
         &self,
-        _memory: Rc<dyn Memory>,
+        _memory: Arc<dyn Memory>,
         _image: &[u8],
         _text: &GameText,
     ) -> Option<Rc<dyn Tracked>> {
@@ -4791,7 +4958,7 @@ fn test_orass_gyms_are_swept_for_after_the_saves_works_the_doors_first() {
 fn test_a_mat_out_is_crossed_north_and_walked_round_south() -> Result<()> {
     let mat: HashSet<(i64, i64)> = (3..8).map(|x| (x, 5)).collect();
     let ground = Ground {
-        chunks: vec![Rc::new(Chunk::new(
+        chunks: vec![Arc::new(Chunk::new(
             (0, 0),
             vec![0x20; (CHUNK * CHUNK) as usize],
         ))],
@@ -5256,7 +5423,7 @@ fn route_9(smashes: &[i64]) -> Rides {
         stops: HashSet::from([0x31]),
         mounts: HashSet::from([0x100F]),
         smashes: smashes.iter().copied().collect(),
-        body: 0,
+        body: 1,
     }
 }
 
@@ -5343,10 +5510,10 @@ fn test_climbing_walls_are_listed_a_run_of_blue_spots_or_a_ledge_at_a_time() -> 
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            far: Some(Rc::new(move |file| {
+            far: Some(Arc::new(move |file| {
                 Ok(if file == 7 { Some(words.clone()) } else { None })
             })),
-            far_heights: Some(Rc::new(move |file| {
+            far_heights: Some(Arc::new(move |file| {
                 Ok(if file == 7 {
                     Some(heights.clone())
                 } else {
@@ -5398,7 +5565,7 @@ fn test_a_ramps_side_is_never_stepped_across_on_foot() -> Result<()> {
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            far: Some(Rc::new(move |file| {
+            far: Some(Arc::new(move |file| {
                 Ok(if file == 7 { Some(words.clone()) } else { None })
             })),
             ..Given::default()
@@ -5446,10 +5613,10 @@ fn test_a_slide_is_found_where_the_cells_past_its_top_fall_to_a_lower_landing() 
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            far: Some(Rc::new(move |file| {
+            far: Some(Arc::new(move |file| {
                 Ok(if file == 7 { Some(words.clone()) } else { None })
             })),
-            far_heights: Some(Rc::new(move |file| {
+            far_heights: Some(Arc::new(move |file| {
                 Ok(if file == 7 {
                     Some(heights.clone())
                 } else {
@@ -5465,6 +5632,60 @@ fn test_a_slide_is_found_where_the_cells_past_its_top_fall_to_a_lower_landing() 
     );
     let slides = town.reader.ground(&town.r#where()?)?.walls.slides.clone();
     let want: IndexMap<(i64, i64), &str> = (170..175).map(|z| ((95, z), pathfind::SOUTH)).collect();
+    assert_eq!(slides, want);
+    Ok(())
+}
+
+/// Y's Snowbelle City: the player walking west over `0x83` at (35, 61), at 45, was put down
+/// past the blocked (34, 61), at 27, on (33, 61), at 18 (y_snowbell_item_under_slope).
+#[test]
+fn test_a_drop_of_another_kind_is_a_slide_of_one_blocked_cell() -> Result<()> {
+    let mut town = Town::with(false, 5, 7);
+    let mut files = vec![NO_CHUNK_FILE; 64];
+    files[4 * 8 + 2] = 7;
+    town.memory.write(MAP + MAP_CHUNK_FILES, &le16(&files));
+    let drop: IndexMap<(i64, i64), f64> =
+        IndexMap::from([((100, 170), 45.0), ((99, 170), 27.0), ((98, 170), 18.0)]);
+    let words = mapblock::cells(&chunk_file_with(
+        (80, 160),
+        &[(99, 170)],
+        &[((100, 170), 0x83000020)],
+        7,
+    ))?
+    .unwrap();
+    let heights: Vec<Option<f64>> = (0..CHUNK * CHUNK)
+        .map(|i| {
+            let cell = (80 + i % CHUNK, 160 + i / CHUNK);
+            Some(
+                drop.get(&cell)
+                    .copied()
+                    .unwrap_or(if cell.0 < 99 { 18.0 } else { 54.0 }),
+            )
+        })
+        .collect();
+    town.reader = field_reader(
+        town.memory.clone(),
+        Given {
+            far: Some(Arc::new(move |file| {
+                Ok(if file == 7 { Some(words.clone()) } else { None })
+            })),
+            far_heights: Some(Arc::new(move |file| {
+                Ok(if file == 7 {
+                    Some(heights.clone())
+                } else {
+                    None
+                })
+            })),
+            ..Given::default()
+        },
+        Game {
+            landforms: [gen6(), vec![Arc::new(xy::climbing()) as Arc<dyn Landform>]].concat(),
+            ..game()
+        },
+    );
+    let slides = town.reader.ground(&town.r#where()?)?.walls.slides.clone();
+    let want: IndexMap<(i64, i64), &str> =
+        IndexMap::from([((100, 170), pathfind::WEST), ((99, 170), pathfind::WEST)]);
     assert_eq!(slides, want);
     Ok(())
 }
@@ -5516,10 +5737,10 @@ fn test_grind_rails_are_found_on_every_floor_through_a_notch_and_never_past_a_wa
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            far: Some(Rc::new(move |file| {
+            far: Some(Arc::new(move |file| {
                 Ok(if file == 7 { Some(words.clone()) } else { None })
             })),
-            far_floors: Some(Rc::new(move |file| {
+            far_floors: Some(Arc::new(move |file| {
                 Ok(if file == 7 {
                     floors.clone()
                 } else {
@@ -5582,8 +5803,8 @@ fn test_vines_are_listed_under_climbing_each_end_by_what_its_ride_does() -> Resu
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            streets: Some(Rc::new(move |_chunks: &[i64]| Ok(network.clone()))),
-            far: Some(Rc::new(|_file| Ok(None))),
+            streets: Some(Arc::new(move |_chunks: &[i64]| Ok(network.clone()))),
+            far: Some(Arc::new(|_file| Ok(None))),
             natives: IndexMap::from([
                 ((TOWN, 0x1B), (57, 0)),
                 ((TOWN, 0x1C), (57, 1)),
@@ -5812,8 +6033,8 @@ fn test_under_the_water_each_light_is_joined_to_those_the_sea_above_reaches() ->
     let reader = field_reader(
         town.memory.clone(),
         Given {
-            far: Some(Rc::new(move |file| Ok(tables.get(&file).cloned()))),
-            matrices: Some(Rc::new(|number| {
+            far: Some(Arc::new(move |file| Ok(tables.get(&file).cloned()))),
+            matrices: Some(Arc::new(|number| {
                 Ok(if number == 28 {
                     Some((1, vec![8]))
                 } else {
@@ -6680,8 +6901,8 @@ fn on_one_line_under(
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            streets: Some(Rc::new(move |_chunks: &[i64]| Ok(network.clone()))),
-            far: Some(Rc::new(|_file| Ok(None))),
+            streets: Some(Arc::new(move |_chunks: &[i64]| Ok(network.clone()))),
+            far: Some(Arc::new(|_file| Ok(None))),
             ..Given::default()
         },
         Game {
@@ -6870,17 +7091,17 @@ fn test_a_map_changed_since_the_sweep_has_one_maps_streets_read_until_the_next()
         cameras: 0,
         ..Default::default()
     };
-    let asked: Rc<RefCell<Vec<Vec<i64>>>> = Rc::new(RefCell::new(Vec::new()));
+    let asked: Arc<SyncRefCell<Vec<Vec<i64>>>> = Arc::new(SyncRefCell::new(Vec::new()));
     let mut town = Town::new();
     let heard = asked.clone();
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            streets: Some(Rc::new(move |chunks: &[i64]| {
+            streets: Some(Arc::new(move |chunks: &[i64]| {
                 heard.borrow_mut().push(chunks.to_vec());
                 Ok(network.clone())
             })),
-            far: Some(Rc::new(|_file| Ok(None))),
+            far: Some(Arc::new(|_file| Ok(None))),
             ..Given::default()
         },
         game(),
@@ -6898,8 +7119,8 @@ fn test_a_map_changed_since_the_sweep_has_one_maps_streets_read_until_the_next()
     Ok(())
 }
 
-/// Up walks Route 7's street north-west, a cell of the street at a time, never straight
-/// north or west, and P's "7 north-west" was walked by holding north (the tapes of
+/// Up walks Route 7's street northwest, a cell of the street at a time, never straight
+/// north or west, and P's "7 northwest" was walked by holding north (the tapes of
 /// x_route-6-2.ctm and x_route-6-3.ctm, 2026-10-20). Laid on the grid, a street's cells let the
 /// player step the street's ways, a diagonal among them, and a way along it is one leg, said by
 /// its key: up and down along a line measured north or south.
@@ -6927,7 +7148,7 @@ fn test_a_diagonal_street_is_one_leg_said_by_the_key_that_walks_it() -> Result<(
     let path = pathfind::cells(&path.expect("a way along the street"));
     assert_eq!(
         pathfind::spoken(&pathfind::legs(&path, None)?),
-        "4 north-west"
+        "4 northwest"
     );
     let key = |cell, step| ground.key(cell, step);
     assert_eq!(
@@ -7301,7 +7522,7 @@ fn test_a_door_on_a_line_the_game_has_not_loaded_is_listed_from_the_rom() -> Res
     let mut town = Town::new();
     network(&town.memory);
     town.memory.u32(TABLE + 8 + 0x20 + 2 * 16 + 4, &[0]);
-    let asked: Rc<RefCell<Vec<Vec<i64>>>> = Rc::new(RefCell::new(Vec::new()));
+    let asked: Arc<SyncRefCell<Vec<Vec<i64>>>> = Arc::new(SyncRefCell::new(Vec::new()));
     let unloaded = rail::Line::new(C, P3, P2, 5, ACROSS, walls(5, &[]));
     let record = asked.clone();
     let streets = move |chunks: &[i64]| -> Result<rail::Network> {
@@ -7320,7 +7541,7 @@ fn test_a_door_on_a_line_the_game_has_not_loaded_is_listed_from_the_rom() -> Res
     town.reader = field_reader(
         town.memory.clone(),
         Given {
-            streets: Some(Rc::new(streets)),
+            streets: Some(Arc::new(streets)),
             ..Given::default()
         },
         game(),
@@ -7538,7 +7759,7 @@ pub(crate) fn text_file(number: i64, lines: Vec<Vec<u8>>) -> GameText {
         })
     };
     GameText {
-        lines: IndexMap::from([("text".to_string(), TextLines(Rc::new(read)))]),
+        lines: IndexMap::from([("text".to_string(), TextLines(Arc::new(read)))]),
         ..GameText::default()
     }
 }
@@ -7645,7 +7866,7 @@ struct BaseFloor;
 impl Landform for BaseFloor {
     fn watch(
         &self,
-        _memory: Rc<dyn Memory>,
+        _memory: Arc<dyn Memory>,
         _image: &[u8],
         _text: &GameText,
     ) -> Option<Rc<dyn Tracked>> {
@@ -7812,7 +8033,7 @@ fn test_a_model_in_the_maps_corner_walled_in_against_its_edge_is_not_on_the_map(
             }
         })
         .collect();
-    let chunks = vec![Rc::new(Chunk::new((0, 0), words))];
+    let chunks = vec![Arc::new(Chunk::new((0, 0), words))];
     assert!(walled_in(&chunks, (0, 0), &HashSet::new())?);
     assert!(!walled_in(&chunks, (1, 1), &HashSet::new())?);
     Ok(())

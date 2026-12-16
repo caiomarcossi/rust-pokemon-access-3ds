@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -17,7 +18,7 @@ use crate::games::common::dialogue::{PageShown, Shown};
 use crate::games::common::field::things::{MODEL_SOURCE, own_name};
 use crate::games::gen6::field::speaker::SpeakerReader;
 use crate::games::gen6::game::Game;
-use crate::games::sm::field as sm_field;
+use crate::games::sm::field::reader as sm_field;
 use crate::games::{gen6::field::mmodel, gen6::field::talk};
 use crate::games::{oras, xy};
 
@@ -52,10 +53,10 @@ fn standing(memory: &FakeMemory, at: i64, character: i64, slot: i64) {
     memory.u32(at + mmodel::CHARACTER, &[character]);
 }
 
-fn reader(memory: &Rc<FakeMemory>) -> SpeakerReader {
+fn reader(memory: &Arc<FakeMemory>) -> SpeakerReader {
     SpeakerReader::with_default_drawn(
         memory.clone(),
-        Rc::new(Names::new(Some(&shipped_names()), None, None, None, None).unwrap()),
+        Arc::new(Names::new(Some(&shipped_names()), None, None, None, None).unwrap()),
     )
 }
 
@@ -69,7 +70,7 @@ fn shipped(game: &Game, language: &str) -> Names {
         Rc::new(|_line: &str| {}),
     )
     .unwrap();
-    Names::load("sango-1", None, "", Some(&words)).unwrap()
+    Names::load("sango-1", None, "", Some(&words), None).unwrap()
 }
 
 #[test]
@@ -97,7 +98,7 @@ fn test_a_work_object_speaks_as_whoever_it_was_filled_with() {
     ]);
     let speaker = SpeakerReader::with_default_drawn(
         memory.clone(),
-        Rc::new(Names::new(Some(&named), None, None, None, None).unwrap()),
+        Arc::new(Names::new(Some(&named), None, None, None, None).unwrap()),
     );
     speaker.track([TALK]);
     assert_eq!(speaker.character_of(WINDOW).unwrap(), Some(0x13A));
@@ -113,7 +114,7 @@ fn test_somebody_named_alone_speaks_as_that_name() {
     talking(&memory, TALK, WINDOW, NORMAN_MODEL);
     standing(&memory, NORMAN_MODEL, 0xDA, 7);
     let shipped = IndexMap::from([("0xda".to_string(), "Youngster".to_string())]);
-    let names = Rc::new(Names::new(Some(&shipped), None, None, None, None).unwrap());
+    let names = Arc::new(Names::new(Some(&shipped), None, None, None, None).unwrap());
     let speaker = SpeakerReader::with_default_drawn(memory.clone(), names.clone());
     speaker.track([TALK]);
     assert_eq!(
@@ -188,6 +189,10 @@ fn announcing(
             Ok(speaking.borrow().get(&window).cloned().flatten())
         })),
         false,
+        None,
+        None,
+        false,
+        None,
     );
     (announcements, heard)
 }
@@ -426,7 +431,7 @@ fn test_sun_ships_the_story_s_people_the_rom_never_names_in_every_language() {
             Rc::new(|_line: &str| {}),
         )
         .unwrap();
-        Names::load("niji_loc", None, "", Some(&words)).unwrap()
+        Names::load("niji_loc", None, "", Some(&words), None).unwrap()
     };
     assert_eq!(sun(ENGLISH).sprite(0x5).as_deref(), Some("Professor Kukui"));
     assert_eq!(sun("fr").sprite(0x2).as_deref(), Some("Lilie"));

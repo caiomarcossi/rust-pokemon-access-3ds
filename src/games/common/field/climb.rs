@@ -7,8 +7,8 @@
 //! - ADR-0006: nothing here names a game's kinds; `gen6.field.landform.Climbing` carries them.
 //! - ADR-0024: a climb is said as legs, each covering cells.
 
-use std::collections::HashMap;
-use std::rc::Rc;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -87,14 +87,14 @@ impl Walls {
     /// is none. A cell of a `sideways` kind on a line, beside a spot of the line that way above
     /// its foot, is the step off onto that ledge. In Cyllage Gym the foot is the lowest of a
     /// face's spots: every ledge stands 36 to 144 over it (spike 245). A slide is an open cell
-    /// of the `slide` kind from which, one way, the cells are blocked, each lower than the one
+    /// of a `tops` kind from which, one way, the cells are blocked, each lower than the one
     /// before, for one or more, and then open lower than it: the Gym's two fall 18 a cell, 171
     /// to 117 onto the floor at 108 from a top at 189, and 81 to 9 onto 0 from 99.
     pub fn found(
         cells: &IndexMap<Cell, (i64, Option<f64>)>,
         face: i64,
         sideways: &IndexMap<i64, &'static str>,
-        slide: i64,
+        tops: &HashSet<i64>,
     ) -> Walls {
         let shut = |cell: Cell| -> bool {
             match cells.get(&cell) {
@@ -193,7 +193,7 @@ impl Walls {
         }
         let mut slides: IndexMap<Cell, &'static str> = IndexMap::new();
         for (&top, &(word, _)) in cells {
-            if word >> KIND_SHIFT != slide || shut(top) {
+            if !tops.contains(&(word >> KIND_SHIFT)) || shut(top) {
                 continue;
             }
             for (way, (dx, dz)) in pathfind::STEPS {
@@ -244,11 +244,11 @@ impl Walls {
         Ok(pathfind::STEP * py::round(rise.abs() / HOLD)?)
     }
 
-    pub fn on(ground: &Ground) -> Option<Rc<dyn Traversal>> {
+    pub fn on(ground: &Ground) -> Option<Arc<dyn Traversal>> {
         if ground.walls.lines.is_empty() {
             None
         } else {
-            Some(ground.walls.clone() as Rc<dyn Traversal>)
+            Some(ground.walls.clone() as Arc<dyn Traversal>)
         }
     }
 
@@ -446,7 +446,7 @@ impl Held {
                 "steps",
                 &[
                     ("count", &leg.steps),
-                    ("way", &pathfind::way(leg.direction)),
+                    ("way", &pathfind::way_with(leg.direction, leg.lean)),
                 ],
             )
         } else {

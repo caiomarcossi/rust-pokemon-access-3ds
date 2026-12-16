@@ -52,7 +52,7 @@ The reference ports show every rule below in use: `src/core/rpc.rs`, `src/core/m
 | `list`, `Sequence` | `Vec<T>`, `&[T]` |
 | `tuple` | a tuple, or a struct where the Python named its parts |
 | `dict` | `IndexMap` (Python iterates a dict in insertion order) |
-| `set`, `frozenset` | `py::PySet` if iterated and of ints, `HashSet` if only tested for membership |
+| `set`, `frozenset` | `py::PySet` if iterated and of ints or cells, `HashSet` if only tested for membership |
 | `X \| None` | `Option<X>` |
 | `@dataclass` | a struct with `pub` fields, `#[derive(Debug, Clone, PartialEq)]` |
 | `Protocol` | a trait |
@@ -70,13 +70,18 @@ a holder keeps an `Rc<dyn Trait>` (or `Rc<Struct>`), and the methods take `&self
 mutable state inside in `Cell` or `RefCell`. Never keep a `RefCell` borrowed across a call that
 might come back into the same object.
 
-- The emulator is `&dyn Rpc` to a function and `Rc<dyn Rpc>` to a holder (`core::rpc`). The UDP
+- The emulator is `&dyn Rpc` to a function and `Arc<dyn Rpc>` to a holder (`core::rpc`). The UDP
   client is `UdpRpc`; tests use the fake emulator (`tests/fake_emulator.rs`).
-- Memory is `&dyn Memory` / `Rc<dyn Memory>` (`core::memory`). Tests use `FakeMemory`, written
+- Memory is `&dyn Memory` / `Arc<dyn Memory>` (`core::memory`). Tests use `FakeMemory`, written
   through `&self` so a test can change it while a reader holds it.
 - `with cache.phase("name"): ...` is `memory::phase(&cache, "name", || { ...; Ok(()) })?`.
 - A Python object one owner mutates stays a plain struct with `&mut self` methods.
-- A thread gets `Arc` and `Mutex`, only where the Python has a thread.
+- A thread gets `Arc` and `Mutex`, only where the Python has a thread. P's thread
+  (`guide::Guide::seek`) reads the ground, the things listed, the zone table, the place names, the
+  ROM and the memory: those are `Arc`, their closures `+ Send + Sync`, and their state in
+  `core::SyncCell` and `core::SyncRefCell`, `Cell` and `RefCell` over a `Mutex`, where a second
+  borrow of one cell while the first is held waits for ever instead of panicking. Python's
+  `threading.RLock` is `core::RLock`.
 - A bound method one object hands another is a closure over what the method reads. Where it
   reads its holder's own state, that part is lifted into a struct both keep an `Rc` of: the
   navigator's naming methods, which its `Guide` is handed, are `navigate::Naming`.
@@ -197,7 +202,8 @@ where it can happen.
   the first. A float key needs `max_by`/`min_by` with `total_cmp`.
 - Python iterates a `set` in hash order, not insertion order, and that order does reach what
   pa3ds reads: an insertion-ordered set made `layout.track` read its works in another order. A
-  set of **ints** that is iterated is `py::PySet`, which lays the set out as CPython does
+  set of **ints**, or of **pairs of ints** such as cells, that is iterated is `py::PySet`
+  (`PySet<Cell>`), which lays the set out as CPython does
   (`PySet::of` for `set(iterable)` and `{a, b}`, `of_dict` and `update_dict` for `set(a_dict)`,
   `set.update(a_dict)` and `{*a_dict}`; `copy` for `set(s)` and `s.copy()`, `difference` for
   `s - t`, `union` for `s | t`, `intersection` for `s & t`, `update`, `difference_update`,
@@ -297,12 +303,25 @@ Kept here so the next porter, and anyone reading a tape that differs, knows what
   but one; the fault is still keyed by `core::binary`'s line.
 - **Tests adapted where Python patched code in place.** `test_app` reaches the runtime through
   `__main__::main_with` and `app::run_with`; `test_navigate`'s "P again finds no way" uses a
-  `FakeField` hook; and `test_sm_zones`' "areas read file by file" lost its guard that the event
-  archive is never read whole, which needed `Rom.read` patched.
+  `FakeField` hook; `test_sm_zones`' "areas read file by file" lost its guard that the event
+  archive is never read whole, which needed `Rom.read` patched; and `test_sm_lattice` lowers
+  `sm::field::lattice::WEDGED` through the thread's `WEDGED_NOW`, which `Search.find` reads, where
+  Python's monkeypatches the constant.
 - **pa3ds's own threads.** The touch server (`core::touch`) logs from its thread, which cannot
   call the runtime's `Rc` log: its lines go through a channel the session loop drains each poll,
   so a line can land a poll later than Python's. A tone that cannot start its sound thread is
   dropped where Python would raise to the key's handler. Neither exists in a replay.
+- **P's thread** (`guide::Guide::seek`, `later`). Python's copy of the guide, `copy.copy`, is
+  made again on the thread out of what can go there. The field stays on the main loop: the copy
+  is handed the `visit` the field had as the work began, where Python's reads it as it goes (a way
+  found on a map the player has since warped off is dropped either way), and it tells and logs
+  nothing, as `to`, `_pushes` and `_reachable` do neither. The words and the compass
+  (`pathfind::walked`, `leaning`, `pausing`) are a thread's own here: the main loop's are put in
+  place on the thread, the words read again from `data/` for each search. `sys.setswitchinterval`
+  has nothing to set, Rust's threads holding no lock in common. A page cache's phase takes its
+  lock at `begin` and lets it go at `end`. Work that panics on the thread is done all the same,
+  and raises on the main loop as one that raised would. The tests stand a closure in for `Guide.to` on the thread, where Python's
+  monkeypatch it. A replay finds every way inline, as Python's does.
 - **A settings or keys file that will not parse** is said with the `toml` crate's words for what
   is wrong, not `tomllib`'s: "Invalid string (at line 2, column 10)" where the Python says
   "Invalid value (at line 2, column 10)". The line and the column are the same (`core::toml`'s

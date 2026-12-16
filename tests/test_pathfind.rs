@@ -67,7 +67,7 @@ fn test_open_ground_is_crossed_in_two_legs() {
 }
 
 /// A diagonal step closes a cell each way for one step's price: an estimate counting both
-/// overstated, and this way came back "1 north-east, 1 north-west, 1 north, 2 north-west", a
+/// overstated, and this way came back "1 northeast, 1 northwest, 1 north, 2 northwest", a
 /// turn dearer than the cheapest.
 #[test]
 fn test_where_steps_can_be_diagonal_the_way_is_still_the_cheapest() {
@@ -88,7 +88,7 @@ fn test_where_steps_can_be_diagonal_the_way_is_still_the_cheapest() {
     .unwrap();
     assert_eq!(
         said(way).as_deref(),
-        Some("1 north-east, 1 north, 3 north-west")
+        Some("1 northeast, 1 north, 3 northwest")
     );
 }
 
@@ -427,7 +427,7 @@ fn test_a_diagonal_step_is_taken_only_where_slants_allows_it_and_said_by_its_cor
         way.as_deref().map(cells),
         Some(vec![(0, 3), (1, 2), (2, 1), (3, 0)])
     );
-    assert_eq!(said(way).as_deref(), Some("3 north-east"));
+    assert_eq!(said(way).as_deref(), Some("3 northeast"));
     let back = find(
         (3, 0),
         &goals(&[((0, 3), None)]),
@@ -436,7 +436,7 @@ fn test_a_diagonal_step_is_taken_only_where_slants_allows_it_and_said_by_its_cor
         &slanted,
     )
     .unwrap();
-    assert_eq!(said(back).as_deref(), Some("3 south-west"));
+    assert_eq!(said(back).as_deref(), Some("3 southwest"));
     let alone = reached((0, 3), &*walkable, box_, &Reach::default()).unwrap();
     assert_eq!(
         alone.keys().copied().collect::<HashSet<Cell>>(),
@@ -759,7 +759,8 @@ fn test_standing_on_a_goal_is_a_path_of_one_cell() {
         .unwrap(),
         Some(vec![Step {
             cell: (1, 0),
-            state: Vec::new()
+            state: Vec::new(),
+            moved: None,
         }])
     );
 }
@@ -805,6 +806,7 @@ fn test_each_cell_of_a_way_has_the_state_the_search_found_there() {
     let step = |cell: Cell| Step {
         cell,
         state: vec![0],
+        moved: None,
     };
     assert_eq!(jumped, Some(vec![step((0, 0)), step((0, 1)), step((0, 2))]));
 }
@@ -984,6 +986,135 @@ fn test_a_way_of_the_compass_is_said_as_the_key_that_walks_it() {
     );
     walked(0);
     assert_eq!(said.0, "39 east, 6 north");
-    assert_eq!(said.1, "north-west");
+    assert_eq!(said.1, "northwest");
     assert_eq!(way("north"), "north");
+}
+
+/// X left up walking west and Sun's camera leaning: the next game's ways are the compass's.
+#[test]
+fn test_a_session_starts_with_ways_by_the_compass_whatever_the_last_game_left() {
+    use crate::core::pathfind::{leaning, start};
+
+    walked(3);
+    leaning(-1, Some(-41.4));
+    start(false);
+    assert_eq!(way("north"), "north");
+    assert_eq!(spoken(&[Leg::new("north", 39, 39)]), "39 north");
+}
+
+/// ADR-0013: "4 east, 1 north" under `[pa3ds.ui] pauses`, as screen text is; a space apart
+/// without, as it ships.
+#[test]
+fn test_a_bearing_s_two_ways_are_a_comma_apart_under_pauses() {
+    use crate::core::pathfind::pausing;
+    use crate::games::common::field::things::bearing;
+
+    assert_eq!(bearing((0, 0), (4, -1)).unwrap(), "4 east 1 north");
+    pausing(true);
+    // Python's `finally`: the pauses are turned back off before anything is asserted.
+    let said = (
+        bearing((0, 0), (4, -1)),
+        facing((0, 0), (1, -9), "north"),
+        bearing((0, 0), (0, 0)),
+    );
+    pausing(false);
+    assert_eq!(said.0.unwrap(), "4 east, 1 north");
+    assert_eq!(said.1.unwrap(), "9 ahead, 1 right");
+    assert_eq!(said.2.unwrap(), "here");
+}
+
+/// Route 1's camera: up walked 41 degrees west of north (spike 119), and a leg north on the
+/// map, said "north", walked the player into the boulders west (sun_pathfinding_glitch). Up and
+/// right together walk 4 degrees east of north.
+#[test]
+fn test_a_way_is_said_by_the_pad_s_eighth_walking_nearest_it() {
+    use crate::core::pathfind::leaning;
+
+    leaning(-1, Some(-41.4));
+    assert_eq!(
+        spoken(&[Leg::new("north", 9, 9), Leg::new("west", 3, 12)]),
+        "9 northeast, 3 northwest"
+    );
+    assert_eq!(way("south-east"), "south");
+    // A leg the camera's regions say up will walk otherwise at its start is said by them.
+    assert_eq!(
+        spoken(&[
+            Leg {
+                lean: Some(0),
+                ..Leg::new("north", 9, 9)
+            },
+            Leg {
+                lean: Some(1),
+                ..Leg::new("north", 2, 11)
+            },
+        ]),
+        "9 north, 2 northwest"
+    );
+}
+
+/// Under Route 1's camera a thing 6 north is walked 6 up and right, then 1 up: "6 northeast 1
+/// north", the longer first. Under a camera looking straight north a thing 4 east and 1 north is
+/// 3 east and 1 northeast, the pad's two ways either side of it.
+#[test]
+fn test_a_bearing_is_split_along_the_pad_s_two_ways_either_side_of_it() {
+    use crate::core::pathfind::leaning;
+    use crate::games::common::field::things::bearing;
+
+    leaning(-1, Some(-41.4));
+    assert_eq!(bearing((0, 0), (0, -6)).unwrap(), "6 northeast 1 north");
+    leaning(0, Some(0.0));
+    assert_eq!(bearing((0, 0), (4, -1)).unwrap(), "3 east 1 northeast");
+    assert_eq!(bearing((0, 0), (0, 5)).unwrap(), "5 south");
+    assert_eq!(bearing((0, 0), (0, 0)).unwrap(), "here");
+}
+
+/// P searches on a thread of its own, which only a flag the search looks at can stop: a new
+/// P press, or a search too long.
+#[test]
+fn test_a_search_given_up_from_outside_stops_where_it_stands() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::core::pathfind::{Event, stopping};
+    use crate::py::Kind;
+
+    let given_up = Arc::new(Event::new());
+    given_up.set();
+    let ended: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let search = {
+        let (given_up, ended) = (given_up.clone(), ended.clone());
+        move || {
+            stopping(Some(given_up));
+            let (walkable, box_) = drawn(&["....", "...."]);
+            match find(
+                (0, 0),
+                &goals(&[((3, 1), None)]),
+                &*walkable,
+                box_,
+                &plain(),
+            ) {
+                Err(error) if error.is(Kind::StoppedError) => {
+                    ended.lock().unwrap().push("stopped".to_string());
+                }
+                Err(error) => panic!("{error:?}"),
+                Ok(_) => {}
+            }
+        }
+    };
+
+    let thread = std::thread::spawn(search);
+    thread.join().unwrap();
+    assert_eq!(*ended.lock().unwrap(), ["stopped"]);
+    let (walkable, box_) = drawn(&["....", "...."]);
+    assert!(
+        find(
+            (0, 0),
+            &goals(&[((3, 1), None)]),
+            &*walkable,
+            box_,
+            &plain()
+        )
+        .unwrap()
+        .is_some()
+    );
 }

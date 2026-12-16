@@ -103,8 +103,18 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
   paused.
 - **Cyllage Gym's climbs** have been tried on one wall, the one nearest the entrance. On the walls
   facing east or west, "north" and "south" along the wall may not be the keys that climb it.
-- **Slides** have been tried in Cyllage Gym only. `P` also slides down a few short drops outside
-  it that look the same, in Cyllage City and on Routes 8 and 10 among them, which nobody has tried.
+- **Slides** have been tried in Cyllage Gym, and on the drops down to the ball under the slope in
+  Snowbelle City. `P` also slides down other short drops that look the same, in Cyllage City,
+  Frost Cavern and on Routes 8 and 10 among them, which nobody has tried.
+- **Frost Cavern's ice**: `P`'s way to the ball past the ice room, with its diagonal slide, has
+  been tried on the emulator but not heard in play. Where a diagonal slide would run off the ice
+  onto floor with nothing beside it, nobody knows yet where it stops, so `P` never takes one there,
+  and may find no way where there is one.
+- **Route 12's Skiddo**: where `P`'s way starts with "dismount", B may put you on another
+  side of the Skiddo than `P` reckoned: press `P` again. Riding in the middle of the pasture, `P` rides
+  to its edge before "dismount", which can be a longer way than getting off at once and
+  walking. Riding, `P`'s way to another Skiddo rides onto it, which the game does not let
+  you do.
 - **Shalour Gym's rails**: `P` takes the rail out of the Gym only from the centre down to the
   entrance, never back up it. Skating onto a rail with the D-pad has not been tried.
 - **The Tower of Mastery's ramp**: the camera turns as you climb, and `P` says the way in the
@@ -148,6 +158,11 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 
 ## Sun and Moon
 
+- **Scenes in Moon** are described as in Sun, but Moon plays a few of its own, and only the
+  story at Aether Paradise has been looked at in Moon. Any other scene Moon plays differently
+  may go undescribed.
+- **The Poké Finder's six photos**, which you choose among after a shoot, are each said
+  "photobutton".
 - **Townspeople are named by how they look**, "Old woman", "Clerk", "Little boy": the game has
   no word for them, so pa3ds chose one from their clothes and what they say, and one can be
   wrong. A few people, about 15 in the whole game, are still "person".
@@ -157,13 +172,75 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
   loads is said without its name: pa3ds learns where Rotom speaks a moment after.
 - **Some doors are only "door"**: every plain house, which the game never names, and a few
   buildings its map does not place, such as the Trainers' School and the Thrifty Megamart.
-- **Most things are "object"**: the game names only its signs and boards, so beds, books,
-  diaries and the like are "object" until you face them and read what the game says, or name
-  them yourself. A Pokémon Center's PC is "PC", every house's TV "TV", and the rock shadows you
-  can fish at on routes' water "fishing spot".
-- **The compass turns with the camera**: where the camera swings as you walk a bend, north turns
-  a quarter at a time, and a way said a few steps before can point the other way. Press `P`
-  again after a turn.
+- **Hau'oli City's Shopping Mall** is shuttered early in the game. It is listed all the same,
+  and `P` leads to the shutter and says "then can't continue"; nothing says it is shut. From
+  far off `P` may say the whole way, as the shutter is not known until the game loads it.
+- **`P` to something nothing leads to** can take several seconds in a large town: 6 to 8
+  to Hau'oli City's shuttered Shopping Mall. With `search_in_background` set to `false`,
+  pa3ds says nothing and answers no key meanwhile. Either way `P` gives up after 10
+  seconds: "no path found in time".
+- **Which way a big boulder is pushed is not said.** `Shift+P` goes through a boulder as
+  through a rock, and pa3ds does not know yet where a push leaves it. Some boulders of another
+  look are still listed as "person".
+- **On Tauros or Mudsdale, `P` says "dismount" before every ledge**, a step or two from it,
+  and has you jump it on foot: pa3ds does not know yet whether either jumps one.
+- **On Tauros or Mudsdale, `P` can say "dismount" at a gap where a wider way goes round
+  it**, when that way is more than six steps from the one you would walk.
+- **On Tauros or Mudsdale, `Shift+P` across water says no "dismount" at the shore.** Get off
+  there, and call Lapras as it says.
+- **Facing the water where a way ends may not call Lapras**: at some places on a shore the game
+  offers Lapras only a little to one side. Step a little along the shore and try again.
+- **Ways across much of Route 12 are slow**: `P` to things past its rough ground can take a
+  second or two, and to the path to Secluded Shore, past all of it, ten seconds or more, so it
+  may give up. On Mudsdale they take a second or two longer still. Go part of the way and ask
+  again.
+- **Some ways on Route 15 are slow**: from the pier, `P` to the rocks in the far west of the
+  water can take ten seconds or more, so it may give up, and `Shift+P` five or six; and from the
+  island in the far west, `P` to the trainers in the east, the long way round by land. Ride out
+  onto the water and ask again.
+- **`Shift+P` can say "no path" where `P` leads part of the way**, as to Melemele Sea from
+  Route 1's Hau'oli Outskirts early in the game. Use `P`'s way there.
+- **On the other rides on land, `P` gives a way for someone on foot.** A ride is wider than you
+  are, and the way may go through a gap it does not fit. If you are stopped there, get off.
+- **For the first few seconds after a save loads**, `P` can lead through things that stand in
+  the way, a rock among them: pa3ds learns of them a moment after the ground. Press `P` again.
+- **Standing on the path from one part of a place into the next**, a way that cannot arrive
+  can say only "no path", where a step further on it leads as near as you can get: step off
+  the line between the parts and press `P` again.
+- **`P` can say "no path" to a thing past a passage about as wide as you are**, though you can
+  walk there: on Route 12, the Trainer Tips sign from beside Rising Star Leilani. Go towards it
+  by the list's bearing and press `P` again nearer it.
+- **Someone standing right before a door**: `P` cannot lead you to the spot before it, and
+  says "then can't continue". Walk towards the door as the list says it and press A facing
+  it.
+- **A ladder is listed twice**, as in Professor Kukui's lab: "stairs up" is its foot and
+  "stairs down" its top. `P` leads you to the end on your own floor, and says "no path" to the
+  other.
+- **Most things are "object"**: the game names only its signs and boards, so books, diaries
+  and the like are "object" until you face them and read what the game says, or name them
+  yourself. A PC is "PC", every bed "bed", every vending machine "vending machine", every
+  house's TV "TV", the piles of
+  Berries under trees "Berry tree", the places where R opens the Poké Finder "photo spot", and
+  the piles of rocks in the water where you cast a rod "fishing spot", among the signs. Whether a
+  fishing spot is bubbling is not said. The sprays of water in Lana's trial are "spray", among
+  the signs too, while the game shows them: ride into one to start its scene, no button needed.
+- **The compass turns with the camera**: where the camera swings as you walk a bend, the list's
+  ways turn with it an eighth at a time, and a thing said a few steps before can be said another
+  way. `P` says each leg in the keys you will walk it with.
+- **`P` can stop short of a thing at the end of a narrow nook**, an item ball that fills it or
+  the stairs in the professor's lab: walk on towards it.
+- **`P` can take a second or two** in Sun and Moon to find a long way across a large place such
+  as Hau'oli City, now and then, and a few seconds to find there is none. Everything else goes
+  on being read while it looks, and pa3ds plays a pair of tones until it answers. With `Ctrl+P`
+  leaving things out, the first list key after each step waits the same way.
+- **`P`'s way can be a step or two longer than the shortest** in Sun and Moon, and have a leg
+  more: it is found fast by keeping to straight lines between open ground, and now and then
+  that goes a little out of the way, even a step one way and back, "1 east, 1 west".
+- **A message can now and then be said half-written**, its start run into the end of the one
+  before, and said again whole a moment later.
+- **`P` during a scene**: a scene moves the camera as the game's own map of its camera never
+  says. `P` waits up to a second for a scene's camera to hold still and says the way by it,
+  which can be wrong once the scene gives the camera back: press `P` again then.
 - **The PC Box** says each slot as the cursor comes to it, "row 1, column 6, Slowpoke" or "Party
   1, Rowlet" or "row 1, column 5, empty", and then the Pokémon's whole summary on the top screen
   at once, each value after its label, ending with its name and level. The summary comes a
@@ -171,12 +248,21 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
 - **The Pokédex's list** says each entry where the cursor lands, "001 Rowlet", "012 ?????":
   entries passed while you hold a direction are not said. An entry's page is read whole as it
   opens.
+- **Fences you cross with A** have been crossed by `P` only on the game's map data, not yet in
+  the game. Hau'oli City's, which put you over into a yard, are listed as "object": what they
+  are is not known yet, so they are not called fences as the Trainers' School's is.
 - **Hidden items**, listed with `hidden_items = "all"`: `P` says "here" anywhere within the
   patch of ground the game gives one.
 - **A board can run its two lines together** where its second line has no quotation marks:
   "Hau'oli Police Station Keep our roads safe!".
-- **Zygarde Cells and Cores are never listed**, even once you have the Zygarde Cube and the game
-  shows them.
+- **Leaving a summary says the whole party again.**
+- **Two Z-Moves of one name are said alike**, name and type, as the game shows them alike: each
+  stands where the move it comes from stood,
+  first to fourth, and a move with no Z-Move stays in its place, dimmed. `L` and `A` together
+  open its details, which end with the move it comes from and that move's PP.
+- **A move with fewer than 10 PP left runs "PP" into the count**, "PP9/10", where one with
+  more says "PP 15/15".
+- **A Z-Move's details say neither its type nor its category**: "Category Power 100".
 
 ## Ultra Sun and Ultra Moon
 
@@ -186,10 +272,9 @@ What pa3ds gets wrong or leaves out for now. To report one that is not here, see
   a battle's Bag, its party list and switching, catching a Pokémon, the PC Box, the nurse and
   the Poké Mart's counter and buy list. The other menus are read as in Sun and Moon but not yet
   checked.
-- **What only the touch screen answers cannot be answered**: Rotom's questions on the field,
-  which battle style, day or night, how you feel, and the Poké Finder, the Rotom Dex's camera,
-  whose tutorial the story makes you finish. Their choices are said as screen text, but touch
+- **Rotom's questions on the field cannot be answered**: which battle style, day or night, how
+  you feel. Only the touch screen answers them: their choices are said as screen text, but touch
   mode finds nothing to touch.
-- **Ultra Moon** has not been tried at all: it is read as Ultra Sun.
+- **Ultra Moon** has not been played: it is read as Ultra Sun.
 - **Only the opening cutscene is described** with `descriptions` on, in English.
 - Everything listed for Sun and Moon above applies too.

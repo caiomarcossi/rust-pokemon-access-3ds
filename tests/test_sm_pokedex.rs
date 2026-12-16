@@ -2,6 +2,7 @@
 //! the list scrolls (spike 317).
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -15,8 +16,9 @@ use crate::games::common::battle::REASK;
 use crate::games::common::cursors::shared::CursorItem;
 use crate::games::common::screen::ScreenText;
 use crate::games::common::session::Profile;
-use crate::games::sm::field;
-use crate::games::sm::profile::{self, Held, SunProfile, settled};
+use crate::games::sm::field::reader as field;
+use crate::games::sm::profile::SunProfile;
+use crate::games::sm::screens::lists;
 
 const CURSOR: i64 = 0x30024024;
 
@@ -49,17 +51,24 @@ fn settle_steady(polls: Vec<Vec<CursorItem>>, steady: bool) -> Vec<String> {
     settle_chased(polls, steady, &[])
 }
 
-/// What the polls say, those numbered in `chased` a chase's.
-///
-/// Python makes a `SunProfile` with nothing but its `_held` and `_pages` and asks its
-/// `_settled`: here the function it calls, given a `_held` and `_pages` of its own.
 fn settle_chased(polls: Vec<Vec<CursorItem>>, steady: bool, chased: &[usize]) -> Vec<String> {
-    let mut held = Held::new();
-    let mut pages: IndexMap<i64, i64> = IndexMap::new();
+    settle_before(polls, steady, chased, IndexMap::new())
+}
+
+/// What the polls say, those numbered in `chased` a chase's, `before` the layouts cursors
+/// were said over before the Pokédex opened.
+fn settle_before(
+    polls: Vec<Vec<CursorItem>>,
+    steady: bool,
+    chased: &[usize],
+    before: IndexMap<i64, i64>,
+) -> Vec<String> {
+    let mut reader = lists::Settle::new();
+    reader.before = before;
     let mut said: Vec<String> = Vec::new();
     for (index, items) in polls.into_iter().enumerate() {
         let chase = chased.contains(&index);
-        let found = settled(&mut held, &mut pages, items, None, steady, chase).unwrap();
+        let found = reader.settled(items, None, steady, chase).unwrap();
         said.extend(found.iter().map(|found| {
             found
                 .pieces
@@ -75,8 +84,26 @@ fn settle_chased(polls: Vec<Vec<CursorItem>>, steady: bool, chased: &[usize]) ->
 #[test]
 fn test_an_entry_redrawn_a_poll_later_is_said_once_as_it_settles() {
     let mut polls = vec![vec![item(&["012"])], vec![item(&["?????", "012"])]];
-    polls.extend((0..profile::SETTLE).map(|_| Vec::new()));
+    polls.extend((0..lists::SETTLE).map(|_| Vec::new()));
     assert_eq!(settle(polls), ["????? 012"]);
+}
+
+/// The X menu comes back while the Pokédex is still the app running: its cursor, said over
+/// its layout before the Pokédex opened, is not held, and a move at once loses nothing
+/// (sun_getting_starter). The Pokédex's own cursor, over another layout, still waits.
+#[test]
+fn test_the_x_menu_back_as_the_pokedex_closes_is_said_at_once() {
+    let (menu, dex) = (0x318C9880, 0x3148A814);
+    let polls = vec![
+        vec![item_on(&["POKÉDEX"], menu)],
+        vec![item_on(&["POKÉMON"], menu)],
+        vec![item_on(&["Alola Pokédex"], dex)],
+        vec![],
+    ];
+    assert_eq!(
+        settle_before(polls, false, &[], IndexMap::from([(CURSOR, menu)])),
+        ["POKÉDEX", "POKÉMON"]
+    );
 }
 
 /// The Habitat page's islands came three polls late; a page sliding in waits them still.
@@ -84,7 +111,7 @@ fn test_an_entry_redrawn_a_poll_later_is_said_once_as_it_settles() {
 fn test_a_move_on_the_page_last_said_on_waits_a_poll_and_another_page_waits_them_all() {
     let (page, other) = (0x3188CEF0, 0x31956DCC);
     let mut polls = vec![vec![item_on(&["Melemele Island"], page)]];
-    polls.extend((0..profile::SETTLE).map(|_| Vec::new()));
+    polls.extend((0..lists::SETTLE).map(|_| Vec::new()));
     polls.extend([
         vec![item_on(&["Akala Island"], page)],
         vec![],
@@ -112,7 +139,7 @@ fn test_a_chase_ages_only_the_item_it_stops_on() {
         vec![],
     ];
     assert!(settle_chased(polls, false, &[1, 2, 3, 4]).is_empty());
-    let settle = profile::SETTLE as usize;
+    let settle = lists::SETTLE as usize;
     let mut polls = vec![vec![item_on(&["Melemele Island"], page)]];
     polls.extend((0..settle).map(|_| Vec::new()));
     polls.extend([vec![item_on(&["Akala Island"], page)], vec![]]);
@@ -126,7 +153,7 @@ fn test_a_chase_ages_only_the_item_it_stops_on() {
 fn test_the_list_read_at_once_is_not_said() {
     let whole = item(&["Rowlet", "001", "?????", "002", "?????", "003"]);
     let mut polls = vec![vec![whole]];
-    polls.extend((0..profile::SETTLE + 1).map(|_| Vec::new()));
+    polls.extend((0..lists::SETTLE + 1).map(|_| Vec::new()));
     assert!(settle(polls).is_empty());
 }
 
@@ -142,20 +169,21 @@ fn test_a_pokedex_s_counts_are_said_as_caught_and_seen() {
         .unwrap(),
     )));
     let mut polls = vec![vec![item(&["Alola Pokédex", "3", "9"])]];
-    polls.extend((0..profile::SETTLE).map(|_| Vec::new()));
+    polls.extend((0..lists::SETTLE).map(|_| Vec::new()));
     assert_eq!(settle(polls), ["Alola Pokédex 3 caught 9 seen"]);
 }
 
 /// Rowlet's page is built after A opens it, and only a sweep finds its layout.
 ///
-/// Python makes a bare `SunProfile` with a battle reader that wants no sweep: here a whole one,
-/// whose battle reader, having read no HP box, wants none either.
+/// Python makes a bare `SunProfile` with a battle reader and cursor sources that want no sweep:
+/// here a whole one, whose battle reader, having read no HP box, wants none either, nor its
+/// sources, having read no Mart's list.
 #[test]
 fn test_a_blank_pokedex_asks_a_sweep_as_it_goes_blank_and_again_after_a_while() {
-    let memory: Rc<dyn Memory> = FakeMemory::new();
+    let memory: Arc<dyn Memory> = FakeMemory::new();
     let reader = SunProfile::new(
         memory.clone(),
-        Rc::new(ClassNames::new(memory, CODE)),
+        Arc::new(ClassNames::new(memory, CODE)),
         Rc::new(Speech::plain(Recorder::new())),
         Rc::new(|_line: &str| {}),
     );

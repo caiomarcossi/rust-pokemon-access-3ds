@@ -1,20 +1,20 @@
 //! RpcMemory tests, through the fake emulator.
 
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
 use super::fake_emulator::FakeEmulator;
+use crate::core::SyncCell;
 use crate::core::memory::{Cache, ExactCache, Memory, PageCache, RpcMemory, phase};
 use crate::core::rpc::{MAX_READ, Process, Rpc, UdpRpc};
 use crate::py::{Error, Kind, Result};
 
 const M: usize = MAX_READ as usize;
 
-fn connect(emu: &FakeEmulator) -> Rc<dyn Rpc> {
-    Rc::new(UdpRpc::connect(emu.port()).unwrap())
+fn connect(emu: &FakeEmulator) -> Arc<dyn Rpc> {
+    Arc::new(UdpRpc::connect(emu.port()).unwrap())
 }
 
 fn counting() -> Vec<u8> {
@@ -151,6 +151,37 @@ fn test_a_read_outside_any_phase_is_never_served_stale() {
     assert_eq!(cache.read(0x08001000, 1).unwrap(), [2]);
 }
 
+/// P's thread read in the middle of a poll's phase, whose end cleared the pages under it: a
+/// reader error as the player went from walking to surfing in X.
+#[test]
+fn test_a_read_from_another_thread_waits_for_the_phase_and_reads_afresh() {
+    let emu = FakeEmulator::new(filled(&[(0x08001000, 1)]));
+    let cache = Arc::new(PageCache::new(connect(&emu)));
+    let (read, reading) = std::sync::mpsc::channel();
+    let other = phase(&*cache, "field", || {
+        cache.read(0x08001000, 1)?;
+        let other = {
+            let cache = cache.clone();
+            std::thread::spawn(move || {
+                let _ = read.send(cache.read(0x08001000, 1));
+            })
+        };
+        assert!(
+            reading
+                .recv_timeout(std::time::Duration::from_secs_f64(0.2))
+                .is_err()
+        );
+        emu.set_page(0x08001000, vec![2; M]);
+        Ok(other)
+    })
+    .unwrap();
+    let got = reading
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(got.unwrap(), [2]);
+    other.join().unwrap();
+}
+
 /// A dead pane's parent pointed near the top of the address space, and the read of it could
 /// not even be packed into a request (movie3 replay, 2026-09-17).
 #[test]
@@ -240,8 +271,8 @@ fn test_a_null_pointer_reads_as_zeros_and_is_never_fetched_ahead() {
 
 /// An emulator answering every batch of reads but those sent while `stalled`.
 struct Stalling {
-    stalled: Cell<bool>,
-    answered: Cell<i64>,
+    stalled: SyncCell<bool>,
+    answered: SyncCell<i64>,
 }
 
 impl Rpc for Stalling {
@@ -287,9 +318,9 @@ impl Rpc for Stalling {
 
 #[test]
 fn test_a_phase_the_emulator_stalls_as_it_starts_leaves_nothing_cached() {
-    let rpc = Rc::new(Stalling {
-        stalled: Cell::new(false),
-        answered: Cell::new(0),
+    let rpc = Arc::new(Stalling {
+        stalled: SyncCell::new(false),
+        answered: SyncCell::new(0),
     });
     let cache = PageCache::new(rpc.clone());
     phase(&cache, "screen", || cache.read(0x08001000, 4)).unwrap();

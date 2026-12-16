@@ -7,7 +7,7 @@
 //! - ADR-0006: nothing here names a game's kinds; `gen6.field.landform.Rides` carries them.
 
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -15,11 +15,11 @@ use crate::core::pathfind::{self, Cell, State, Step};
 use crate::games::common::field::ground::Ground;
 use crate::games::common::field::things::Field;
 use crate::games::common::field::traversal::{Name, Traversal};
-use crate::py::Result;
+use crate::py::{self, Result};
 
 /// What the step off a ridden Pokémon is said with, from flat ground onto plain ground, and the
-/// rest of the leg it starts: "get off 3 north" (spike 238). The game names no such thing.
-pub const GET_OFF: &str = "get off";
+/// rest of the leg it starts: "dismount 3 north" (spike 238). The game names no such thing.
+pub const DISMOUNT: &str = "dismount";
 
 /// What the step into a thing the ridden Pokémon smashes is said with, "smash 1 east": on Route 9
 /// the Rhyhorn smashes rocks with A (spike 238). The game names no such thing.
@@ -96,9 +96,13 @@ pub fn after(
     })
 }
 
-fn square(cell: Cell, body: i64) -> Vec<Cell> {
-    (-body..body + 1)
-        .flat_map(|dx| (-body..body + 1).map(move |dz| (cell.0 + dx, cell.1 + dz)))
+/// The cells a ridden Pokémon's body, `side` cells square, stands in with the player in
+/// `cell`, as the game lays a model's: an odd side centred on the cell, an even one running on
+/// east and south of it (`mmodel.footprint`).
+pub fn body_of(cell: Cell, side: i64) -> Vec<Cell> {
+    let span = -py::floordiv(side - 1, 2)..py::floordiv(side, 2) + 1;
+    span.clone()
+        .flat_map(|dx| span.clone().map(move |dz| (cell.0 + dx, cell.1 + dz)))
         .collect()
 }
 
@@ -106,7 +110,7 @@ fn square(cell: Cell, body: i64) -> Vec<Cell> {
 /// (`Ground.body`): riding, the player's model stands in 3 by 3 cells, and held east along
 /// Route 9's spikes beside the wall at row 62 it stopped at (35, 61) (spike 272).
 pub fn fits(ground: &Ground, cell: Cell) -> Result<bool> {
-    for near in square(cell, ground.body) {
+    for near in body_of(cell, ground.body) {
         if !ground.open(near)? {
             return Ok(false);
         }
@@ -124,7 +128,7 @@ pub fn bumps(ground: &Ground, cell: Cell, step: Cell) -> bool {
         return false;
     }
     let touches = |at: Cell| {
-        square(at, ground.body)
+        body_of(at, ground.body)
             .iter()
             .any(|near| ground.smashed.contains(near))
     };
@@ -157,11 +161,11 @@ pub fn rode(ground: &Ground, path: &[Cell]) -> Result<Vec<Option<bool>>> {
 pub struct Riding;
 
 impl Riding {
-    pub fn on(ground: &Ground) -> Option<Rc<dyn Traversal>> {
+    pub fn on(ground: &Ground) -> Option<Arc<dyn Traversal>> {
         if ground.rides.is_empty() {
             None
         } else {
-            Some(Rc::new(Riding))
+            Some(Arc::new(Riding))
         }
     }
 }
@@ -193,7 +197,7 @@ impl Traversal for Riding {
 
     /// The steps said with getting on a Pokémon to ride, by its name, "Rhyhorn 1 east", with
     /// smashing a thing in the way riding, "smash 1 east", and with getting off it, the rest of
-    /// that leg walked on as it is, "get off 3 north", from the player's first step, riding or
+    /// that leg walked on as it is, "dismount 3 north", from the player's first step, riding or
     /// not. Ridden on, the way carries no word, as on water for a player already surfing
     /// (spike 238).
     fn said(
@@ -212,10 +216,10 @@ impl Traversal for Riding {
             } else if on && bumps(ground, cell, step) {
                 out.insert(i as i64, SMASH.to_string());
             } else if (riding && !on)
-                || (out.get(&(i as i64 - 1)).map(String::as_str) == Some(GET_OFF)
+                || (out.get(&(i as i64 - 1)).map(String::as_str) == Some(DISMOUNT)
                     && pathfind::towards(way[i - 2].cell, cell) == pathfind::towards(cell, step))
             {
-                out.insert(i as i64, GET_OFF.to_string());
+                out.insert(i as i64, DISMOUNT.to_string());
             }
         }
         Ok(out)

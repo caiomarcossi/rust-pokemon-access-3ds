@@ -4,12 +4,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 use super::fake_emulator::FakeEmulator;
 use super::fake_memory::{CODE, FakeClasses, FakeMemory};
 use super::fake_speech::Recorder;
+use crate::core::SyncRefCell;
 use crate::core::discovery::Found;
 use crate::core::heaps::Block;
 use crate::core::memory::{Memory, RpcMemory};
@@ -18,21 +20,25 @@ use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
 use crate::core::words::{self, ENGLISH, Words};
 use crate::games::common::announce::{Focus, SPEAKER_POLLS};
+use crate::games::common::cursors::shared::cursors_off;
 use crate::games::common::cursors::shared::{CursorItem, CursorPoll};
 use crate::games::common::msgwin as common_msgwin;
-use crate::games::common::screen::ScreenText;
-use crate::games::common::screen_order::{in_rows, join};
+use crate::games::common::screen::{ScreenPoll, ScreenText};
+use crate::games::common::screen_order::{by_rows, in_rows, join};
 use crate::games::common::session::Profile;
+use crate::games::sm::field::reader as field;
 use crate::games::sm::heaps::{self, Heaps};
-use crate::games::sm::langselect::{self, LangSelectReader, Shown};
-use crate::games::sm::profile::{
-    SunProfile, chart_stats, counted_rows, cursors_off, labelled_rows, stat_rows,
-    types_after_moves, words_apart,
-};
-use crate::games::sm::shop::{self, ShopReader};
+use crate::games::sm::lyt::words_apart;
+use crate::games::sm::profile::SunProfile;
+use crate::games::sm::rom::text::SunText;
+use crate::games::sm::screens::battle::stat_rows;
+use crate::games::sm::screens::langselect::{self, LangSelectReader, Shown};
+use crate::games::sm::screens::lists::counted_rows;
+use crate::games::sm::screens::party::{PLATE_LEVEL, levels_after_names};
+use crate::games::sm::screens::shop::{self, ShopReader};
+use crate::games::sm::screens::summary::{chart_stats, labelled_rows, types_after_moves};
 use crate::games::sm::talk::Speakers;
-use crate::games::sm::text::SunText;
-use crate::games::sm::{SUN_LAYOUT, ULTRA_LAYOUT, VersionLayout, apps, field, msgwin, talk};
+use crate::games::sm::{SUN_LAYOUT, ULTRA_LAYOUT, VersionLayout, apps, msgwin, talk};
 use crate::py::Result;
 
 const TABLE: i64 = 0x08000000;
@@ -62,8 +68,8 @@ fn served(memory: &FakeMemory) -> HashMap<i64, Vec<u8>> {
     pages
 }
 
-fn connect(emu: &FakeEmulator) -> Rc<dyn Rpc> {
-    Rc::new(UdpRpc::connect(emu.port()).unwrap())
+fn connect(emu: &FakeEmulator) -> Arc<dyn Rpc> {
+    Arc::new(UdpRpc::connect(emu.port()).unwrap())
 }
 
 /// A `CTRExpHeap` at `at` with this id and first used block, and its entry in the table.
@@ -95,8 +101,8 @@ fn block(memory: &FakeMemory, at: i64, size: i64, following: i64) -> Span {
     (at + heaps::BLOCK_HEADER, at + heaps::BLOCK_HEADER + size)
 }
 
-fn names(memory: &Rc<FakeMemory>) -> Rc<ClassNames> {
-    Rc::new(ClassNames::new(memory.clone(), CODE))
+fn names(memory: &Arc<FakeMemory>) -> Arc<ClassNames> {
+    Arc::new(ClassNames::new(memory.clone(), CODE))
 }
 
 #[test]
@@ -125,15 +131,15 @@ fn test_only_small_blocks_under_the_dialogue_heaps_are_swept() {
 
 /// An `Rpc` that keeps every read it is asked for.
 struct Reads {
-    rpc: Rc<dyn Rpc>,
-    asked: RefCell<Vec<Span>>,
+    rpc: Arc<dyn Rpc>,
+    asked: SyncRefCell<Vec<Span>>,
 }
 
 impl Reads {
-    fn new(rpc: Rc<dyn Rpc>) -> Rc<Reads> {
-        Rc::new(Reads {
+    fn new(rpc: Arc<dyn Rpc>) -> Arc<Reads> {
+        Arc::new(Reads {
             rpc,
-            asked: RefCell::new(Vec::new()),
+            asked: SyncRefCell::new(Vec::new()),
         })
     }
 }
@@ -304,7 +310,7 @@ fn buffer(memory: &FakeMemory, buffer: i64, text_at: i64, text: &str) -> i64 {
 
 /// Sun's field box: a two-line message window, and the talk window with the speaker's plate.
 struct Scene {
-    memory: Rc<FakeMemory>,
+    memory: Arc<FakeMemory>,
     recorder: Rc<Recorder>,
 }
 
@@ -372,8 +378,8 @@ impl Scene {
         };
         let emu = FakeEmulator::new(served(&self.memory));
         let rpc = connect(&emu);
-        let memory: Rc<dyn Memory> = Rc::new(RpcMemory::new(rpc));
-        let names = Rc::new(ClassNames::new(memory.clone(), CODE));
+        let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(rpc));
+        let names = Arc::new(ClassNames::new(memory.clone(), CODE));
         let profile = SunProfile::new(
             memory,
             names,
@@ -469,8 +475,8 @@ fn test_a_page_with_no_plate_names_whoever_was_spoken_to_with_a() {
     );
     scene.memory.u32(EVENT, &[event_class]);
     scene.memory.u32(EVENT + talk::EVENT_MODEL, &[SPOKEN_TO]);
-    let memory: Rc<dyn Memory> = scene.memory.clone();
-    let names = Rc::new(ClassNames::new(memory.clone(), CODE));
+    let memory: Arc<dyn Memory> = scene.memory.clone();
+    let names = Arc::new(ClassNames::new(memory.clone(), CODE));
     let speakers = Speakers::with(
         memory,
         names,
@@ -532,10 +538,10 @@ fn test_a_line_in_the_field_menus_window_is_rotoms() {
     };
     assert_eq!(talk::menu_window(&unread).unwrap(), None);
     let memory = FakeMemory::new();
-    let memory: Rc<dyn Memory> = memory;
+    let memory: Arc<dyn Memory> = memory;
     let speakers = Speakers::with(
         memory.clone(),
-        Rc::new(ClassNames::new(memory, CODE)),
+        Arc::new(ClassNames::new(memory, CODE)),
         Rc::new(|_model| Ok(None)),
         Some("Rotom".to_string()),
     );
@@ -574,7 +580,7 @@ const DRAW: i64 = 0x302EF5B0;
 
 /// The language choice's upper screen, and a reader of it with file 51's words.
 struct Choosing {
-    memory: Rc<FakeMemory>,
+    memory: Arc<FakeMemory>,
     language: i64,
     reader: LangSelectReader,
 }
@@ -589,15 +595,13 @@ impl Choosing {
         let memory = FakeMemory::new();
         let draw_class = FakeClasses::new(memory.clone()).add(langselect::CLASS);
         memory.u32(DRAW, &[draw_class]);
-        let text = SunText {
-            files: IndexMap::from([(
-                langselect::TEXT_FILE,
-                FILE_51.iter().map(|line| line.to_string()).collect(),
-            )]),
-        };
+        let text = SunText::new(IndexMap::from([(
+            langselect::TEXT_FILE,
+            FILE_51.iter().map(|line| line.to_string()).collect(),
+        )]));
         let mut reader = LangSelectReader::new(
             memory.clone(),
-            Rc::new(ClassNames::new(memory.clone(), CODE)),
+            Arc::new(ClassNames::new(memory.clone(), CODE)),
             Some(Rc::new(text)),
             layout,
         );
@@ -712,10 +716,11 @@ fn test_a_mart_s_list_says_the_item_under_its_cursor_by_its_number() {
     items.extend(["Potion".to_string(), "Antidote".to_string()]);
     let mut reader = ShopReader::new(
         memory.clone(),
-        Rc::new(ClassNames::new(memory.clone(), CODE)),
-        Some(Rc::new(SunText {
-            files: IndexMap::from([(shop::ITEM_NAMES, items)]),
-        })),
+        Arc::new(ClassNames::new(memory.clone(), CODE)),
+        Some(Rc::new(SunText::new(IndexMap::from([(
+            shop::ITEM_NAMES,
+            items,
+        )])))),
         ULTRA_LAYOUT.shop_item,
     );
     reader.track([DRAW], false);
@@ -738,10 +743,8 @@ fn test_a_mart_s_list_says_the_item_under_its_cursor_by_its_number() {
         reader.poll(|_| Ok(String::new())).unwrap(),
         Some(focus("Antidote", false))
     );
-    assert_eq!(reader.showing().as_deref(), Some("Antidote"));
     memory.u32(DRAW, &[0]);
     assert_eq!(reader.poll(|_| Ok(String::new())).unwrap(), None);
-    assert_eq!(reader.showing(), None);
 }
 
 /// Past the last item `ShopDraw` keeps that item (us_pokemart); `ShopFrame`'s row and the rows
@@ -757,10 +760,11 @@ fn test_a_mart_s_quit_is_said_by_the_word_on_its_row() {
     items.push("Poké Ball".to_string());
     let mut reader = ShopReader::new(
         memory.clone(),
-        Rc::new(ClassNames::new(memory.clone(), CODE)),
-        Some(Rc::new(SunText {
-            files: IndexMap::from([(shop::ITEM_NAMES, items)]),
-        })),
+        Arc::new(ClassNames::new(memory.clone(), CODE)),
+        Some(Rc::new(SunText::new(IndexMap::from([(
+            shop::ITEM_NAMES,
+            items,
+        )])))),
         ULTRA_LAYOUT.shop_item,
     );
     reader.track([DRAW, frame], false);
@@ -777,7 +781,6 @@ fn test_a_mart_s_quit_is_said_by_the_word_on_its_row() {
     assert_eq!(reader.poll(rows).unwrap(), Some(focus("Poké Ball", true)));
     memory.write(frame + shop::FRAME_ROW, &1u16.to_le_bytes());
     assert_eq!(reader.poll(rows).unwrap(), Some(focus("Quit", false)));
-    assert_eq!(reader.showing().as_deref(), Some("Quit"));
     memory.write(frame + shop::FRAME_ROW, &0u16.to_le_bytes());
     assert_eq!(reader.poll(rows).unwrap(), Some(focus("Poké Ball", false)));
 }
@@ -1008,7 +1011,7 @@ fn test_the_summary_s_stats_round_their_chart_are_read_by_name_in_the_game_s_ord
         at(13, "Sp. Def/Defense", 30.0, 166.0, -32.0, true),
         at(14, "Speed", 66.0, 130.0, -72.0, true),
     ];
-    let read: Vec<String> = labelled_rows(&chart_stats(&texts, &names))
+    let read: Vec<String> = labelled_rows(&chart_stats(&texts, &names, None))
         .into_iter()
         .map(|piece| piece.text)
         .collect();
@@ -1018,10 +1021,13 @@ fn test_the_summary_s_stats_round_their_chart_are_read_by_name_in_the_game_s_ord
         )
     );
     assert!(
-        join(&in_rows(labelled_rows(&chart_stats(&texts, &names))), false)
-            .starts_with("Exp. Points 223")
+        join(
+            &in_rows(labelled_rows(&chart_stats(&texts, &names, None))),
+            false
+        )
+        .starts_with("Exp. Points 223")
     );
-    assert_eq!(chart_stats(&texts[..5], &names), texts[..5]);
+    assert_eq!(chart_stats(&texts[..5], &names, None), texts[..5]);
 }
 
 /// The PC Box's summary as Route 1's Center drew it (spike 318): labels built first, values
@@ -1099,6 +1105,78 @@ fn test_a_move_s_type_is_read_after_the_move_not_beside_the_pokemon_s_name() {
     let read = join(&in_rows(labelled_rows(&moved)), false);
     assert!(!read.contains("Dart Normal"), "{read}");
     assert!(read.contains("Tackle Normal"), "{read}");
+}
+
+/// Sun's plate draws "Lv. 9" above the name, and read from the top it was "Lv.9 hedwig 31/31"
+/// (sun_bag, the question drawn on the plate's rows too); Ultra Sun's draws it under the name,
+/// its number a hair lower than its "Lv.", and says the name first already (us_party).
+#[test]
+fn test_a_party_plate_s_level_is_read_after_the_name_it_is_drawn_above() {
+    let (root, main, level, hp) = (0x30404348, 0x30406370, 0x304081E0, 0x30408D7C);
+    let named: IndexMap<i64, String> = IndexMap::from([
+        (main, "Main".to_string()),
+        (level, PLATE_LEVEL.to_string()),
+        (hp, "TextBox_01".to_string()),
+    ]);
+    let plate = |pieces: &[(i64, &str, i64, f64, f64)]| -> String {
+        let on_screen: Vec<ScreenText> = pieces
+            .iter()
+            .map(|&(r#box, text, parent, left, row)| ScreenText {
+                left,
+                right: left + 7.0 * text.chars().count() as f64,
+                row,
+                glyph: 16.0,
+                root,
+                parent,
+                ..ScreenText::new(r#box, text, false)
+            })
+            .collect();
+        let poll = levels_after_names(
+            ScreenPoll {
+                texts: on_screen.clone(),
+                on_screen,
+                left: Vec::new(),
+                settling: IndexSet::new(),
+                message_lines: IndexSet::new(),
+            },
+            &|_root| named.clone(),
+        );
+        join(
+            &by_rows(
+                poll.on_screen
+                    .into_iter()
+                    .filter(|p| !p.text.starts_with("What")),
+            ),
+            false,
+        )
+    };
+
+    assert_eq!(
+        plate(&[
+            (1, "hedwig", main, -105.0, 84.0),
+            (2, "Lv.", level, -101.0, 98.0),
+            (3, "9", level, -94.0, 98.0),
+            (4, "31", hp, -93.0, 62.0),
+            (5, "/", hp, -78.0, 62.0),
+            (6, "31", hp, -69.0, 62.0),
+            (
+                7,
+                "What would you like to do with hedwig?",
+                0x304690F8,
+                -154.0,
+                96.0
+            ),
+        ]),
+        "hedwig Lv.9 31/31"
+    );
+    assert_eq!(
+        plate(&[
+            (1, "Spark", main, 61.0, 74.0),
+            (2, "Lv.", level, 24.0, 50.0),
+            (3, "9", 2, 33.0, 49.3),
+        ]),
+        "Spark Lv.9"
+    );
 }
 
 #[test]

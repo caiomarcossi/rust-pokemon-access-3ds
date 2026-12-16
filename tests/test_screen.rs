@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -13,7 +14,7 @@ use crate::core::words::own;
 use crate::games::common::screen::{
     self, Pictures, ScreenPoll, ScreenText, ScreenTextReader, after_the_name,
 };
-use crate::games::common::screen_order::{in_rows, join};
+use crate::games::common::screen_order::{in_rows, join, rows_of};
 use crate::games::common::{lyt, msgwin, pictures};
 
 const LEFT: i64 = 0;
@@ -26,7 +27,7 @@ const TOP: i64 = 0x08300000;
 
 /// Layouts, panes and TextBoxes, and a reader over them.
 struct Game {
-    memory: Rc<FakeMemory>,
+    memory: Arc<FakeMemory>,
     textbox: i64,
     other: i64,
     window: i64,
@@ -55,7 +56,7 @@ fn words(heard: &[(&str, bool)]) -> Vec<(String, bool)> {
 fn reader_with(game: &Game, pictures: Pictures) -> ScreenTextReader {
     ScreenTextReader::with(
         game.memory.clone(),
-        Rc::new(ClassNames::new(game.memory.clone(), CODE)),
+        Arc::new(ClassNames::new(game.memory.clone(), CODE)),
         game.fake.layouts.clone(),
         msgwin::CLASSES.iter().map(|c| c.to_string()).collect(),
         None,
@@ -80,7 +81,7 @@ impl Game {
         let other = classes.add("N3gfl4heap11NwAllocatorE");
         let window = classes.add("N5print6MsgWinE");
         let fake = FakeLayouts::new(&memory, &classes);
-        let names = Rc::new(ClassNames::new(memory.clone(), CODE));
+        let names = Arc::new(ClassNames::new(memory.clone(), CODE));
         let reader = ScreenTextReader::new(memory.clone(), names, fake.layouts.clone());
         Game {
             memory,
@@ -814,6 +815,50 @@ fn test_with_pauses_a_label_is_followed_by_a_colon() {
         join(&summary_panel(), false),
         "OT Brendan ID No. 16285 Exp. Points 597 To Next Lv. 145 \
          Blaze Powers up Fire-type moves when the Pokémon is in trouble."
+    );
+}
+
+/// Ultra Sun's party, a Pokémon chosen, drew its held item under the question: "What would you
+/// like to do with Puka?, Magnet" (heard in play). An abbreviation keeps its comma
+/// where it ends no sentence.
+#[test]
+fn test_with_pauses_no_comma_follows_a_sentence() {
+    let question = ScreenText::placed(
+        1,
+        "What would you like to do with Puka?",
+        false,
+        -154.0,
+        40.0,
+        96.0,
+        15.0,
+    );
+    let item = ScreenText::placed(2, "Magnet", false, -123.0, -80.0, 53.0, 15.0);
+    let told = ScreenText::placed(
+        3,
+        "It's thrown like a ball.",
+        false,
+        -154.0,
+        40.0,
+        96.0,
+        15.0,
+    );
+    assert_eq!(
+        join(&[question, item.clone()], true),
+        "What would you like to do with Puka? Magnet"
+    );
+    assert_eq!(
+        join(&[told, item.clone()], true),
+        "It's thrown like a ball. Magnet"
+    );
+    assert_eq!(
+        join(
+            &[
+                ScreenText::placed(4, "Sp. Atk", false, -154.0, -100.0, 96.0, 15.0),
+                item
+            ],
+            true
+        ),
+        "Sp. Atk, Magnet"
     );
 }
 
@@ -2165,7 +2210,7 @@ fn test_the_dexnav_s_mark_is_read_after_the_move_it_marks() {
     game.memory.u32(group + lyt::CHILD_COUNT, &[3]);
     game.reader = ScreenTextReader::with(
         game.memory.clone(),
-        Rc::new(ClassNames::new(game.memory.clone(), CODE)),
+        Arc::new(ClassNames::new(game.memory.clone(), CODE)),
         game.fake.layouts.clone(),
         msgwin::CLASSES.iter().map(|c| c.to_string()).collect(),
         None,
@@ -2278,5 +2323,54 @@ fn test_a_moves_type_is_read_after_its_name_on_either_side_of_the_move_list() {
             piece(4, "WEIGHT", -30.0, -10.0, 9, false),
         ]),
         "TYPE Fire HEIGHT WEIGHT"
+    );
+}
+
+/// ADR-0013: the save screen's clock turning said "1104" for 11:04, its hour and minutes
+/// under one pane and its colon under the date's (us_battle_bag); what is drawn between a row's
+/// own pieces is read between them, and what lies past them, the date, still is not. What lies
+/// under one of them is not either: a Poké Mart's total said the list's price under it too,
+/// "x2 $2,000 $400" (sun_pokemart).
+#[test]
+fn test_a_changed_value_is_said_with_what_lies_between_its_row_mates() {
+    let under = |piece: ScreenText, root: i64, parent: i64| ScreenText {
+        root,
+        parent,
+        ..piece
+    };
+    let said = |changed: &ScreenText, on_screen: &[ScreenText]| -> Vec<String> {
+        rows_of(std::slice::from_ref(changed), on_screen, &HashSet::new())
+            .iter()
+            .map(|row| join(row, false))
+            .collect()
+    };
+    let (layout, date_pane, clock_pane) = (0x319AEEE4, 0x319AEFB8, 0x319B1EA0);
+    let date = ScreenText::placed(0x10, "12/02/2026", false, -144.0, -69.0, 50.0, 15.0);
+    let colon = ScreenText::placed(0x14, ":", false, -22.8, -15.2, 50.0, 15.0);
+    let hour = ScreenText::placed(0x18, "11", false, -39.0, -24.0, 50.0, 15.0);
+    let minutes = ScreenText::placed(0x1C, "04", true, -14.0, 1.0, 50.0, 15.0);
+    let date = under(date, layout, date_pane);
+    let colon = under(colon, layout, date_pane);
+    let hour = under(hour, layout, clock_pane);
+    let minutes = under(minutes, layout, clock_pane);
+    assert_eq!(
+        said(&minutes, &[date, colon, minutes.clone(), hour]),
+        ["11:04"]
+    );
+
+    let (layout, list_pane, total_pane) = (0x31A1A940, 0x31A1AD48, 0x31A301B0);
+    let item = ScreenText::placed(0x10, "Repel", false, -52.0, -14.5, -19.0, 15.0);
+    let price = ScreenText::placed(0x14, "$400", false, 158.0, 188.0, -19.0, 15.0);
+    let times = ScreenText::placed(0x18, TIMES, false, 53.5, 58.5, -21.0, 9.9);
+    let count = ScreenText::placed(0x1C, "2", true, 64.0, 71.5, -21.0, 15.0);
+    let total = ScreenText::placed(0x20, "$2,000", false, 148.0, 193.0, -21.0, 15.0);
+    let item = under(item, layout, list_pane);
+    let price = under(price, layout, list_pane);
+    let times = under(times, layout, total_pane);
+    let count = under(count, layout, total_pane);
+    let total = under(total, layout, total_pane);
+    assert_eq!(
+        said(&count, &[item, price, times, count.clone(), total]),
+        [format!("{TIMES}2 $2,000")]
     );
 }

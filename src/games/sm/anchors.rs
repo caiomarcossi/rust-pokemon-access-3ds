@@ -18,7 +18,7 @@
 //!
 //! A layout work's DrawInfo is its +0x14, and a `gfl2::lyt::LytWk` its work's +0x04. A screen of its
 //! own is reached from the process running: the battle's +0x30 +0x10 +0xd8 to its `BtlvUi`, whose
-//! gauges are a word a position; the PC Box's +0x5c and +0x54; the summary's +0x3c; the language
+//! gauges are a word a position; the PC Box's +0x5c; the summary's +0x3c; the language
 //! choice's +0x34 +0x54; and a Mart, an event, its +0x80 +0x5c.
 //!
 //! Each object is checked by its class before it is handed over, and what the chains lead to is
@@ -33,7 +33,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -42,26 +42,24 @@ use crate::core::discovery::Found;
 use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
 use crate::games::common::lyt;
+use crate::games::sm::field::camera;
+use crate::games::sm::field::reader as field;
 use crate::games::sm::heaps::readable;
-use crate::games::sm::moved::{Word, Words};
-use crate::games::sm::{
-    SUN_LAYOUT, VersionLayout, apps, bag, battle, r#box, camera, field, langselect, lists, msgwin,
-    shop, summary, talk,
-};
+use crate::games::sm::screens::{bag, battle, r#box, langselect, lists, shop, summary};
+use crate::games::sm::{SUN_LAYOUT, VersionLayout, apps, finder, msgwin, savedata, talk};
 use crate::py::Result;
 
-// The GameManager's fields.
+// The GameManager's fields; its game data's is `savedata.GAME_DATA`.
 pub const PROCESSES: i64 = 0x14;
 pub const VIEWS: i64 = 0x1C;
 pub const EVENTS: i64 = 0x20;
-pub const DATA: i64 = 0x24;
 pub const FIELDMAP: i64 = 0x2C;
 pub const RESIDENT: i64 = 0x30;
 pub const VIEW_SLOTS: i64 = 32;
-pub const VIEW_UTIL: i64 = 0x60;
+// A view's util's layout works and how many; a view keeps its util, and the util its
+// message window, where the talk window does (`talk.UTIL`, `talk.UTIL_WINDOW`).
 pub const UTIL_WORKS: i64 = 0x14;
 pub const UTIL_COUNT: i64 = 0x18;
-pub const UTIL_WINDOW: i64 = 0x34;
 /// Words a `G2DUtil`'s layout work takes in its table: the `LytWk`, then its screen and flags.
 pub const WORK_ENTRY: i64 = 2;
 /// More layout works than one util or one frame has: a count past it is not a count.
@@ -120,18 +118,6 @@ pub fn item_confirm() -> String {
     mangled("btl::app::BattleUIItemConfirmLowerDraw")
 }
 
-/// Where the confirmation keeps its TextBoxes, the pocket's name, the item's, its count and its
-/// description, which it writes in one frame (Ultra Sun's `Battle` module +0xa2bb4; us_battle_bag,
-/// spike 325).
-pub const CONFIRM_TEXTS: i64 = 0xB4;
-pub const CONFIRM_BOXES: i64 = 4;
-/// The confirmation's `btl::BattleUIItemConfirmFrame`, a pointer 0x18 into it, and the frame's
-/// item, its place in the pocket, 0 to 1 and back as left and right turned between Poké Ball and
-/// Great Ball (us_battle_bag, spike 325).
-pub const CONFIRM_FRAME: i64 = 0x90;
-pub const FRAME_LISTENER: i64 = 0x18;
-pub const CONFIRM_PLACE: i64 = 0x3C;
-
 /// The screens a battle's action menu stays under, its choice kept: the party list, a Pokémon's
 /// Switch and Restore, the Bag and the item's confirmation (us_battle_bag, spike 325's view list).
 /// The Bag's list is on the list a follow before its `BagDraw`, and Restore's Bag said "pokémon"
@@ -150,25 +136,12 @@ pub fn under_action() -> Vec<String> {
 
 /// The summary's stats page, the draw its `App::Status::UpperMainDraw` builds, on the view list
 /// beside the memo's `App::Status::UpperMemoDraw`: the memo is drawn over it, which stays drawn
-/// (`sm.summary`; us_pc, the view list followed over its tape). `STATS_PAGE`: a function, since
-/// its name is made.
+/// (`sm.screens.summary`; us_pc, the view list followed over its tape). `STATS_PAGE`: a function,
+/// since its name is made.
 pub fn stats_page() -> String {
     mangled("App::Tool::FieldStatusUpperDraw")
 }
 
-/// A battle's action menu, which keeps its own choice (`SunAnchors.chosen_action`). `ACT_SELECT`:
-/// a function, since its name is made.
-pub fn act_select() -> String {
-    mangled("btl::app::BattleUIActSelectLowerDraw")
-}
-
-/// The action menu's chosen button, a word 0 to 3 (FIGHT, POKÉMON, BAG, RUN), which the d-pad,
-/// the touch screen and A all go through, and its state, a byte, 2 while it takes input (1 opening,
-/// 4 closing, 5 closed): the same in both decompiles.
-pub const ACT_CHOSEN: i64 = 0x278;
-pub const ACT_STATE: i64 = 0x288;
-pub const ACT_INPUT: i64 = 2;
-pub const ACT_BUTTONS: i64 = 4;
 /// The drawn lists' head, in words: +0x08 the list filling now, +0x0c and +0x10 each list's
 /// count, +0x14 and +0x18 each list's array of `LytWk`s.
 pub const DRAWN_HEAD: i64 = 7;
@@ -195,22 +168,48 @@ pub const POSITIONS: i64 = 4;
 /// as a count would. Each digit of the player's name was said late, a key at a time (sun_opening);
 /// in Rowlet's name entry it is in heap 0x2b (`heaps.NAME_ENTRY_HEAPS`, spike 322).
 pub const NAME_ENTRY: &str = "N3App8StrInput10MainSystemE";
-/// The process running's own screen objects: the PC Box's frame, the summary's, the language
-/// choice's upper draw, and the name entry's `MainSystem`. Followed from any process, each end
-/// checked by its class. The name entry is a frame its caller pushes on its own frame manager, not a
-/// process: the hero select's at the process's +0x28, the Pokédex's at +0x30 then +0x64, the top
-/// record at the manager's +0x10, its cell at the record's +0x10, the `MainSystem` at the frame's
-/// +0x1c; run as a process, as the PC Box's names are, the frame is at its +0x38 (the decompile).
-/// Live, the hero select's led to it all through the player's name (sun_opening, 128.8 s to 178.8 s)
-/// and the Pokédex's through Rowlet's nickname (sun_getting_starter, from 252.8 s), spike 325.
-pub const SCREENS: [(&[i64], &str); 6] = [
-    (&[0x5C], r#box::FRAME),
-    (&[0x3C], summary::FRAME),
-    (&[0x34, 0x54], langselect::CLASS),
-    (&[0x28, 0x10, 0x10, 0x1C], NAME_ENTRY),
-    (&[0x30, 0x64, 0x10, 0x10, 0x1C], NAME_ENTRY),
-    (&[0x38, 0x1C], NAME_ENTRY),
-];
+/// `HERO_SELECT`: a function, since its name is made.
+pub fn hero_select() -> String {
+    mangled("App::HeroSelect::Proc")
+}
+
+/// `NAME_ENTRY_PROCESS`: a function, since its name is made.
+pub fn name_entry_process() -> String {
+    mangled("App::StrInput::Proc")
+}
+
+/// The process running's own screen objects, each by the process it is followed from: the PC
+/// Box's frame, the summary's, the language choice's upper draw, and the name entry's `MainSystem`.
+/// A chain is followed only while its process is the one running, and its end checked by its class:
+/// a process's fields hold what its block held until it sets them, the summary's chain read over the
+/// title menu naming a `System::nijiAllocator` (`docs/findings/sun-objects.md`). The record's state,
+/// 2 once the process runs, the finding's other condition, is not read: no tape has that read. The
+/// name entry is a frame its caller pushes on its own frame manager, not a process: the hero
+/// select's at the process's +0x28, the Pokédex's at +0x30 then +0x64, the top record at the
+/// manager's +0x10, its cell at the record's +0x10, the `MainSystem` at the frame's +0x1c; run as a
+/// process, as the PC Box's names are, the frame is at its +0x38 (the decompile). Live, the hero
+/// select's led to it all through the player's name (sun_opening, 128.8 s to 178.8 s) and the
+/// Pokédex's through Rowlet's nickname (sun_getting_starter, from 252.8 s), spike 325.
+///
+/// `SCREENS`: a function, since two of its processes' names are made.
+pub fn screens() -> [(String, &'static [i64], &'static str); 6] {
+    [
+        (r#box::PROCESS.to_string(), &[0x5C], r#box::FRAME),
+        (summary::PROCESS.to_string(), &[0x3C], summary::FRAME),
+        (
+            langselect::PROCESS.to_string(),
+            &[0x34, 0x54],
+            langselect::CLASS,
+        ),
+        (hero_select(), &[0x28, 0x10, 0x10, 0x1C], NAME_ENTRY),
+        (
+            lists::DEX.to_string(),
+            &[0x30, 0x64, 0x10, 0x10, 0x1C],
+            NAME_ENTRY,
+        ),
+        (name_entry_process(), &[0x38, 0x1C], NAME_ENTRY),
+    ]
+}
 
 /// An object a chain leads to, and its class.
 type Led = (i64, String);
@@ -220,15 +219,15 @@ type Group = fn(&SunAnchors, i64) -> Result<Vec<Led>>;
 
 /// Follows the GameManager's chains, and says what they lead to that is new.
 pub struct SunAnchors {
-    memory: Rc<dyn Memory>,
-    names: Rc<ClassNames>,
+    memory: Arc<dyn Memory>,
+    names: Arc<ClassNames>,
     instance: i64,
     layout: VersionLayout,
     cursors: IndexMap<String, i64>,
     /// What each group led to when last followed, as handed over.
     last: IndexMap<&'static str, Vec<Led>>,
     /// The battle's action menu, as the views were last followed, or 0.
-    act_view: Cell<i64>,
+    pub act_view: Cell<i64>,
     /// The Bag's view, as the views were last followed, or 0: a battle's Bag is reached by it
     /// (`bag`).
     pub bag_view: Cell<i64>,
@@ -242,19 +241,22 @@ pub struct SunAnchors {
     pub stats_works: RefCell<HashSet<i64>>,
     /// The class of the app running, as the last follow was told.
     running: Option<String>,
+    /// Whether an event of the game's held the player as the chains were last followed
+    /// (`held`), from the read that follows its events: no read of its own.
+    pub holding: Cell<bool>,
 }
 
 impl SunAnchors {
     /// `SunAnchors(memory, names, instance)`: Sun's layout.
-    pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>, instance: i64) -> Self {
+    pub fn new(memory: Arc<dyn Memory>, names: Arc<ClassNames>, instance: i64) -> Self {
         SunAnchors::with(memory, names, instance, SUN_LAYOUT)
     }
 
     /// `instance` is where the executable keeps the GameManager's instance pointer, as
     /// `static.crs` names it; `layout` is the version's (`VersionLayout`).
     pub fn with(
-        memory: Rc<dyn Memory>,
-        names: Rc<ClassNames>,
+        memory: Arc<dyn Memory>,
+        names: Arc<ClassNames>,
         instance: i64,
         layout: VersionLayout,
     ) -> Self {
@@ -273,6 +275,7 @@ impl SunAnchors {
             over_action: Cell::new(false),
             stats_works: RefCell::new(HashSet::new()),
             running: None,
+            holding: Cell::new(false),
         }
     }
 
@@ -328,15 +331,14 @@ impl SunAnchors {
     }
 
     /// Each view's talk window or field menu, its cursor's layout, its util, the util's window
-    /// and layouts; the battle's action menu kept for its choice (`chosen_action`).
+    /// and layouts; the battle's action menu kept for its choice (`battle.BattleMenus.chosen`).
     fn views(&self, manager: i64) -> Result<Vec<Led>> {
         let mut out: Vec<Led> = Vec::new();
         self.act_view.set(0);
         self.bag_view.set(0);
         self.confirm_view.set(0);
         self.over_action.set(false);
-        let (act_select, item_confirm, under_action) =
-            (act_select(), item_confirm(), under_action());
+        let (item_confirm, under_action) = (item_confirm(), under_action());
         let stats_page_class = stats_page();
         let mut stats: Vec<i64> = Vec::new();
         for view in self.words(self.word(manager + VIEWS)?, VIEW_SLOTS)? {
@@ -347,7 +349,7 @@ impl SunAnchors {
                 out.push((view, name.clone()));
             }
             let stats_page = name.as_deref() == Some(stats_page_class.as_str());
-            if name.as_deref() == Some(act_select.as_str()) {
+            if name.as_deref() == Some(battle::ACT_SELECT) {
                 self.act_view.set(view);
             }
             if name.as_deref() == Some(bag::VIEW) {
@@ -367,12 +369,12 @@ impl SunAnchors {
                     out.extend(self.drawinfo(self.word(cursor + CURSOR_LYTWK)?)?);
                 }
             }
-            let util = self.word(view + VIEW_UTIL)?;
+            let util = self.word(view + talk::UTIL)?;
             if self.class(util)?.as_deref() != Some(talk::UTIL_CLASS) {
                 continue;
             }
             out.push((util, talk::UTIL_CLASS.to_string()));
-            let window = self.word(util + UTIL_WINDOW)?;
+            let window = self.word(util + talk::UTIL_WINDOW)?;
             if let Some(name) = self.class(window)?
                 && msgwin::CLASSES.contains(&name.as_str())
             {
@@ -429,59 +431,6 @@ impl SunAnchors {
         }
     }
 
-    /// The battle's action menu and the Parts pane of the button it has chosen, `Btn_Fight` or
-    /// another, while it takes input; None otherwise. Its own choice, not where its cursor is
-    /// drawn: Ultra Sun builds the menu's `MenuCursor` hidden and marks the chosen button by
-    /// enlarging it, and its cursor was never read (us_meeting_hau).
-    pub fn chosen_action(&self) -> Result<Option<(i64, i64)>> {
-        let view = self.act_view.get();
-        if view == 0 || self.class(view)? != Some(act_select()) {
-            return Ok(None);
-        }
-        let head = self.words(view + ACT_CHOSEN, (ACT_STATE - ACT_CHOSEN) / 4 + 1)?;
-        if head.len() as i64 * 4 <= ACT_STATE - ACT_CHOSEN {
-            return Ok(None);
-        }
-        let (chosen, state) = (head[0], head[head.len() - 1] & 0xFF);
-        if state != ACT_INPUT || !(0..ACT_BUTTONS).contains(&chosen) {
-            return Ok(None);
-        }
-        let pane = self.word(view + self.layout.act_buttons + 4 * chosen)?;
-        Ok(if pane != 0 { Some((view, pane)) } else { None })
-    }
-
-    /// Every tick: the action menu's choice and state, of the menu the chains last found
-    /// (`moved.Moved`).
-    pub fn action(&self) -> Result<Words> {
-        let (view, size) = (self.act_view.get(), ACT_STATE + 4 - ACT_CHOSEN);
-        if view == 0 || !readable(view + ACT_CHOSEN, size) {
-            return Ok(Words::new());
-        }
-        Ok(Words::from([(
-            view,
-            Word::Bytes(self.memory.read(view + ACT_CHOSEN, size)?),
-        )]))
-    }
-
-    /// Every tick: the item confirmation's item, its place in the pocket, of the confirmation
-    /// the chains last found (`moved.Moved`).
-    pub fn confirmed(&self) -> Result<Words> {
-        let view = self.confirm_view.get();
-        let frame = if view != 0 {
-            self.word(view + CONFIRM_FRAME)?
-        } else {
-            0
-        };
-        let place = frame - FRAME_LISTENER + CONFIRM_PLACE;
-        if frame == 0 || !readable(place, 4) {
-            return Ok(Words::new());
-        }
-        Ok(Words::from([(
-            view,
-            Word::Bytes(self.memory.read(place, 4)?),
-        )]))
-    }
-
     /// Whether an event of the game's holds the player: the top of the GameManager's event
     /// stack, empty while they walk free. Through us_meeting_hau (spike 325) it held nothing from
     /// the wild battle's end to Hau, `Field::EventXMenu` while the X menu was open, the battle's
@@ -534,16 +483,20 @@ impl SunAnchors {
         Ok(None)
     }
 
-    /// The script running, who is spoken to (`talk`), and a Mart's list, among the events.
+    /// The script running, who is spoken to (`talk`), a Mart's list and the Poké Finder,
+    /// among the events.
     fn events(&self, manager: i64) -> Result<Vec<Led>> {
         let mut out: Vec<Led> = Vec::new();
         let mut event = self.word(self.word(manager + EVENTS)?)?;
+        self.holding.set(event != 0);
         for _ in 0..EVENTS_DEEP {
             if event == 0 {
                 return Ok(out);
             }
-            if self.class(event)?.as_deref() == Some(talk::EVENT) {
-                out.push((event, talk::EVENT.to_string()));
+            if let Some(name) = self.class(event)?
+                && [talk::EVENT, finder::EVENT].contains(&name.as_str())
+            {
+                out.push((event, name));
             }
             let frame = self.word(event + SHOP_FRAME)?;
             if self.class(frame)?.as_deref() == Some(shop::FRAME) {
@@ -575,7 +528,11 @@ impl SunAnchors {
             &[self.layout.dex_list.0, self.layout.dex_list.1],
         ]
         .concat();
-        let mut chains: Vec<(&[i64], &str)> = SCREENS.to_vec();
+        let mut chains: Vec<(&[i64], &str)> = screens()
+            .into_iter()
+            .filter(|(whose, _hops, _name)| self.running.as_deref() == Some(whose.as_str()))
+            .map(|(_whose, hops, name)| (hops, name))
+            .collect();
         if self.running.as_deref() == Some(lists::DEX) {
             chains.push((&dex_list, lists::LIST_VIEW));
         } else if self.running.as_deref() == Some(lists::BOX_SEARCH) {
@@ -589,7 +546,11 @@ impl SunAnchors {
                 out.push((at, name.to_string()));
             }
         }
-        let ui = self.follow(process, &BATTLE_CHAIN)?;
+        let ui = if self.running.as_deref() == Some(apps::BATTLE) {
+            self.follow(process, &BATTLE_CHAIN)?
+        } else {
+            0
+        };
         if ui == 0 {
             return Ok(out);
         }
@@ -609,7 +570,7 @@ impl SunAnchors {
     /// The move models' manager, the camera, the terrain's blocks loaded, and the actors.
     fn field(&self, manager: i64) -> Result<Vec<Led>> {
         let mut out: Vec<Led> = Vec::new();
-        let models = self.follow(manager, &[DATA, DATA_MODELS])?;
+        let models = self.follow(manager, &[savedata::GAME_DATA, DATA_MODELS])?;
         if self.class(models)?.as_deref() == Some(field::MANAGER) {
             out.push((models, field::MANAGER.to_string()));
         }

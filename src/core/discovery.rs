@@ -24,13 +24,16 @@
 //!   absence.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
 use crate::core::memory::Memory;
 use crate::core::modules::{Module, Modules};
 use crate::core::rpc::{Rpc, joined, reads_of};
-use crate::core::rtti::{built_on, find_derived, find_objects, find_vtables, typeinfo_of};
+use crate::core::rtti::{
+    built_on, demangle, find_derived, find_objects, find_vtables, typeinfo_of,
+};
 use crate::core::snapshot::{DEFAULT_GAP, PAGE, PROBE_STEP, merge, probe, range_of, sweep};
 use crate::py::PySet;
 use crate::py::{self, Result};
@@ -70,6 +73,17 @@ pub struct Found {
 }
 
 impl Found {
+    /// How many objects of each class were found, the most first, as a log line gives them:
+    /// "3 app::tool::MenuWindow, 1 App::Box::Frame".
+    pub fn counts(&self) -> String {
+        let names: Vec<&String> = self.heap.values().collect();
+        py::most_common(&names)
+            .into_iter()
+            .map(|(name, count)| format!("{count} {}", demangle(&name)))
+            .collect::<Vec<String>>()
+            .join(", ")
+    }
+
     /// The objects of these classes found.
     pub fn of(&self, classes: &[&str]) -> Vec<i64> {
         self.heap
@@ -101,7 +115,7 @@ pub type Walk = Rc<dyn Fn(&dyn Fn()) -> Result<IndexMap<i64, Vec<u8>>>>;
 
 /// Sweeps the heap for objects of the classes asked for.
 pub struct Discovery {
-    rpc: Rc<dyn Rpc>,
+    rpc: Arc<dyn Rpc>,
     between: Rc<dyn Fn()>,
     chunk: i64,
     walk: Option<Walk>,
@@ -128,7 +142,7 @@ pub struct Discovery {
 impl Discovery {
     /// A discovery with Python's defaults: a `chunk` of 512 and no `walk`.
     pub fn new(
-        rpc: Rc<dyn Rpc>,
+        rpc: Arc<dyn Rpc>,
         image: &[u8],
         base: i64,
         classes: &[&str],
@@ -145,7 +159,7 @@ impl Discovery {
     /// class built on them, under their name: an app's touch bar is of a class of its module's
     /// own, which pa3ds has no name for (spike 189).
     pub fn with(
-        rpc: Rc<dyn Rpc>,
+        rpc: Arc<dyn Rpc>,
         image: &[u8],
         base: i64,
         classes: &[&str],

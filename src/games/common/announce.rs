@@ -17,6 +17,7 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 
 use crate::core::speech::{Category, Speech};
+use crate::core::tones::{Tones, beeps};
 use crate::core::words::own;
 use crate::games::common::battle::Battler;
 use crate::games::common::dialogue::{PageShown, Shown, TextWritten};
@@ -41,7 +42,9 @@ pub struct Focus {
 /// Dialogue polls a message's first page waits for the name on its plate, where the game names its
 /// speakers: Sun builds the talk window after its first page has begun to type, and the heaps'
 /// watch finds it a look or two on, so the name came a moment after the page and 20 of sun_4.ctm's
-/// 23 pages were named (issue 4). A fifth of a second at the runtime's tick.
+/// 23 pages were named (issue 4). A fifth of a second at the runtime's tick on the field; a battle's
+/// polls came a third as often, and twelve of them held its question 0.6 s, said after the menu
+/// under it (us_battling_hau), where no plate ever shows (`Announcements`' `nameless`).
 pub const SPEAKER_POLLS: i64 = 12;
 /// Who a scene's description is said as, a speaker of pa3ds's own (ADR-0038): the message
 /// saying its name, "Narration".
@@ -58,6 +61,10 @@ pub struct Announcements {
     log: Log,
     speaker: Option<Speaker>,
     hold: bool,
+    nameless: Rc<dyn Fn() -> bool>,
+    settling: Rc<dyn Fn() -> bool>,
+    party_beeps: bool,
+    tones: Option<Rc<Tones>>,
     /// Who was named on the last page said, so a conversation names each speaker as it takes over
     /// rather than before every line.
     said_speaker: Option<String>,
@@ -84,25 +91,37 @@ pub struct Announcements {
 impl Announcements {
     /// `Announcements(speech, log)`: no speaker, and no holding for one.
     pub fn new(speech: Rc<Speech>, log: Log) -> Self {
-        Announcements::with(speech, log, None, false)
+        Announcements::with(speech, log, None, false, None, None, false, None)
     }
 
     /// `speaker` names who is showing a window's page; with `hold_for_speaker`, a first page
-    /// with no name yet waits `SPEAKER_POLLS` for one. Sun's game names its speakers a moment
+    /// with no name yet waits `SPEAKER_POLLS` for one, but while `nameless` says no page can be
+    /// named, as no battle's is: there it waits, as long, only while `settling` says what it
+    /// follows is still to be said, a gauge counting. Sun's game names its speakers a moment
     /// after the page begins; ORAS's names are pa3ds's own, from a talk object a sweep finds,
-    /// and a page there is said as it comes.
+    /// and a page there is said as it comes. `party_beeps` sounds a trainer's party in `tones`
+    /// (`party`). `nameless` and `settling` None are Python's `lambda: False`.
+    #[allow(clippy::too_many_arguments)]
     pub fn with(
         speech: Rc<Speech>,
         log: Log,
         speaker: Option<Speaker>,
         hold_for_speaker: bool,
+        nameless: Option<Rc<dyn Fn() -> bool>>,
+        settling: Option<Rc<dyn Fn() -> bool>>,
+        party_beeps: bool,
+        tones: Option<Rc<Tones>>,
     ) -> Self {
         let hold = hold_for_speaker && speaker.is_some();
         Announcements {
             speech,
             log,
+            party_beeps,
+            tones,
             speaker,
             hold,
+            nameless: nameless.unwrap_or_else(|| Rc::new(|| false)),
+            settling: settling.unwrap_or_else(|| Rc::new(|| false)),
             said_speaker: None,
             screens: 0,
             said: Vec::new(),
@@ -148,7 +167,8 @@ impl Announcements {
 
     /// The pages to say now, in order: those held for a name that has come, or that have
     /// waited `SPEAKER_POLLS`, or whose window has moved on to another page; then the new ones,
-    /// less a first page with no name yet, which is held.
+    /// less a first page with no name yet where one may come, or in a battle one put up while a
+    /// gauge is still to be said, which is held.
     fn ready(&mut self, fresh: Vec<PageShown>) -> Result<Vec<PageShown>> {
         let speaker = match &self.speaker {
             Some(speaker) if self.hold => speaker.clone(),
@@ -164,6 +184,7 @@ impl Announcements {
             if moved_on.contains(&item.window)
                 || waited >= SPEAKER_POLLS
                 || speaker(item.window)?.is_some()
+                || ((self.nameless)() && !(self.settling)())
             {
                 out.push(item);
             } else {
@@ -172,7 +193,13 @@ impl Announcements {
         }
         self.unnamed = kept;
         for item in fresh {
-            if item.index == 0 && speaker(item.window)?.is_none() {
+            let held = item.index == 0
+                && if (self.nameless)() {
+                    (self.settling)()
+                } else {
+                    speaker(item.window)?.is_none()
+                };
+            if held {
                 self.unnamed.push((0, item));
             } else {
                 out.push(item);
@@ -254,6 +281,21 @@ impl Announcements {
             ));
             self.speech.say(&side.text, Category::Battle);
             self.sides.insert(side.panel, side.clone());
+        }
+    }
+
+    /// Say how many Pokémon the trainer faced has, as their tray shows them, or sound as many
+    /// beeps with `[pa3ds.ui] trainer_party = "beeps"`; nothing for None, no tray read.
+    pub fn party(&self, count: Option<i64>) {
+        let Some(count) = count else {
+            return;
+        };
+        (self.log)(&format!("battle party: {count}"));
+        if !self.party_beeps {
+            self.speech
+                .say(&own("battle-party", &[("count", &count)]), Category::Battle);
+        } else if let Some(tones) = &self.tones {
+            beeps(tones, count);
         }
     }
 

@@ -19,3 +19,7 @@ button-Hero_04 = Menina, pele clara, cabelos loiros, olhos azuis, gorro vermelho
 button-Hero_05 = Menina, pele clara, cabelo preto, olhos cinzentos, gorro vermelho com faixa estampada branca, top amarelo
 button-Hero_06 = Menina, pele bronzeada, cabelo castanho escuro, olhos castanhos, gorro vermelho com faixa estampada branca, top amarelo
 button-Hero_07 = Menina, pele escura, cabelo preto, olhos castanhos, gorro vermelho com faixa estampada branca, top amarelo
+
+button-Btn_Bag = bolsa
+button-Btn_Run = fugir
+button-Btn_Zenryoku = Poder Z

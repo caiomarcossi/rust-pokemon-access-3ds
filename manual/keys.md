@@ -9,15 +9,32 @@ When one of them is also bound to an Azahar button, pa3ds says so as it starts.
 pa3ds lists what is on the map in categories: all, exits, interactables, obstacles, people, items,
 berries, ash, bike, riding, climbing, currents, arrows and pokémon, and while soaring, towns,
 routes, landmarks and mirage spots. A category with nothing in it is skipped. Each thing is said
-with where it is from you: "door, 1 of 3, 3 east 2 north". A thing more than two squares' height
+with where it is from you: "door, 1 of 3, 3 east 2 north"; a thing a corner away from you is said
+by the corner, "hidden item, 1 northwest", where up and left held together face it. A thing more
+than two squares' height
 above or below you says how far, in the game's units, 18 to a square: "item ball, 1 north, 90
 below"; Sun and Moon count 50 to a square, and Kukui's loft is "248 above" his lab's floor.
 North is the way up walks you: where the camera is turned, as in Parfum Palace's garden in
 X, round Prism Tower in Lumiose City or on the Battle Resort's beach, the directions turn with it.
+In Sun and Moon and the Ultra games the camera can rest at any angle, so every way is the circle
+pad's own: north is up and northeast up and right together, whichever walks you nearest the way.
+On Route 1, where up walks you well west of north, a way north is said "northeast". A thing in
+the list is said along the two of the pad's eight ways either side of it, the longer first: "old
+man, 5 northeast 1 north". `P` finds its way along those eight ways too, as wide as you are: it
+goes between things you fit between and round a person by their own shape, and each leg is how
+long to hold one key, half a square said as a whole one. Where the camera will turn as you walk,
+`P` says each leg after the first in the keys you will walk it with once you get there, as the
+game knows where its camera turns: hold the key you are told for the whole leg, and the game keeps walking you the same way
+even if the camera turns as you go. Pressed while you walk into a place where the camera turns,
+`P` says the first leg in the keys the camera is turning to; pressed while you stand and the
+camera swings, it waits up to a second for the camera to stop.
 Where the camera stays behind you and left, right and down turn you, as in X's Glittering Cave,
 things are said from the way you face, "9 ahead 8 left", and `P` says the turns, "turn left, 5
 forward". Each time the way up walks you turns a quarter, pa3ds plays a short tone: high for north,
-low for south, in your right ear for east and your left for west. A key pressed the moment you
+low for south, in your right ear for east and your left for west. In Sun and Moon it plays one for
+each eighth, northeast halfway between north's and east's, and while `P` guides you, once the
+camera has settled on another eighth with you standing still, the way is said again in the new
+keys. A key pressed the moment you
 arrive somewhere waits a fraction of a second for the game to set the place up, so it never
 counts anybody the game is about to hide.
 
@@ -35,7 +52,43 @@ Obstacles are what a move clears or crosses: bushes Cut cuts, rocks Rock Smash s
 Strength pushes and the holes they drop into, each waterfall, and the water Surf goes onto, said
 "water" at the edge nearest you. `P` to water walks you up to the nearest of its shore you can get
 to, facing it, where A starts Surf, and `Shift+P` takes you no further: onto it only where Surf or
-Waterfall is the way there. The water you are surfing on is not listed.
+Waterfall is the way there. Waterfall takes you down a waterfall as well as up it, and
+`Shift+P` says it both ways, "Waterfall 2 east". The water you are surfing on is not listed.
+
+In Sun and Moon and the Ultra games the obstacles are the rocks Tauros Charge breaks, each a
+"sturdy-looking rock", the game's words when you face one. `P` to something behind one says
+"then can't continue, requires Tauros Charge", and `Shift+P` goes through it, saying those steps
+with the ride: "Tauros Charge 3 east". Where a way round the rock is no more than five steps
+longer, `Shift+P` goes round it. A rock you break leaves the list. The rocks in the water the
+Sharpedo Jet breaks are obstacles too, "sturdy-looking rock" as well: `P` past one says
+"requires Sharpedo Jet", and `Shift+P` says all the water on that way with the jet, "Sharpedo
+Jet 10 west", as Sharpedo swims where Lapras does: call Sharpedo at the shore and jet through
+the rock. An item a broken rock drops is listed under items as "dropped item", where the rock
+stood, until you pick it up. Once you have the Zygarde Cube, the Zygarde Cells and Cores the
+game shows are listed under items too, "Zygarde Cell" and "Zygarde Core", each until you collect
+it. The boulders Machamp Shove pushes are obstacles too, each a "big
+heavy-looking boulder": `P` past one says "requires Machamp Shove". So is each patch of water Lapras Paddle rides over, "water" at the edge nearest
+you: `P` to it walks you up to the nearest of its shore you can get to, your last steps toward
+the water, so that you face it there. The water you are riding on is not listed. `P` to
+something across water says "then can't continue, requires Lapras Paddle", and `Shift+P` crosses
+it: it leads you to the shore and says the steps over the water with the ride, "1 west, Lapras
+Paddle 4 west, 3 west". At the shore face the water and interact to call Lapras, and ride on;
+riding into the far shore puts you down on it, and the way goes on on foot. `Shift+P` takes the
+water only where no way on land gets there or it saves more than five steps. A path out over the
+water, as Route 1's into Melemele Sea, is walked up to as water is, and `Shift+P` rides out to it.
+On Lapras, `P` rides you over the water and off it without naming the ride.
+
+Rough ground, the rocky ground only Mudsdale Gallop crosses, as on Route 12, is crossed the same
+way. `P` to something past it says "then can't continue, requires Mudsdale Gallop", and `Shift+P`
+leads you to its edge and says the steps over it with the ride, "1 south, Mudsdale Gallop 16
+southeast, 20 east". Call Mudsdale before that leg and ride on over the edge. On Mudsdale, `P`
+crosses rough ground too, without naming the ride. Rough ground is not listed under obstacles.
+
+On Tauros or Mudsdale, `P` gives a way the ride fits, which needs more room than you do on
+foot. Where the way goes on through somewhere too narrow for it, `P` says where to get off: "10
+northeast, 3 north, dismount, 5 north". Ride the steps before "dismount", get off where you
+stand, and walk the rest. The ride stops a step or two further from a thing than you do on
+foot, and `P` says you have arrived from there.
 
 While soaring, the mirage spots list the storm clouds where Tornadus, Thundurus and Landorus are
 met, and the dimensional rift where Dialga, Palkia and Giratina are, wherever the game puts them
@@ -52,6 +105,11 @@ In Lysandre Labs, in X and Y, the arrows list each arrow tile by the way it poin
 with where it leaves you, and the exits list each round pad as "teleporter", with where it puts
 you.
 
+In Aether Paradise, in Sun and Moon and the Ultra games, the exits list the panel at the north
+end of Lusamine's room as "teleporter" while the story has it take you on to her collection, and
+the panel there that brings you back. Walk onto it to go through. `P` leads you onto it, and
+round it on the way to anything else in the room.
+
 ## Modes
 
 The list has three **modes**, and the apostrophe steps through them. During a battle or a scene
@@ -65,7 +123,7 @@ The battle's keys work throughout.
 | `'` (apostrophe) | Next mode: list mode, direction mode, touch mode. |
 | `[` and `]` | Previous and next category. |
 | `P` | Find the way on foot to the chosen thing, and guide you along it turn by turn. Where only `Shift+P` reaches it, `P` takes you as far as the spot where a move is needed and says every move and bike the way needs, and anyone standing in it: "then can't continue, requires Acro Bike and Surf, Team Magma Grunt in the way". |
-| `Shift+P` | The same, but also using Surf, Cut, Rock Smash, Strength, Waterfall and the bikes. It pushes a big boulder only where there is no way round it, and rides a bike over a bumpy slope, onto a rail or up a slope only where no way without one goes. |
+| `Shift+P` | The same, but also using Surf, Cut, Rock Smash, Strength, Waterfall and the bikes, and in Sun and Moon Tauros Charge, Machamp Shove, Lapras Paddle, Sharpedo Jet and Mudsdale Gallop. It pushes a big boulder only where there is no way round it, and rides a bike over a bumpy slope, onto a rail or up a slope only where no way without one goes. |
 | `Alt+P` | Stop guiding. |
 | `Ctrl+P` | Leave out of the list everything `Shift+P` finds no way to from where you stand, or put it back. Everything is listed each time pa3ds starts. |
 | `,` and `.` (comma and period) | Previous and next way to the chosen thing, where there is more than one, such as which way to push a big boulder. |
@@ -182,7 +240,37 @@ points before the clock runs out. Touch mode offers each goal:
   regimen's full points. Below about 3 of 5 a shot uses none and scores far less (against
   Wailmer, 3 points to 21), so shooting steadily scores more than tapping as fast as you can.
 
+## The Poké Finder
+
+In Sun and Moon, while the Poké Finder's camera is up, these keys are its own, in every mode. The
+map's other keys still work, but answer about the field around you.
+
+| Key | What it does |
+|---|---|
+| `J` and `L` | Previous and next Pokémon, of the two a photo spot can have. |
+| `K` | The chosen Pokémon again: how many degrees to turn the camera left or right to it, then up or down, "Gengar 40 left 30 down", or "Gengar on the crosshair". It says a Pokémon out of view too. |
+| `P` | Say the chosen Pokémon as `K` does, then beep where it is from the crosshair, a beep every half second, until the Finder closes. The beeps are in the ear you turn toward, and higher the further up you need to look, lower the further down. On the crosshair they are in the middle and come ten times a second: take the photo then. Near the crosshair a small turn changes the beeps more than one far from it. As pa3ds ships, the beeps start by themselves for the first Pokémon as the camera comes up; the `feedback` setting changes that ([Settings](settings.md)). |
+| `Alt+P` | Stop the beeps. |
+| `C` | Which way the camera looks: its compass bearing in degrees, 0 north and 90 east, turned as the map's compass is, and how far up or down it looks: "facing 135 looking down 20". |
+
+Each photo spot's camera turns only so far, some all the way round and some less than a quarter.
+Where it stops before the beeps come to the middle, the Pokémon is past where it turns: wait for
+it to move, or turn the other way round.
+
 ## Finding the way
+
+**While `P` looks.** A long way can take `P` a moment: in Sun and Moon most ways come in well
+under a second, now and then one across a large town takes a second or two, and finding there is
+no way at all can take a few seconds. The game's text, menus and keys go on being read meanwhile. After half a second pa3ds
+plays a pair of tones, the second higher, and again every 0.6 seconds until `P` speaks, as loud as
+`tones`; it plays them too while `P` waits for the camera to stop, and while a key waits for what
+`Ctrl+P` leaves out or the ways a big boulder can be pushed. Finding the way again as you step off
+it makes no sound. Press `P` again and it starts afresh from where you stand. After 10 seconds it
+gives up: "no path found in time". With `search_in_background` off pa3ds answers no key while `P`
+looks, and gives up after 10 seconds just the same.
+
+**What `Ctrl+P` leaves out** is worked out again once you have moved a step, and kept while you
+stand still: someone walking out of your way changes nothing until you move.
 
 **Off the way.** Step off the way `P` is guiding you along and it finds the way again from where
 you are. Not while the game has you, in a scene, a talk or a menu: a scene that walks you
@@ -202,6 +290,19 @@ only through another quarter, the list holds all four quarters whichever you sta
 in another quarter says which after the way to it: "item ball, 12 west 30 north, Safari Zone
 Northwest". `P` keeps leading you to it from one quarter into the next. Of two ways as short, `P`
 takes the one through fewer parts.
+
+In Sun and Moon and the Ultra games the game names the parts itself, and its sign shows the name
+each time you cross: Route 1's Hau'oli Outskirts, Hau'oli City's Beachfront, Shopping District and
+Marina, and Malie City's Outer Cape. Outdoors, each part of a map has a list of its own. Who and
+what stands in the next part is left out, and the way over the line into it is one exit, "path to
+Hau'oli City Marina", where `P` takes you to the nearest point you can reach. A step of a way that
+crosses into another part says so, "5 north into Route 1 Hau'oli Outskirts", and `P` keeps leading
+you to a thing in your part even where the way steps over the line and back. So do the trails
+whose parts you walk between: Brooklet Hill's two halves, with "path" between them, and Memorial
+Hill and Akala Outskirts. A way into a cave's or trail's part names it as well, "path to Brooklet
+Hill Totem's Den", "path to Mahalo Trail Plank Bridge": the Totem's Dens of Verdant Cavern, Wela
+Volcano Park and Brooklet Hill, Verdant Cavern's Trial Site, Ten Carat Hill's Farthest Hollow and
+the Thrifty Megamart's Abandoned Site too.
 
 **Lining up.** The circle pad can leave you between two squares, and the game then refuses some
 steps past the corner of a wall. Where that would stop you, `P` first says which way to step,
@@ -228,9 +329,11 @@ Berries grow in, by what grows there: "soft soil" with nothing planted, then "pl
 front while its soil needs water, "dry berry sprout", and once a tree has Berries to pick, its
 Berry, "harvestable Nanab Berry tree".
 
-**Ice.** In Shoal Cave at low tide you slide across the ice until a wall or the floor stops you.
-`P` says each slide as one step of the way, "slide 4 north": step that way once and let it carry
-you.
+**Ice.** In Shoal Cave at low tide, and in Frost Cavern in X and Y, you slide across the ice until
+a wall or the floor stops you. `P` says each slide as one step of the way, "slide 4 north": step
+that way once and let it carry you. In Frost Cavern you can also slide diagonally, which `P` says
+as "slide 6 northwest": press two arrows of the D-pad together, here up and left. There `P` picks
+the way with the fewest slides, not the fewest squares.
 
 **The Acro Bike.** On Route 119 and in the Safari Zone the Acro Bike rides along narrow rails, and
 the bike category lists each end of one. Ride onto a rail in line with it from its end. `P` says a
@@ -248,16 +351,24 @@ also walk, a way along the pit's floor goes round them.
 **Riding Rhyhorn and Mamoswine.** In X and Y, only a Rhyhorn crosses Route 9's spiky ground, and
 only a Mamoswine Route 17's deep snow. The riding category lists each patch of flat ground, where
 you get on by facing the Pokémon and pressing A, and get off with B. `P` walks you to it,
-"Mamoswine 1 east", across and off again, "get off 3 north". The Pokémon is wider than you, and
+"Mamoswine 1 east", across and off again, "dismount 3 north". The Pokémon is wider than you, and
 `P` keeps it clear of the walls. Rocks are obstacles: riding, face one and press A to smash it,
 which `P` says as "smash 1 east" where the Pokémon reaches it.
+
+**Riding Skiddo.** On Route 12, in X and Y, a Skiddo jumps the ledges of its pasture both
+ways, up as well as down, which you cannot on foot. Walk into one to get on, and press B to
+get off: you are put beside it, and it stays where you left it, in your way if it stands in
+a gap. The one you ride is not in the list until you get off. `P` walks you to one, "Skiddo 1 north", rides it over the ledges, a jump counted
+with the squares before and after it, and says "dismount" where the rest of the way is on
+foot, with the Skiddo left clear of it.
 
 **Climbing walls.** In Cyllage Gym, in X and Y, the rock walls are climbed from the blue spots at
 their foot. The climbing category lists the blue spots and each wall ledge, where you step off a
 wall sideways. `P` climbs them: "climb 3 up, 6 east" is up the wall three handholds, then six east
 along it, and "climb 3 down" is back down to the floor. Some walls are slid down instead: step onto
 the top and the game carries you to the floor below, which `P` says as "slide 5 south". A slide
-only goes down, so `P` takes the way round to go back up.
+only goes down, so `P` takes the way round to go back up. Outside the Gym, short drops in the snow
+and rock work the same way: walk onto the edge and you hop down past it, "slide 2 west".
 
 **Grind rails.** In Shalour Gym, in X and Y, you skate along the rails on roller skates. `P` says
 the way to a rail's end, then the ride as one step of the way, "3 east, grind the rail 17 east":
@@ -305,6 +416,41 @@ Each teleporter has a partner where it puts you, which sends you back once you s
 on again. Anything you can reach only through one is "past a teleporter", and `P` leads you
 there, saying the way as far as the first teleporter and how many more.
 
+**Fences you cross with A.** In Sun and Moon and the Ultra games, the Trainers' School's fence
+and several in Hau'oli City are crossed by facing them and pressing A, and the game puts you on
+the other side. `P` takes one as a step of the way, "4 north, 3 west, through the fence, 4
+south": walk to where it says, press A, and the way goes on from where you land. Where you come
+along the fence, it tells you which way to face first, "7 south, face west, through the fence".
+Two of Hau'oli City's have wet paint and let nobody through until later in the story: until the
+game opens them, `P` goes round them. The list calls the school's "fence" and Hau'oli City's
+"object"; name one with `Shift+K` and `P` says your name.
+
+Verdant Cavern has a tunnel crossed the same way, from the top of the ramp on its east side
+onto a ledge, and back. It is the only way to the den on the terrace under that ledge: from
+the ledge you jump down to it. Each end is a "tunnel" in the list, and `P` says "8 north,
+through the tunnel": walk there and press A facing it.
+
+Wela Volcano Park's parts are joined by paths that put you in another part of the park, not
+another place. `P` takes one as a step too, "6 north, 4 west, face north, through the path, 3
+west": walk into it, no A needed, and the way goes on from where you come out.
+
+Po Town has gaps you crawl through with A, and the barriers across its main street leave no
+other way north. Each gap is one thing in the list for both its sides, and `P`
+takes it as a step, "1 north, through the hedge, 3 east": walk to where it says, press A facing
+it, and the way goes on from the other side. The gap at the town's southwest is "hedge"; the
+others are "gap" until someone has seen what they are in.
+
+**Doors you open with A.** In Sun and Moon and the Ultra games a door does not open when you
+walk into it: you face it and press A, as you would talk to someone. `P` leads you to the spot
+before the door, the last step towards it, and its way ends "then interact", as in "4 north, 2
+east, then interact". Arriving, it says where the door is from you, such as "Pokémon Center, 2
+north, then interact": press A. If nothing happens you have turned away from it: push the way
+it says and press A again. Already near the door and in front of it, within about two steps,
+`P` sends you nowhere and says only which way to face it, "Pokémon Center, northwest, then
+interact": tap that way and press A. A hole you crawl through, such as Melemele Meadow's into Seaward Cave, is
+entered the same way and is a "gap" in the list; so is a ladder, "stairs up" at its foot and
+"stairs down" at its top, as in Professor Kukui's lab.
+
 **Ramps.** In the Tower of Mastery, in X and Y, a ramp winds up round the tower twice, past the
 stairs on each landing to the top. `P` says each stretch of it as one step of the way, "8 west,
 up the ramp 22 east": hold that key and the ramp carries you round its curve to the next
@@ -314,7 +460,7 @@ landing. The way to someone on the ground goes back down it first, "down the ram
 Hold the way for a moment to push one a square. Push one into a hole and both leave the list.
 
 **Diagonal steps.** In Santalune Gym, in X and Y, `P` says a step along a diagonal thread of the
-web as "1 north-east": tilt the circle pad that way, or hold both keys.
+web as "1 northeast": tilt the circle pad that way, or hold both keys.
 
 ## Naming things
 
@@ -337,8 +483,10 @@ the map, and `Shift+J` names them. What the Rotom Dex says is said as Rotom's.
 People and things drawn alike, such as every Youngster or every big boulder, share a name
 unless you tick **Only this one**, a Tab away from the name and ticked as the box opens. A name
 given to one alone stays with them wherever they walk or are pushed. Your names always win over
-pa3ds's. They are saved in `user\names\<language>\`, a file for each game: to share them, send
-the file.
+pa3ds's. They are saved in `user\names\<language>\`, a file for each pair of games, so a name
+you give in X is said in Y too, and one given in Sun is said in Moon: to share them, send the
+file. If you named things before, each game in a file of its own, pa3ds joins the two into one
+when it starts and keeps the old files in `merged\` beside it.
 
 ## Changing keys
 
@@ -363,6 +511,7 @@ front of its line: a line you delete is put back the next time pa3ds starts.
 - `[pa3ds.pss.trade]` and `[pa3ds.pss.colosseum]` hold the keys of a trade with another player
   and of choosing your team before a battle with one, taken only while each is up, and
   `[pa3ds.pss.battle]` the keys of a battle's timers, taken in every battle.
+- `[pa3ds.finder]` holds the Poké Finder's keys, taken only while its camera is up.
 - `[azahar]` rebinds Azahar's own buttons, and `[azahar.circle_pad]` and `[azahar.c_stick]` its
   two sticks. Changes apply the next time pa3ds starts with Azahar closed.
 

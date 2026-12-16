@@ -12,15 +12,17 @@
 //! Meowth's `0x77` `pm0052`.
 //!
 //! **Signs and things** say what their zone's script shows first (`script`): a sign a line of story
-//! file 21, its first line its name, "Trainer Tips", "Route 1"; anything else read by facing it a
-//! line of its zone's own story file, its first sentence its name, "It's a Wii U!".
+//! file 21 (Ultra Sun's 23, `sm.VersionLayout`), its first line its name, "Trainer Tips", "Route
+//! 1"; anything else read by facing it a line of its zone's own story file, its first sentence its
+//! name, "It's a Wii U!".
 //!
-//! **Doors** in from outdoors are named for what the **Town Map** (file 0, `sm.VersionLayout`)
-//! lists, records of 0x2c bytes:
+//! **Doors** in from outdoors, or from a cave's kind of ground, are named for what the **Town Map**
+//! (file 0, `sm.VersionLayout`) lists, records of 0x2c bytes:
 //!
 //! ```text
 //! +0x00 u32 the island    +0x04 u32 the zone (0xffff none)    +0x08 u32 how it is marked: 0 a
-//! Pokémon Center on the map, 0x0b a facility of the town, 3 a place to fly to
+//! Pokémon Center on the map, 0x0b a facility of the town (0x11 in Ultra Sun), 3 a place to
+//! fly to
 //! +0x0c u32 x, +0x10 u32 z, where the map marks it, in the world's units, or both 0
 //! +0x24 u16 its line of system text file 100: "Pokémon Center", "Apparel Shop", "Salon"
 //! ```
@@ -31,11 +33,15 @@
 //! 1. A **marked** facility is the door into a building of its town nearest its mark, where that
 //!    door is within `AT` cells (a Pokémon Center's mark is its door's place to the unit, 12 of 16)
 //!    or within `MARKED` cells with no other nearly as near (`APART`): the Hau'oli shops' marks are
-//!    1.2 to 3.9 cells from their doors.
+//!    1.2 to 3.9 cells from their doors. A building walked into where no door is counts, an
+//!    opening into a room (`into_building`), and a facility of no zone is one of its island's:
+//!    Hau'oli City's Shopping Mall is both, its mark 1.3 cells from an entrance eight cells wide.
 //! 2. A **kind** of building, its zone's music (`ROW_MUSIC`), behind doors in two towns or more, is
 //!    the one facility every one of those towns lists that a kind in more towns has not taken, and
 //!    the one its marked doors were, where any were: X's rule (spike 86). 14 is every Pokémon
-//!    Center, 25 the Apparel Shops, 24 the Salons and 22 the Malasada Shops.
+//!    Center, 25 the Apparel Shops, 24 the Salons and 22 the Malasada Shops. A place that lists no
+//!    facility is left out: Mount Hokulani's Center is listed under Route 10's zone, and Mount
+//!    Lanakila's under no zone of its own.
 //! 3. A **plate**, a building's sign (`PLATE`), names the door nearest it within `NEAR` cells with
 //!    no other nearly as near, by its first line, unless that line is a place's name: "Ferry
 //!    Terminal", "Malie Library". A plate of one line says no more than its door's name, a **door
@@ -48,9 +54,10 @@
 //! - ADR-0008: the game's words come out of the player's own ROM, in their language.
 //! - ADR-0023: the game's own word comes behind the player's names and ahead of the shipped.
 
-use std::cell::RefCell;
+use crate::core::SyncRefCell;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -63,10 +70,11 @@ use crate::games::common::field::things::{
 use crate::games::common::garc::{garc_files, garc_spans, message_lines, plain};
 use crate::games::common::species_tags::{model_tags, tagged_species_with};
 use crate::games::common::text::{Token, tokens};
-use crate::games::sm::field::{CELL, place_of};
-use crate::games::sm::text::TEXT_ARCHIVES;
-use crate::games::sm::zones::{self as sm_zones, Record, SunZones};
-use crate::games::sm::{layout_of, script};
+use crate::games::sm::field::reader::{CELL, place_of};
+use crate::games::sm::field::zones::{self as sm_zones, Record, SunZones};
+use crate::games::sm::layout_of;
+use crate::games::sm::rom::script;
+use crate::games::sm::rom::text::TEXT_ARCHIVES;
 use crate::py::{self, Error, Kind, Result};
 
 /// The story text, a language an archive beside its system text's: `a/0/4/2` English.
@@ -90,6 +98,20 @@ pub const TRAINER_CLASS: i64 = 0x00;
 pub const CLASS_MODEL: i64 = 0x08;
 /// System text file 55, the species' names by national number.
 pub const SPECIES: i64 = 55;
+/// System text file 82, the rides' names, a line a ride: "Tauros Charge", "Stoutland Search",
+/// "Machamp Shove", "Mudsdale Gallop", "Lapras Paddle" and "Sharpedo Jet" at lines 0, 2, 3, 5, 6
+/// and 7.
+pub const RIDES: i64 = 82;
+/// The line of `RIDES` that names the ride breaking a rock on land (`zones.ROCKS`).
+pub const TAUROS_CHARGE: i64 = 0;
+/// The line of `RIDES` that names the ride pushing a boulder (`zones.BOULDERS`).
+pub const MACHAMP_SHOVE: i64 = 3;
+/// The line of `RIDES` that names the ride over rough ground (`walls.ROUGH`).
+pub const MUDSDALE_GALLOP: i64 = 5;
+/// The line of `RIDES` that names the ride over water (`walls.WATER`).
+pub const LAPRAS_PADDLE: i64 = 6;
+/// The line of `RIDES` that names the ride breaking a rock in the water (`zones.WATER_ROCKS`).
+pub const SHARPEDO_JET: i64 = 7;
 /// The Pokémon's battle models, nine files a model (`tagged_species`).
 pub const BATTLE_MODELS: &str = "a/0/9/4";
 pub const BATTLE_MODEL_FILES: i64 = 9;
@@ -104,14 +126,16 @@ pub const TOWN_MAP_RECORD: i64 = 0x2C;
 pub const TOWN_MAP_LINE: i64 = 0x24;
 pub const MARKED_CENTER: i64 = 0x00;
 pub const MARKED_FACILITY: i64 = 0x0B;
+/// How a facility of a town is marked: 0x0b in Sun, 79 records, and 0x11 in Ultra Sun, 88, the
+/// same seven of them placed on the map in each. Neither game holds the other's mark (spike 331).
+/// Python's is a `frozenset`, only tested.
+pub const FACILITY_MARKS: [i64; 2] = [MARKED_FACILITY, 0x11];
 pub const NO_ZONE: i64 = 0xFFFF;
 /// A zone-table row's +0x00 u16, the music the zone plays: shops of one kind share theirs, and a
 /// town's plain houses play the town's.
 pub const ROW_MUSIC: i64 = 0x00;
 /// A zone-table row's +0x0c u16, the zone's own file of story text.
 pub const ROW_STORY: i64 = 0x0C;
-/// An area's file of zone scripts, 'ZS', counted from its events (`zones.AREA_FILES`).
-pub const SCRIPTS: i64 = 7;
 /// A sign's kind (`zones.THING_KIND`) for a building's or a place's sign, beside a route's, a
 /// town's, a direction sign and the others (`zones.SIGNS`).
 pub const PLATE: i64 = 0x12;
@@ -173,6 +197,10 @@ pub struct SunGameText {
     pub system: Option<StoryText>,
     /// The species' names by national number (`SPECIES`).
     pub species: Vec<String>,
+    /// The rides' names by their line (`RIDES`).
+    pub rides: Vec<String>,
+    /// The trainers' own names by their trainer's number (`TRAINER_NAMES`): Hau is 6.
+    pub trainer_names: Vec<String>,
 }
 
 impl SunGameText {
@@ -180,6 +208,25 @@ impl SunGameText {
     pub fn species_name(&self, number: i64) -> Option<String> {
         if 0 < number && number < self.species.len() as i64 {
             Some(self.species[number as usize].clone()).filter(|name| !name.is_empty())
+        } else {
+            None
+        }
+    }
+
+    /// What the game calls a trainer, by their number, or None for none: a scene's
+    /// `TRAINER`.
+    pub fn trainer_name(&self, number: i64) -> Option<String> {
+        if 0 <= number && number < self.trainer_names.len() as i64 {
+            Some(self.trainer_names[number as usize].clone()).filter(|name| !name.is_empty())
+        } else {
+            None
+        }
+    }
+
+    /// What the game calls a ride, by its line of `RIDES`, or None for none.
+    pub fn ride(&self, line: i64) -> Option<String> {
+        if 0 <= line && line < self.rides.len() as i64 {
+            Some(self.rides[line as usize].clone()).filter(|name| !name.is_empty())
         } else {
             None
         }
@@ -221,41 +268,30 @@ impl SunGameText {
     /// Every name, out of the ROM in `language`. A RomError where Sun has no text in it or a
     /// table is not what Sun has.
     pub fn load(rom: &Rom, language: &str, zones: &SunZones) -> Result<SunGameText> {
-        let system = TEXT_ARCHIVES
-            .iter()
-            .find(|(known, _)| *known == language)
-            .map(|&(_, archive)| archive);
-        let story = story_archives().get(language).cloned();
-        let (Some(system), Some(story)) = (system, story) else {
+        let Some(story) = story_archives().get(language).cloned() else {
             return Err(Error::new(
                 Kind::RomError,
                 format!("Sun has no text in {}", py::repr(language)),
             ));
         };
-        let texts = garc_files(&rom.read(system)?)?;
         let stories = garc_files(&rom.read(&story)?)?;
         let layout = layout_of(rom.title_id);
-        let mut read: Vec<Vec<String>> = Vec::new();
-        for number in [FACILITIES, TRAINER_NAMES, TRAINER_CLASSES, SPECIES] {
-            let found = match texts.get(layout.system(number) as usize) {
-                None => Err(Error::index("list index out of range")),
-                Some(blob) => lines(blob),
-            };
-            match found {
-                Ok(found) => read.push(found),
-                Err(error) if error.is(Kind::IndexError) => {
-                    return Err(Error::new(
-                        Kind::RomError,
-                        format!("{system} has too few files"),
-                    ));
-                }
-                Err(error) => return Err(error),
-            }
+        let mut tables: Vec<Vec<String>> =
+            [FACILITIES, TRAINER_NAMES, TRAINER_CLASSES, SPECIES, RIDES]
+                .iter()
+                .map(|&number| zones.text.lines(number).to_vec())
+                .collect();
+        if !tables.iter().all(|table| !table.is_empty()) {
+            return Err(Error::new(
+                Kind::RomError,
+                "the system text has too few files",
+            ));
         }
-        let species = read.pop().expect("four files read");
-        let classes = read.pop().expect("four files read");
-        let names = read.pop().expect("four files read");
-        let facilities = read.pop().expect("four files read");
+        let rides = tables.pop().expect("five files read");
+        let species = tables.pop().expect("five files read");
+        let classes = tables.pop().expect("five files read");
+        let names = tables.pop().expect("five files read");
+        let facilities = tables.pop().expect("five files read");
         let trainers: Vec<i64> = garc_files(&rom.read(layout.trainers)?)?
             .iter()
             .map(|data| {
@@ -278,7 +314,7 @@ impl SunGameText {
                 format!("{} is empty", layout.town_map),
             ));
         };
-        let mut text = Story::new(stories, zones);
+        let mut text = Story::new(Arc::new(stories), zones);
         let (mut sprites, own_names) = people(zones, &trainers, &classes, &names, &models);
         sprites.extend(pokemon(rom, &species)?);
         let (signs, things) = signs_and_things(rom, zones, &mut text)?;
@@ -294,8 +330,10 @@ impl SunGameText {
             places,
             door_signs,
             text: Some(text.text),
-            system: Some(Story::new(texts, zones).text),
+            system: Some(Story::new(zones.text.archive.clone(), zones).text),
             species,
+            rides,
+            trainer_names: names,
         })
     }
 }
@@ -312,8 +350,9 @@ pub(crate) struct Sign {
 /// loading as the Python keeps its `_Story`, whose zones it never asks of again.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StoryText {
-    files: Vec<Vec<u8>>,
-    read: RefCell<HashMap<i64, Vec<Vec<u8>>>>,
+    /// Python's `Sequence[bytes]`: the system text's are its archive's own (`SunText.archive`).
+    files: Arc<Vec<Vec<u8>>>,
+    read: SyncRefCell<HashMap<i64, Vec<Vec<u8>>>>,
 }
 
 impl StoryText {
@@ -348,11 +387,11 @@ struct Story<'a> {
 }
 
 impl<'a> Story<'a> {
-    fn new(files: Vec<Vec<u8>>, zones: &'a SunZones) -> Self {
+    fn new(files: Arc<Vec<Vec<u8>>>, zones: &'a SunZones) -> Self {
         Story {
             text: StoryText {
                 files,
-                read: RefCell::new(HashMap::new()),
+                read: SyncRefCell::new(HashMap::new()),
             },
             zones,
         }
@@ -370,10 +409,10 @@ impl<'a> Story<'a> {
     /// A line of a zone's own story file, or None where it holds a value the game fills in,
     /// a name or a number, which the words alone leave a gap for: "'s House", "の いえ".
     fn of_zone(&mut self, zone: Option<i64>, index: Option<i64>) -> Result<Option<String>> {
-        let Some(zone) = zone.filter(|&zone| 0 <= zone && zone < self.zones.zones()) else {
+        let number = zone.and_then(|zone| self.zones.row(zone, ROW_STORY, 2));
+        let Some(number) = number else {
             return Ok(None);
         };
-        let number = u16(&self.zones.rows, zone * sm_zones::ZONE_ROW + ROW_STORY)?;
         let Some(raw) = self.raw(number, index)? else {
             return Ok(None);
         };
@@ -392,13 +431,6 @@ impl<'a> Story<'a> {
         let said = plain(&raw);
         Ok(if said.is_empty() { None } else { Some(said) })
     }
-}
-
-fn lines(blob: &[u8]) -> Result<Vec<String>> {
-    Ok(message_lines(blob)?
-        .iter()
-        .map(|line| plain(line))
-        .collect())
 }
 
 /// Model -> the kind of trainer it is, and (zone, record) -> each trainer record's own.
@@ -588,18 +620,14 @@ fn signs_and_things(
     zones: &SunZones,
     text: &mut Story,
 ) -> Result<(Vec<Sign>, IndexMap<Slot, String>)> {
-    let (start, spans) = garc_spans(rom, sm_zones::EVENTS)?;
+    let files = sm_zones::AreaFiles::of(rom)?;
     let signs_file = layout_of(rom.title_id).sign_text;
     let mut signs: Vec<Sign> = Vec::new();
     let mut things: IndexMap<Slot, String> = IndexMap::new();
     for (&number, area) in &zones.areas {
-        let at = number * sm_zones::AREA_FILES + SCRIPTS;
-        if at >= spans.len() as i64 {
+        let Some(packed) = files.read(number, sm_zones::SCRIPTS)? else {
             continue;
-        }
-        let (begin, end) = spans[at as usize];
-        let packed =
-            sm_zones::unpacked(&rom.read_part(sm_zones::EVENTS, start + begin, end - begin)?)?;
+        };
         let zone_scripts = script::scripts(&packed)?;
         for (part, records) in area.things.iter().enumerate() {
             let found = zone_scripts.get(part).and_then(Option::as_ref);
@@ -775,9 +803,11 @@ pub(crate) fn doors(
     }
     let mut listed: HashMap<Option<i64>, HashSet<i64>> = HashMap::new();
     let mut marks: Vec<(i64, i64, i64, i64, i64)> = Vec::new();
+    let mut islands: HashMap<Option<i64>, i64> = HashMap::new();
+    let mut loose: Vec<(i64, i64, i64, i64)> = Vec::new();
     let records = (town_map.len() as i64 - TOWN_MAP_RECORD + 1).max(0);
     for at in (0..records).step_by(TOWN_MAP_RECORD as usize) {
-        let (_island, zone, marked, x, z) = (
+        let (island, zone, marked, x, z) = (
             u32(town_map, at)?,
             u32(town_map, at + 4)?,
             u32(town_map, at + 8)?,
@@ -786,11 +816,18 @@ pub(crate) fn doors(
         );
         let line = u16(town_map, at + TOWN_MAP_LINE)?;
         let zone = zone & 0xFFFF;
-        if !(marked == MARKED_CENTER || marked == MARKED_FACILITY)
-            || zone == NO_ZONE
-            || zone >= zones.zones()
+        if zone < zones.zones() {
+            islands.insert(zones.place_index(zone)?, island);
+        }
+        if (marked != MARKED_CENTER && !FACILITY_MARKS.contains(&marked))
             || !facility(facilities, line)
         {
+            continue;
+        }
+        if zone == NO_ZONE && (x != 0 || z != 0) {
+            loose.push((line, island, x, z));
+        }
+        if zone >= zones.zones() {
             continue;
         }
         listed
@@ -814,7 +851,22 @@ pub(crate) fn doors(
             named.entry(door.slot()?).or_insert(line);
         }
     }
+    // A facility of no zone is in a town of its island, whichever its mark is at.
+    for &(line, island, x, z) in &loose {
+        let mut here: Vec<&Door> = Vec::new();
+        for door in &doors {
+            if islands.get(&town[&door.slot()?]) == Some(&island) {
+                here.push(door);
+            }
+        }
+        for door in nearest(&here, x as f64, z as f64, MARKED) {
+            named.entry(door.slot()?).or_insert(line);
+        }
+    }
     // X's rule: a kind behind doors in two towns or more is the facility every one of them lists.
+    // A place that lists none says nothing of it: Mount Hokulani's and Mount Lanakila's Pokémon
+    // Centers are listed under Route 10's zone and under no zone of their own
+    // (sun/mislabeled_pokemon_center).
     let mut towns: IndexMap<i64, HashSet<Option<i64>>> = IndexMap::new();
     for door in &doors {
         let slot = door.slot()?;
@@ -829,14 +881,13 @@ pub(crate) fn doors(
         a < b
     });
     for kind in kinds {
-        if towns[&kind].len() < 2 {
-            continue;
-        }
-        let empty: HashSet<i64> = HashSet::new();
         let lists: Vec<&HashSet<i64>> = towns[&kind]
             .iter()
-            .map(|place| listed.get(place).unwrap_or(&empty))
+            .filter_map(|place| listed.get(place).filter(|lines| !lines.is_empty()))
             .collect();
+        if lists.len() < 2 {
+            continue;
+        }
         let mut common: HashSet<i64> = lists[0]
             .iter()
             .copied()
@@ -875,18 +926,12 @@ pub(crate) fn doors(
         out.insert(slot, said.clone());
     }
     // Plates name what the Town Map leaves.
-    let place_names: HashSet<&str> = zones
-        .places
-        .files
-        .get(&sm_zones::PLACE_NAMES)
-        .map(|lines| {
-            lines
-                .iter()
-                .map(String::as_str)
-                .filter(|said| !said.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let place_lines = zones.text.lines(sm_zones::PLACE_NAMES);
+    let place_names: HashSet<&str> = place_lines
+        .iter()
+        .map(String::as_str)
+        .filter(|said| !said.is_empty())
+        .collect();
     let mut door_signs: HashSet<Slot> = HashSet::new();
     for sign in signs {
         let lines: Vec<&str> = sign
@@ -919,18 +964,32 @@ pub(crate) fn doors(
     Ok((out, door_signs))
 }
 
+/// Whether the warp leads from outdoors into a building: a door, or an opening into a room,
+/// walked into where no door is, as Hau'oli City's Shopping Mall's is, 6 in Sun and 7 in Ultra
+/// Sun. An opening into a cave is its mouth, where a door into one is counted. A door into a
+/// room from ground the zone table counts as a cave's (`zones.ENCLOSED`) counts as from
+/// outdoors: Mount Hokulani's and Mount Lanakila's Pokémon Centers stand on such ground, and so
+/// do Paniola Ranch's Nursery and Blush Mountain's power plant.
 fn into_building(zones: &SunZones, record: &Record) -> Result<bool> {
     let (Some(zone), Some(leads_to)) = (record.zone, record.leads_to) else {
         return Ok(false);
     };
-    Ok(record.kind == sm_zones::WARP_DOOR && zones.outdoors(zone)? && !zones.outdoors(leads_to)?)
+    if record.kind == sm_zones::WARP_OPENING {
+        return Ok(zones.outdoors(zone)? && zones.zone_kind(leads_to)? == Some(sm_zones::INDOORS));
+    }
+    if record.kind != sm_zones::WARP_DOOR {
+        return Ok(false);
+    }
+    if zones.outdoors(zone)? {
+        return Ok(!zones.outdoors(leads_to)?);
+    }
+    Ok(zones.zone_kind(zone)? == Some(sm_zones::ENCLOSED)
+        && zones.zone_kind(leads_to)? == Some(sm_zones::INDOORS))
 }
 
 fn music(zones: &SunZones, zone: Option<i64>) -> Result<i64> {
-    let Some(zone) = zone.filter(|&zone| 0 <= zone && zone < zones.zones()) else {
-        return Ok(-1);
-    };
-    u16(&zones.rows, zone * sm_zones::ZONE_ROW + ROW_MUSIC)
+    let music = zone.and_then(|zone| zones.row(zone, ROW_MUSIC, 2));
+    Ok(music.unwrap_or(-1))
 }
 
 /// Whether a line of file 100 is a facility's name: one line of words, not a description.

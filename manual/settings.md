@@ -19,14 +19,14 @@ pa3ds now for them to take effect; otherwise they take effect the next time pa3d
 | `azahar_folder` | `""` | The folder of a portable Azahar. Empty, pa3ds uses the open Azahar's folder or its own where either is a portable Azahar. pa3ds fills it in when you choose the folder it asks for. |
 | `hide_window` | `true` | Hide the window a double-clicked pa3ds opens while Azahar is open, so it is not in Alt+Tab. `false` keeps it in sight, for OBS to record pa3ds's sounds through it. |
 | **`[pa3ds.ui]`** | | |
-| `pauses` | `false` | Pause between pieces of screen text said together, such as a label and what follows it. |
-| `interrupt` | `false` | Cut off speech when a menu's cursor moves, instead of queueing. pa3ds's own keys always cut off speech. |
+| `pauses` | `false` | Pause between pieces of screen text said together, such as a label and what follows it, and between the two ways to something: "4 east, 1 north". |
+| `interrupt` | `false` | Cut off speech when a menu's cursor moves, and when a Pokémon comes onto the Poké Finder's crosshair, instead of queueing. pa3ds's own keys always cut off speech. |
 | `unfocused` | `false` | Keep saying what the game shows while another window is in front. |
 | `language` | `""` | The language of pa3ds's own words: `en`, `fr`, `de`, `es`, `it`, `ja`, `ko`, `pt-BR`, `zh-CN` or `zh-TW`. Empty follows your save. See [Languages](languages.md). |
 | `descriptions` | `true` | Describe the scenes the game shows without words, and Tile Puzzle's picture, said as "Narration:". |
 | `trainer_party` | `"text"` | As a trainer's battle opens, after "You are challenged by", how many Pokémon they have, from the balls the game shows: `"text"` says "2 Pokémon", `"beeps"` plays a beep for each, as loud as `tones`, and `"off"` neither. |
 | **`[pa3ds.audio]`** | | How loud pa3ds's own sounds are, beside the game's. Each follows Azahar's volume: 1 as loud as the game, 0.5 half as loud, 1.5 louder, 0 none. |
-| `tones` | `1.0` | The short tone as the map's cursor or touch mode moves: higher the further up, panned the further right. Also the tone as the way up walks you turns. |
+| `tones` | `1.0` | The short tone as the map's cursor or touch mode moves: higher the further up, panned the further right. Also the tone as the way up walks you turns, and the pair of tones while `P` looks for a way or a key waits on pa3ds. |
 | `footsteps` | `1.0` | pa3ds's footsteps, where the game plays none. |
 | `ticks` | `0.0` | A short tone at each second of a game's clock, as in Pokémon-Amie's games, the time to choose your team before a battle with another player, and the battle's Command Time. The clock is said each half minute and in its last seconds either way. Off as it ships. |
 | `feedback_sounds` | `1.0` | The game's own short sounds for what a key has done: the PC Box's sounds for picking up and putting down a Pokémon, as touch mode picks up a drag and lets go, and the game's error sound for a key with nothing to do, as a berry Berry Picker's round does not have; and Head It's cue. At 0, pa3ds says them instead: "holding", "let go on" and what was wrong, and plays no cue. It was called `drag_sounds` before. |
@@ -38,6 +38,7 @@ pa3ds now for them to take effect; otherwise they take effect the next time pa3d
 | `track_boulders` | `false` | Say how far a big boulder has moved from where it started, so you know which you have pushed. Off by default, since the game never shows where a boulder started. |
 | `hide_door_signs` | `true` | Leave a sign out of the list when all it says is the name of the door beside it. |
 | `sort_by_distance` | `true` | List mode's list nearest first. `false` keeps each thing in one place in the list as you walk, so you can tell by its place which house you have been in. Direction mode is nearest first either way. |
+| `search_in_background` | `true` | While `P` looks for a long way, go on reading the game's text, menus and keys, with a pair of tones until it answers. `false` has pa3ds wait in silence, answering no key, until `P` has found the way, which can find it sooner. Either way `P` gives up after 10 seconds: "no path found in time". |
 | `show_y` | `false` | `C` and `Shift+C` say how high as well, after x and z, in the game's units: 18 to a square, 50 in Sun and Moon. |
 | **`[pa3ds.touch]`** | | Touch mode. These were `touch_wrap`, `touch_next_row` and `drag` under `[pa3ds.navigation]`, and pa3ds carries your values over. |
 | `wrap` | `true` | Go from the last button back to the first, and from the bottom row back to the top. `false` stops at the ends, so pressing `O` a few times always ends on the bottom row. |
@@ -57,6 +58,9 @@ pa3ds now for them to take effect; otherwise they take effect the next time pa3d
 | `shot_cue` | `"sound"` | How you hear a Balloon Bot's shot being fired: `"sound"` the game's alert sound, `"speech"` the words "shot coming", or `"off"`. With `feedback_sounds` at 0, `"sound"` is said in words. |
 | `block_cue` | `"sound"` | How you hear that it's time to block or dodge: `"sound"` the game's "!" sound, `"speech"` the word "now", or `"off"`. With `feedback_sounds` at 0, `"sound"` is said in words. |
 | `block_lead` | `0.6` | How many seconds before a shot arrives `block_cue` comes. A barrier lasts under a second from when you press L, so this less your own reaction time is how early you raise it. |
+| **`[pa3ds.finder]`** | | Sun and Moon's Poké Finder. See [The Poké Finder](keys.md#the-poké-finder). |
+| `feedback` | `"both"` | What you hear without pressing a key while the Finder's camera is up: `"speech"` which way the camera looks once you stop turning it and where each Pokémon is as it moves; `"tones"` beeps leading to the first Pokémon from the moment the camera is up, faster on the crosshair, as `P` gives them; `"both"`; or `"off"`, nothing. The Finder's keys work with each, and `Alt+P` stops the beeps until `P`. |
+| `directions` | `"degrees"` | `"degrees"` says which way the camera looks as a compass bearing, "facing 135 looking down 20", and a Pokémon as degrees to turn, "Gengar 40 left 30 down". `"compass"` says them in compass directions, up or down past 10 degrees: "facing southeast looking down", and the way to face to have the Pokémon on the crosshair, "Gengar south looking down". |
 | **`[pa3ds.extras]`** | | See [Extras](#extras). |
 | `conditions` | `false` | Say a Pokémon's contest conditions as numbers, on its summary and in the Pokéblock Case. |
 | `hidden_items` | `"off"` | List the hidden items you have not found yet among the items, as "hidden item": `"underwater"` under the sea alone, `"all"` everywhere. |
@@ -118,7 +122,7 @@ all when you move pa3ds. Updating keeps it where it is.
 
 - `config.toml`: settings.
 - `keys.toml`: keys.
-- `names\`: your names.
+- `names\`: your names, a file for each pair of games.
 - `logs\`: what pa3ds did and said in each of the last ten runs, `pa3ds.log` the latest, then
   `pa3ds.1.log` back to `pa3ds.9.log`.
 - `pa3ds.lock`: there while pa3ds runs, so a pa3ds started again can take its place.

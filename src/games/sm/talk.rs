@@ -51,13 +51,15 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::core::binary::{u16, u32};
 use crate::core::discovery::Found;
 use crate::core::memory::Memory;
 use crate::core::rtti::ClassNames;
 use crate::games::common::strbuf;
-use crate::games::sm::{field, heaps};
+use crate::games::sm::field::reader as field;
+use crate::games::sm::heaps;
 use crate::py::Result;
 
 pub const CLASS: &str = "N3App4Tool10TalkWindowE";
@@ -81,8 +83,8 @@ pub type SpokenTo = Rc<dyn Fn(i64) -> Result<Option<String>>>;
 /// Shared: the announcements hold `name_for` while the profile tracks the talk windows, so the
 /// lists are in a `RefCell` and every method takes `&self`.
 pub struct Speakers {
-    memory: Rc<dyn Memory>,
-    names: Rc<ClassNames>,
+    memory: Arc<dyn Memory>,
+    names: Arc<ClassNames>,
     spoken_to: SpokenTo,
     rotom: Option<String>,
     talk: RefCell<Vec<i64>>,
@@ -94,15 +96,15 @@ pub struct Speakers {
 }
 
 impl Speakers {
-    pub fn new(memory: Rc<dyn Memory>, names: Rc<ClassNames>) -> Self {
+    pub fn new(memory: Arc<dyn Memory>, names: Arc<ClassNames>) -> Self {
         Speakers::with(memory, names, Rc::new(|_model| Ok(None)), None)
     }
 
     /// `spoken_to` says what to call the person on a move model, or None; `rotom` is the
     /// game's name for Rotom.
     pub fn with(
-        memory: Rc<dyn Memory>,
-        names: Rc<ClassNames>,
+        memory: Arc<dyn Memory>,
+        names: Arc<ClassNames>,
         spoken_to: SpokenTo,
         rotom: Option<String>,
     ) -> Self {

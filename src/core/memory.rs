@@ -4,9 +4,9 @@
 //! - ADR-0004: a poll reads in a phase of whole pages, pipelined, starting from the pages it read
 //!   last time.
 
-use std::cell::RefCell;
+use crate::core::{RLock, SyncRefCell};
 use std::collections::{BTreeSet, HashMap};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -27,7 +27,7 @@ pub fn nowhere(address: i64, size: i64) -> bool {
 }
 
 /// Anything that reads bytes by address: `PageCache`, `RpcMemory`, a `Snapshot`, or a fake.
-pub trait Memory {
+pub trait Memory: Send + Sync {
     fn read(&self, address: i64, size: i64) -> Result<Vec<u8>>;
 }
 
@@ -76,11 +76,11 @@ pub fn phase<C: Cache + ?Sized, R>(
 /// `Rpc.read` refuses anything over one packet; readers should not have to know that a message
 /// longer than 512 characters needs two.
 pub struct RpcMemory {
-    rpc: Rc<dyn Rpc>,
+    rpc: Arc<dyn Rpc>,
 }
 
 impl RpcMemory {
-    pub fn new(rpc: Rc<dyn Rpc>) -> Self {
+    pub fn new(rpc: Arc<dyn Rpc>) -> Self {
         RpcMemory { rpc }
     }
 }
@@ -142,11 +142,17 @@ impl Memory for RpcMemory {
 /// the same phase read last time: a poll reads mostly what it read the poll before. Reads outside
 /// any phase are not cached at all.
 ///
+/// A read from another thread than the phase's, P's (`guide.Guide.seek`), waits for the phase to
+/// end: made in the middle of one, it took the phase's pages, which the phase's end cleared
+/// under it, a reader error as a player went from walking to surfing in X.
+///
 /// Not for what the GPU draws: its pages do not start where it does, and the emulator flushes it
 /// wrong for them. `RpcMemory` reads it from its own first byte (`amie.AmiePage`).
 pub struct PageCache {
-    rpc: Rc<dyn Rpc>,
-    state: RefCell<PageState>,
+    rpc: Arc<dyn Rpc>,
+    state: SyncRefCell<PageState>,
+    /// Held through a phase and each read: one thread's at a time.
+    lock: RLock,
 }
 
 #[derive(Default)]
@@ -159,10 +165,11 @@ struct PageState {
 }
 
 impl PageCache {
-    pub fn new(rpc: Rc<dyn Rpc>) -> Self {
+    pub fn new(rpc: Arc<dyn Rpc>) -> Self {
         PageCache {
             rpc,
-            state: RefCell::new(PageState::default()),
+            state: SyncRefCell::new(PageState::default()),
+            lock: RLock::default(),
         }
     }
 
@@ -233,24 +240,28 @@ impl Memory for PageCache {
             return Ok(vec![0; size as usize]);
         }
         let first = address & !(PAGE - 1);
-        self.clear_outside_phases();
-        let missing: Vec<i64> = {
-            let state = self.state.borrow();
-            bases_of(address, size)
-                .filter(|base| !state.pages.contains_key(base))
-                .collect()
-        };
-        if !missing.is_empty() {
-            self.fetch(&missing, true)?;
-        }
-        self.touch(bases_of(address, size));
         let data: Vec<u8> = {
-            let state = self.state.borrow();
-            bases_of(address, size)
-                .flat_map(|base| state.pages[&base].iter().copied())
-                .collect()
+            let _held = self.lock.hold();
+            self.clear_outside_phases();
+            let missing: Vec<i64> = {
+                let state = self.state.borrow();
+                bases_of(address, size)
+                    .filter(|base| !state.pages.contains_key(base))
+                    .collect()
+            };
+            if !missing.is_empty() {
+                self.fetch(&missing, true)?;
+            }
+            self.touch(bases_of(address, size));
+            let data: Vec<u8> = {
+                let state = self.state.borrow();
+                bases_of(address, size)
+                    .flat_map(|base| state.pages[&base].iter().copied())
+                    .collect()
+            };
+            self.clear_outside_phases();
+            data
         };
-        self.clear_outside_phases();
         let start = (address - first) as usize;
         Ok(data[start..start + size as usize].to_vec())
     }
@@ -258,6 +269,8 @@ impl Memory for PageCache {
 
 impl Cache for PageCache {
     fn begin(&self, name: &str) -> Result<()> {
+        // Python's `with self._lock:` round the whole phase: taken here, let go at its `end`.
+        self.lock.acquire();
         let used = {
             let mut state = self.state.borrow_mut();
             state.pages.clear();
@@ -269,14 +282,17 @@ impl Cache for PageCache {
     }
 
     fn end(&self, name: &str) {
-        let mut state = self.state.borrow_mut();
-        let touched = state.phases.pop().unwrap_or_default();
-        state
-            .used
-            .insert(name.to_string(), touched.into_iter().collect());
-        if state.phases.is_empty() {
-            state.pages.clear();
+        {
+            let mut state = self.state.borrow_mut();
+            let touched = state.phases.pop().unwrap_or_default();
+            state
+                .used
+                .insert(name.to_string(), touched.into_iter().collect());
+            if state.phases.is_empty() {
+                state.pages.clear();
+            }
         }
+        self.lock.release();
     }
 
     fn has_cached(&self) -> bool {
@@ -302,20 +318,21 @@ impl Cache for PageCache {
             .copied()
             .filter(|&(at, size)| size > 0 && !nowhere(at, size))
             .collect();
+        let pages: BTreeSet<i64> = wanted
+            .iter()
+            .flat_map(|&(at, size)| bases_of(at, size))
+            .collect();
+        let mut out = IndexMap::new();
+        let _held = self.lock.hold();
         self.clear_outside_phases();
         let missing: Vec<i64> = {
             let state = self.state.borrow();
-            let pages: BTreeSet<i64> = wanted
-                .iter()
-                .flat_map(|&(at, size)| bases_of(at, size))
-                .collect();
             pages
                 .into_iter()
                 .filter(|base| !state.pages.contains_key(base))
                 .collect()
         };
         self.fetch(&missing, false)?;
-        let mut out = IndexMap::new();
         for &(at, size) in &wanted {
             let first = at & !(PAGE - 1);
             self.touch(bases_of(at, size));
@@ -343,9 +360,9 @@ impl Cache for PageCache {
 /// that might be read then was fetched ahead, the GPU's large ones taking an Azahar before 2127.0
 /// down (ADR-0035).
 pub struct ExactCache {
-    rpc: Rc<dyn Rpc>,
+    rpc: Arc<dyn Rpc>,
     exact: RpcMemory,
-    state: RefCell<ExactState>,
+    state: SyncRefCell<ExactState>,
 }
 
 #[derive(Default)]
@@ -358,11 +375,11 @@ struct ExactState {
 }
 
 impl ExactCache {
-    pub fn new(rpc: Rc<dyn Rpc>) -> Self {
+    pub fn new(rpc: Arc<dyn Rpc>) -> Self {
         ExactCache {
             exact: RpcMemory::new(rpc.clone()),
             rpc,
-            state: RefCell::new(ExactState::default()),
+            state: SyncRefCell::new(ExactState::default()),
         }
     }
 }

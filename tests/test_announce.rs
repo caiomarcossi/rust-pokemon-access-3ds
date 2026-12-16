@@ -1,6 +1,6 @@
 //! Screen announcing tests: what is said of screen text and cursors, and in what order.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -475,6 +475,103 @@ fn test_words_that_come_later_in_a_menu_already_up_are_said() {
             &cat(&[&rows, &one(&question)])
         )),
         [question.text.as_str()]
+    );
+}
+
+/// Z-Power turned a battle's moves into Z-Moves: the cursor came on screen saying "Breakneck
+/// Blitz Normal", and the screen "Z-Growl Normal Breakneck Blitz Normal" after it
+/// (sun_battle_and_z_moves). Words coming to another panel are said, and a sentence to its
+/// own.
+#[test]
+fn test_words_coming_into_a_cursors_panel_as_it_comes_on_screen_are_its_lists() {
+    let mut screen = Screen::new();
+    let panelled = |r#box, text: &str, x, y, parent, panel| {
+        let kw = Kw {
+            parent,
+            with_layout: false,
+            panel,
+        };
+        piece_kw(r#box, text, x, y, MENU, kw)
+    };
+    let boxed = |p: &ScreenText, r#box: i64| ScreenText { r#box, ..p.clone() };
+    let opened = |p: &ScreenText| vec![CursorItem::new(0x0C, one(p), true)];
+    let moves: Vec<ScreenText> = [(1, "Scratch", 81.0), (2, "Growl", 30.0)]
+        .into_iter()
+        .map(|(r#box, text, y)| {
+            let kw = Kw { panel: 7, ..PLAIN };
+            piece_kw(r#box, text, -84.0, y, MENU, kw)
+        })
+        .collect();
+    screen.say(args(&moves, opened(&moves[0]), &moves));
+    let zs = vec![
+        panelled(3, "Breakneck Blitz", -84.0, 81.0, 4, 7),
+        panelled(5, "Z-Growl", -84.0, 30.0, 6, 7),
+    ];
+    assert_eq!(
+        screen.say(args(&zs, opened(&zs[0]), &zs)),
+        ["Breakneck Blitz"]
+    );
+    let beside = panelled(8, "Z-Power", 100.0, -90.0, 9, 10);
+    let asked = panelled(11, "Use which Z-Move?", 0.0, 100.0, 12, 7);
+    let all = vec![boxed(&zs[0], 13), boxed(&zs[1], 14), beside, asked];
+    assert_eq!(
+        screen.say(args(&all, opened(&all[0]), &all)),
+        ["Breakneck Blitz", "Z-Power", "Use which Z-Move?"]
+    );
+    // The other button's words came 0.21 s after the cursor in Aether's battle
+    // (sun_aether_foundation_nihilego_encounter); words come long after are said.
+    let later = one(&boxed(&zs[0], 15));
+    assert_eq!(
+        screen.say(args(&later, opened(&later[0]), &later)),
+        ["Breakneck Blitz"]
+    );
+    let other = one(&boxed(&zs[1], 16));
+    let both = cat(&[&later, &other]);
+    assert_eq!(screen.say(args(&other, vec![], &both)), NOTHING);
+    for _ in 0..REPEAT_POLLS {
+        screen.say(args(&[], vec![], &both));
+    }
+    let gone = one(&ScreenText {
+        text: "Hydro Vortex".to_string(),
+        ..boxed(&zs[1], 17)
+    });
+    assert_eq!(
+        screen.say(args(&gone, vec![], &cat(&[&both, &gone]))),
+        ["Hydro Vortex"]
+    );
+}
+
+/// The Pokéblock Kit's party list came on screen, and 0.21 s later the chosen block beside it,
+/// "1 Green Pokéblock +", with the question (or_pokeblock_kit).
+#[test]
+fn test_words_coming_beside_a_cursors_list_a_poll_after_it_are_said() {
+    let mut screen = Screen::new();
+    let words = |r#box, text: &str, x, y, parent| {
+        let kw = Kw {
+            parent,
+            with_layout: false,
+            panel: 7,
+        };
+        piece_kw(r#box, text, x, y, MENU, kw)
+    };
+    let metagross = one(&words(1, "Metagross", -115.0, 75.0, 2));
+    let blaze = words(3, "Blaze", -115.0, 45.0, 4);
+    assert_eq!(
+        screen.say(args(
+            &metagross,
+            vec![CursorItem::new(0x0C, metagross.clone(), true)],
+            &metagross
+        )),
+        ["Metagross"]
+    );
+    let block = vec![
+        blaze,
+        words(5, "1", 66.0, 18.0, 6),
+        words(8, "Green Pokéblock +", 15.0, 2.0, 9),
+    ];
+    assert_eq!(
+        screen.say(args(&block, vec![], &cat(&[&metagross, &block]))),
+        ["1 Green Pokéblock +"]
     );
 }
 
@@ -4219,6 +4316,55 @@ fn test_a_rewrite_reads_every_panel_its_rewrites_have_changed() {
     );
 }
 
+/// The summary turned to another Pokémon of the same Trainer said "OT" without its name, which
+/// stayed as it was (us_party); a bar's button written again alone took no tab beside it
+/// (or_areanav_bases), and the money no button after it (us_pokemart).
+#[test]
+fn test_a_page_rewritten_says_the_words_beside_its_own_that_stayed() {
+    let at = |r#box: i64, text: &str, x: f64, y: f64, parent: i64, panel: i64| {
+        piece_kw(
+            r#box,
+            text,
+            x,
+            y,
+            SUMMARY,
+            Kw {
+                parent,
+                panel,
+                ..PLAIN
+            },
+        )
+    };
+    let page = |name: &str| {
+        vec![
+            at(1, "Name", 20.0, 100.0, 1, 9),
+            at(2, name, 120.0, 100.0, 2, 9),
+            at(3, "OT", 20.0, 80.0, 3, 9),
+            at(4, "Brendan", 120.0, 80.0, 4, 9),
+            at(7, "$3,000", 20.0, 60.0, 7, 9),
+            at(8, "SORT", 120.0, 60.0, 8, 9),
+            at(5, "View Details", 20.0, 20.0, 5, 8),
+            at(6, "Secret Bases", 120.0, 20.0, 6, 8),
+        ]
+    };
+    let mut screen = Screen::new();
+    let shown = page("Zorua");
+    screen.say(args(&shown, vec![], &shown));
+    let now = page("Grim");
+    let texts: Vec<ScreenText> = [1, 2, 4, 6]
+        .iter()
+        .map(|&i| ScreenText {
+            changed: true,
+            ..now[i].clone()
+        })
+        .collect();
+    let mut said = screen.say(args(&texts, vec![], &now));
+    for _ in 0..DETAIL_POLLS {
+        said.extend(screen.on(&now));
+    }
+    assert_eq!(said, ["Name Grim", "OT Brendan $3,000, View Details"]);
+}
+
 #[test]
 fn test_two_cursors_over_one_item_say_it_once() {
     // A summary's battle page and contest page each keep a cursor, and both said the move
@@ -4486,6 +4632,10 @@ fn test_a_first_page_waits_a_moment_for_the_name_on_its_plate() {
             Ok(known.borrow().get(&window).cloned())
         })),
         true,
+        None,
+        None,
+        false,
+        None,
     );
     let page = |window, index, text: &str| Shown::Page(PageShown::new(window, index, text));
     assert!(!told.pages(&[page(1, 0, "Hello")]).unwrap());
@@ -4507,6 +4657,64 @@ fn test_a_first_page_waits_a_moment_for_the_name_on_its_plate() {
     assert_eq!(spoken[spoken.len() - 2..], ["One", "Two"]);
 }
 
+/// A battle's polls come a third as often as the field's, and twelve of them held its
+/// question 0.6 s, said after the menu under it (us_battling_hau): where no name can come, a
+/// first page is said as it comes.
+#[test]
+fn test_a_first_page_waits_for_no_name_in_a_battle() {
+    let backend = Recorder::new();
+    let battling = Rc::new(Cell::new(true));
+    let mut told = Announcements::with(
+        Rc::new(Speech::plain(backend.clone())),
+        silent(),
+        Some(Rc::new(|_window| Ok(None))),
+        true,
+        Some({
+            let battling = battling.clone();
+            Rc::new(move || battling.get())
+        }),
+        None,
+        false,
+        None,
+    );
+    let page = |window, index, text: &str| Shown::Page(PageShown::new(window, index, text));
+    assert!(told.pages(&[page(1, 0, "What will Dart do?")]).unwrap());
+    assert_eq!(backend.spoken(), ["What will Dart do?"]);
+    battling.set(false);
+    assert!(!told.pages(&[page(2, 0, "Hello")]).unwrap());
+}
+
+/// The game puts its next message up as a gauge's count ends, and it was said before the HP
+/// it follows, "The wild Yungoos used Leer!" before "Yungoos♀ L3 44%" (us_meeting_hau).
+#[test]
+fn test_a_battle_s_page_waits_for_the_hp_a_gauge_is_counting_to() {
+    let backend = Recorder::new();
+    let settling = Rc::new(Cell::new(true));
+    let mut told = Announcements::with(
+        Rc::new(Speech::plain(backend.clone())),
+        silent(),
+        Some(Rc::new(|_window| Ok(None))),
+        true,
+        Some(Rc::new(|| true)),
+        Some({
+            let settling = settling.clone();
+            Rc::new(move || settling.get())
+        }),
+        false,
+        None,
+    );
+    let page = |window, index, text: &str| Shown::Page(PageShown::new(window, index, text));
+    assert!(
+        !told
+            .pages(&[page(1, 0, "The wild Yungoos used Leer!")])
+            .unwrap()
+    );
+    assert!(!told.pages(&[]).unwrap());
+    settling.set(false);
+    assert!(told.pages(&[]).unwrap());
+    assert_eq!(backend.spoken(), ["The wild Yungoos used Leer!"]);
+}
+
 /// Sun keeps a plate naming them out of the screen's words by it (sun_kukui_catching_tutorial).
 #[test]
 fn test_the_speaker_is_who_the_last_page_was_said_as() {
@@ -4516,6 +4724,10 @@ fn test_the_speaker_is_who_the_last_page_was_said_as() {
         silent(),
         Some(Rc::new(move |window| Ok(names.get(&window).cloned()))),
         false,
+        None,
+        None,
+        false,
+        None,
     );
     let page = |window, index, text: &str| Shown::Page(PageShown::new(window, index, text));
     told.pages(&[page(1, 0, "Yeah, over here!")]).unwrap();

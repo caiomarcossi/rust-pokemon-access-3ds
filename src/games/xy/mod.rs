@@ -20,7 +20,8 @@ use crate::games::gen6::anchors::Chain;
 use crate::games::gen6::apps::FIELD;
 use crate::games::gen6::field::footsteps::{RUN, Steps, WALK};
 use crate::games::gen6::field::landform::{
-    ArrowTiles, Climbing, Conveyors, Grinding, Landform, Rides, Strands, TurningFloor, Vining, gen6,
+    ArrowTiles, Climbing, Conveyors, Grinding, Ice, Landform, Pastures, Rides, Strands,
+    TurningFloor, Vining, as_form, gen6,
 };
 use crate::games::gen6::field::{camera, mapblock, mmodel};
 use crate::games::gen6::game::{CursorShapes, Data, FurnitureKind, Game};
@@ -447,6 +448,10 @@ pub const PROPS: [i64; 6] = [0x203F, 0x2040, 0x2041, 0x2043, 0x2044, 0x2045];
 /// it is X's alone (spike 223).
 pub const STRAND: i64 = 0x8;
 
+/// Frost Cavern's ice, slid along diagonally too (`Ground.glides`), in place of gen 6's: X and Y
+/// have ice in its zones 0x13a to 0x13c alone.
+pub const ICE: Ice = Ice { diagonal: true };
+
 /// Route 9 crossed on a Rhyhorn, and Route 17 on a Mamoswine, the same way: each zone has the
 /// ground one Pokémon crosses and flat ground of its own, never the other's. Route 9 (zone 0x10b,
 /// chunk files 187 to 222 of `a/0/4/1`): its spiky
@@ -482,7 +487,26 @@ pub fn rides() -> Rides {
         stops: HashSet::from([0x31, 0x33]),
         mounts: HashSet::from([0x100F, 0x1007]),
         smashes: HashSet::from([0x200D, 0x2035]),
-        body: 1,
+        body: 3,
+    }
+}
+
+/// Route 12's pasture (zone 0x10e), ridden over on a Skiddo, character `0x1008`, its body 2 by 2
+/// running east and south of the player's cell: the meadow, kind 0x31 as Route 9's flat ground is,
+/// the strips at the foot of its ledges, 0x35, which Y's maps hold nowhere else, and the tall grass
+/// inside it, 0x21. The five asleep, `0x1011`, are not ridden; riding, the player's model's +0x59
+/// reads 6 from the poll that sets the riding bits, and 0 a poll or two after they clear (spike
+/// 332).
+///
+/// Python's `SKIDDO` constant: a function, since a `HashSet` is no const.
+pub fn skiddo() -> Pastures {
+    Pastures {
+        ground: HashSet::from([0x31, 0x35, 0x21]),
+        strip: 0x35,
+        mounts: HashSet::from([0x1008]),
+        body: 2,
+        ride: 6,
+        reach: 6,
     }
 }
 
@@ -508,6 +532,14 @@ pub fn rides() -> Rides {
 /// files 79, 886 and 1023 too, a row each with one or two blocked cells past it falling to lower
 /// floor, so taken for slides too; never seen.
 ///
+/// Kinds 0x82, 0x83, 0x85, 0x87 and 0x88, open, are the tops of such drops too, a blocked cell past
+/// each and the ground past that 23 to 27 lower: east, west, south, east and west in Y's ROM, 0x82
+/// in Frost Cavern and 0x83 and 0x85 in Snowbelle City among others. In Snowbelle City (zone 0xde)
+/// the player walking west from (37, 61) went over `0x83` at (35, 61), at 45, and was put down on
+/// (33, 61), at 18, 0.2 s later, past the blocked (34, 61); and walking south down that strip, over
+/// `0x85` at (32, 75) past (32, 76) onto (32, 77): the one way to the ball at (35, 74), at the strip's
+/// foot (y_snowbell_item_under_slope). 0x82, 0x87 and 0x88 never seen.
+///
 /// Python's `CLIMBING` constant: a function, since an `IndexMap` is no const.
 pub fn climbing() -> Climbing {
     Climbing {
@@ -518,7 +550,7 @@ pub fn climbing() -> Climbing {
             (0x53, pathfind::NORTH),
             (0x54, pathfind::SOUTH),
         ]),
-        slide: 0x8A,
+        slides: HashSet::from([0x82, 0x83, 0x85, 0x87, 0x88, 0x8A]),
     }
 }
 
@@ -1032,9 +1064,19 @@ pub fn game() -> &'static Game {
         models: Some((Some(MODELS.0), MODELS.1)),
         features: vec![FurfrouChase::of],
         landforms: [
-            gen6(),
+            gen6()
+                .into_iter()
+                .map(|form| {
+                    if as_form::<Ice>(&form).is_some() {
+                        Arc::new(ICE) as Arc<dyn Landform>
+                    } else {
+                        form
+                    }
+                })
+                .collect(),
             vec![
                 Arc::new(rides()) as Arc<dyn Landform>,
+                Arc::new(skiddo()),
                 Arc::new(ArrowTiles {
                     ways: IndexMap::from(ARROWS),
                 }),

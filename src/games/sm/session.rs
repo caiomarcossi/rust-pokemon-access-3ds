@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -12,21 +13,22 @@ use crate::core::discovery::{CODE_SPAN, Walk};
 use crate::core::heaps::{Block, Heaps};
 use crate::core::memory::{Cache, ExactCache, Memory, RpcMemory};
 use crate::core::names::Names;
+use crate::core::pathfind;
 use crate::core::rpc::Rpc;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
-use crate::core::window;
 use crate::core::words::{self, Words};
 use crate::games::common::scenes;
 use crate::games::common::session::{Profile, Session, Setup};
-use crate::games::sm::gametext::SunGameText;
-use crate::games::sm::profile::{Options, REQUIRED, STAT_NAMES, SunProfile, heap_classes};
-use crate::games::sm::text::SunText;
-use crate::games::sm::walls::SunWalls;
-use crate::games::sm::zones::SunZones;
-use crate::games::sm::{
-    SunMoon, apps, bag, field, heaps, langselect, lyt, savedata, shop, summary,
-};
+use crate::games::sm::field::camera_regions::{CameraSource, Cameras};
+use crate::games::sm::field::reader as field;
+use crate::games::sm::field::walls::SunWalls;
+use crate::games::sm::field::zones::SunZones;
+use crate::games::sm::profile::{Options, REQUIRED, SunProfile, heap_classes};
+use crate::games::sm::rom::gametext::SunGameText;
+use crate::games::sm::rom::text::SunText;
+use crate::games::sm::screens::summary;
+use crate::games::sm::{SunMoon, apps, heaps, savedata};
 use crate::py::{PySet, Result};
 
 /// The RomFS file where the executable names what it exports (`pa3ds.core.cro`).
@@ -37,7 +39,7 @@ pub const CRS: &str = "static.crs";
 /// A poll's reads are fetched together at the next poll of its kind.
 pub fn start(
     game: &SunMoon,
-    rpc: Rc<dyn Rpc>,
+    rpc: Arc<dyn Rpc>,
     speech: Rc<Speech>,
     setup: Setup,
 ) -> Result<Session> {
@@ -54,51 +56,38 @@ pub fn start(
         IndexMap::new(),
         setup.log.clone(),
     )?)));
+    pathfind::start(setup.tables.ui.pauses);
     let exports = setup.words(
         |image, _language| cro::exports(&image.read(CRS)?),
         "the save's language is not read",
     )?;
     let exports = exports.unwrap_or_default();
-    let raw: Rc<dyn Memory> = Rc::new(RpcMemory::new(rpc.clone()));
-    let save = savedata::SaveLanguage::new(
+    let raw: Arc<dyn Memory> = Arc::new(RpcMemory::new(rpc.clone()));
+    let read_names = Arc::new(ClassNames::new(raw.clone(), CODE_SPAN));
+    // Its event works are read when P lays out a way, and only then: a replay presses no keys.
+    // The camera's regions count on some, and so do Hau'oli City's gates of wet paint.
+    let save = Arc::new(savedata::Save::new(
         raw.clone(),
-        Rc::new(ClassNames::new(raw.clone(), CODE_SPAN)),
+        read_names,
         &exports,
         game.layout,
-    );
+    ));
     let live = Rc::new(heaps::SmallBlocks::new());
-    let exact = Rc::new(ExactCache::new(rpc.clone()));
+    let exact = Arc::new(ExactCache::new(rpc.clone()));
     // The whole span code can be in, not what the executable was at the start: an app's classes
     // are in a module it loads later, as the language choice's are (0x006b2700).
-    let names = Rc::new(ClassNames::new(exact.clone(), CODE_SPAN));
-    let text = setup
-        .words(
-            |image, language| {
-                SunText::load(
-                    image,
-                    language,
-                    &[
-                        langselect::TEXT_FILE,
-                        lyt::LEVEL_WORDS.0,
-                        shop::ITEM_NAMES,
-                        STAT_NAMES.0,
-                        summary::TYPE_NAMES,
-                        summary::MOVE_NAMES,
-                        summary::MOVE_DESCRIPTIONS,
-                        bag::POCKET_NAMES,
-                        bag::BATTLE_POCKET_NAMES,
-                    ],
-                )
-            },
-            "the menus' words are off",
-        )?
-        .map(Rc::new);
-    let zones = setup
-        .words(
-            SunZones::load,
-            "places go unsaid and exits lead nowhere named",
-        )?
-        .map(Rc::new);
+    let names = Arc::new(ClassNames::new(exact.clone(), CODE_SPAN));
+    let text = setup.words(SunText::load, "the menus' words are off")?;
+    let zones = match &text {
+        None => None,
+        Some(text) => setup
+            .words(
+                |image, _language| SunZones::load(image, text),
+                "places go unsaid and exits lead nowhere named",
+            )?
+            .map(Arc::new),
+    };
+    let text = text.map(Rc::new);
     let game_text = match &zones {
         None => None,
         Some(zones) => setup
@@ -106,7 +95,7 @@ pub fn start(
                 |image, language| SunGameText::load(image, language, zones),
                 "people, signs, things and doors go unnamed",
             )?
-            .map(Rc::new),
+            .map(Arc::new),
     };
     let walls = setup
         .words(
@@ -114,11 +103,21 @@ pub fn start(
             "P finds no way",
         )?
         .map(Rc::new);
-    let named = Rc::new(Names::load(
+    let cameras = setup
+        .words(
+            |image, _language| {
+                let save = save.clone();
+                Cameras::from_rom(image, Arc::new(move |number| save.work(number)))
+            },
+            "P says every leg of a way by the camera now",
+        )?
+        .map(|cameras| Arc::new(cameras) as Arc<dyn CameraSource>);
+    let named = Arc::new(Names::load(
         &setup.process.name,
         setup.names_home.as_deref(),
-        &window::game_title(window::EMULATOR),
+        &game.name,
         None,
+        Some(&*setup.log),
     )?);
     let mut ultra_names = None;
     if super::ultra().titles.contains(&setup.process.title_id) {
@@ -136,12 +135,11 @@ pub fn start(
                 automatic.door_names,
                 automatic.native_names,
             ));
-            ultra_names = Some(Rc::new(automatic));
+            ultra_names = Some(Arc::new(automatic));
         }
     }
-    // The field's move models are in a heap of their own, beside the dialogue's, and the field
-    // reads its pointers only inside a small block the last walk found (spike 113). The running
-    // process is in heap 6, two small blocks (`sm.apps`, spike 116).
+    // The field's move models are in a heap of their own, beside the dialogue's (spike 113). The
+    // running process is in heap 6, two small blocks (`sm.apps`, spike 116).
     //
     // `DIALOGUE_HEAPS | NAME_ENTRY_HEAPS | field.HEAPS | {apps.HEAP}` is a set, read in the order
     // Python iterates it.
@@ -163,14 +161,14 @@ pub fn start(
     // Watched as ORAS's are, the look after an allocation, keeping to the heaps under the walk's
     // and to their small blocks, read to the byte: its 170 heads, a read each, in one pipelined
     // burst (spike 123). Made ahead of `walk`, which forgets in it; nothing is read in making it.
-    let watched = Rc::new(ExactCache::new(rpc.clone()));
+    let watched = Arc::new(ExactCache::new(rpc.clone()));
     let watch = Rc::new(RefCell::new(Heaps::with(
-        watched.clone() as Rc<dyn Memory>,
+        watched.clone() as Arc<dyn Memory>,
         heaps::HEAD,
         heaps::SPAN,
         Some(heaps::COUNT),
         Some(heaps::SMALL),
-        heaps::unread(exact.clone(), &heaps::UNREAD),
+        heaps::unread(exact.clone()),
         Some({
             let watched = watched.clone();
             Rc::new(move |reads: &[(i64, i64)]| watched.read_each(reads))
@@ -197,14 +195,23 @@ pub fn start(
             },
         )
     };
-    let described = Rc::new(scenes::Described::new(
-        line.clone(),
-        Rc::new(|_: &str, _: i64| None),
-        None,
-    )?);
+    // A Pokémon's name or a trainer's, the words of the game's Sun's scenes say.
+    let word: scenes::Word = {
+        let game_text = game_text.clone();
+        Rc::new(move |kind: &str, number: i64| {
+            let game_text = game_text.as_ref()?;
+            match kind {
+                "pokemon" => game_text.species_name(number),
+                "trainer" => game_text.trainer_name(number),
+                _ => None,
+            }
+        })
+    };
+    let described = Rc::new(scenes::Described::new(line.clone(), word, None)?);
     // Sun's scenes are found by their demo's number, or by the line of its story text they
-    // follow on the field, and none names a thing the game does (ADR-0038). Each version's
-    // scenes are its own titles', the Ultra games numbering their demos otherwise.
+    // follow on the field, and name nothing of the game's but a Pokémon, a trainer or a line of
+    // its text, as Wicke's name in its list of characters (ADR-0038). Each version's scenes are
+    // its own titles', the Ultra games numbering their demos otherwise.
     let loaded = if setup.tables.ui.descriptions {
         let known = {
             let described = described.clone();
@@ -238,7 +245,7 @@ pub fn start(
             named: Some(named),
             keys: Some(setup.keys.clone()),
             walls: walls.map(|walls| walls as Rc<dyn field::Walls>),
-            phases: Some(exact.clone() as Rc<dyn Cache>),
+            phases: Some(exact.clone() as Arc<dyn Cache>),
             read_each: Some({
                 let exact = exact.clone();
                 Rc::new(move |reads: &[(i64, i64)]| exact.read_each(reads))
@@ -252,6 +259,15 @@ pub fn start(
             types,
             game_manager: exports.get(savedata::INSTANCE).copied(),
             now: Some(raw),
+            cameras,
+            works: Some({
+                let save = save.clone();
+                Rc::new(move |number| save.work(number))
+            }),
+            ways: setup.ways.clone(),
+            played: setup.played,
+            contexts: Some(setup.contexts.clone()),
+            poke_finder: Some(setup.tables.finder.clone()),
         },
     ));
 

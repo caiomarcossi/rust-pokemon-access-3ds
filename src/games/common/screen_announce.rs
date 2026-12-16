@@ -6,8 +6,9 @@
 //! - **A menu is heard one item at a time, under its cursor.** A layout a cursor has been over is
 //!   a menu: what comes on screen with it, as it opens or comes back, and its rows as a list
 //!   scrolls, whether the list writes new words into them or moves them into view, are left to the
-//!   cursor. Words that come later in a menu already up, such as the options screen's "Would you
-//!   like to make these changes?", are said.
+//!   cursor; so are the words coming into a cursor's own panel as the cursor comes on screen, a
+//!   battle's Z-Moves in place of its moves. Words that come later in a menu already up, such as
+//!   the options screen's "Would you like to make these changes?", are said.
 //! - **Details follow the cursor, whole and in one order.** What changes after a cursor moves is
 //!   gathered until it has settled, then every panel that cursor's moves have changed is read, row
 //!   by row, in the order the screen built them: "The user growls… Category Power — Accuracy 100".
@@ -283,6 +284,9 @@ pub struct ScreenAnnouncer {
     unvalued: IndexMap<i64, (i64, ScreenText)>,
     /// (Layout root, panel) -> the poll words last left it at, for `REPEAT_POLLS`.
     left: IndexMap<(i64, i64), i64>,
+    /// (Layout root, panel) -> the poll a cursor last came on screen in it at and its pieces
+    /// there, for `REPEAT_POLLS`: words coming there lined up under them are its list's.
+    brought: IndexMap<(i64, i64), (i64, Vec<ScreenText>)>,
     /// The place's name the field said last, and the poll it was said at.
     placed: Option<(String, i64)>,
     /// The title said last from a screen's own objects, and the poll it was said at (`say`).
@@ -339,6 +343,7 @@ impl ScreenAnnouncer {
             arriving: IndexMap::new(),
             unvalued: IndexMap::new(),
             left: IndexMap::new(),
+            brought: IndexMap::new(),
             placed: None,
             title: None,
             lead: HashSet::new(),
@@ -678,6 +683,45 @@ impl ScreenAnnouncer {
                 && !listed.contains_key(&piece.root)
                 && !(piece.frame != 0 && !over.contains(&piece.group()))
         };
+        // Words coming into a cursor's own panel as it comes on screen are its list's, as words
+        // coming with its layout are: Z-Power turned a battle's moves into Z-Moves, the cursor
+        // said "Breakneck Blitz Normal", and the screen "Z-Growl Normal Breakneck Blitz Normal"
+        // after it (sun_battle_and_z_moves). Words coming a few polls later are its list's only
+        // lined up under its piece: the other button's "Hydro Vortex" came 0.21 s after the
+        // cursor, starting where "Z-Aqua Ring" starts (sun_aether_foundation_nihilego_encounter),
+        // and "1 Green Pokéblock +" 0.21 s after the party list's, beside it (or_pokeblock_kit).
+        let polls = self.polls;
+        self.brought
+            .retain(|_panel, came| polls - came.0 <= REPEAT_POLLS);
+        let opened: Vec<&ScreenText> = items
+            .iter()
+            .filter(|item| item.opened)
+            .flat_map(|item| &item.pieces)
+            .collect();
+        let panels: IndexSet<(i64, i64)> = opened.iter().map(|p| (p.root, p.panel)).collect();
+        for panel in panels {
+            let there = opened
+                .iter()
+                .filter(|p| (p.root, p.panel) == panel)
+                .map(|p| (*p).clone())
+                .collect();
+            self.brought.insert(panel, (polls, there));
+        }
+        let brought = |piece: &ScreenText| {
+            self.brought
+                .get(&(piece.root, piece.panel))
+                .is_some_and(|(came, pieces)| {
+                    *came == polls
+                        || pieces.iter().any(|under| {
+                            let glyph = if under.glyph > piece.glyph {
+                                under.glyph
+                            } else {
+                                piece.glyph
+                            };
+                            (piece.left - under.left).abs() < glyph
+                        })
+                })
+        };
         let heard: Vec<ScreenText> = texts
             .iter()
             .filter(|p| {
@@ -689,7 +733,7 @@ impl ScreenAnnouncer {
                             || p.scrolled
                             || (!p.changed
                                 && !sentence(p)
-                                && self.left.contains_key(&(p.root, p.panel)))))
+                                && (self.left.contains_key(&(p.root, p.panel)) || brought(p)))))
             })
             .cloned()
             .collect();
@@ -1450,7 +1494,8 @@ impl ScreenAnnouncer {
 
     /// Say the rest of a screen rewritten once it has settled, as a cursor's details are: every
     /// panel its rewrites have changed in the layouts this one changed, whole, as a screen
-    /// opening is read, as one line that never interrupts, its first row's layout first. Returns
+    /// opening is read, with the words beside them on their rows that stayed as they were
+    /// (`_row_mates`), as one line that never interrupts, its first row's layout first. Returns
     /// the TextBoxes said.
     ///
     /// Words two layouts draw alike are said once: the summary keeps its other pages on screen,
@@ -1484,6 +1529,8 @@ impl ScreenAnnouncer {
             })
             .cloned()
             .collect();
+        let kept: HashSet<i64> = cursored.union(&rewrite.said).copied().collect();
+        let pieces = row_mates(&pieces, on_screen, labels, &kept, &rewrite.said);
         let (lead, first) = &rewrite.lead;
         let mut parts: IndexMap<String, i64> = IndexMap::new();
         for group in panels_of(&pieces, on_screen, self.top_down) {
@@ -1569,6 +1616,94 @@ impl ScreenAnnouncer {
         let all: Vec<ScreenText> = shown.iter().chain(stayed).cloned().collect();
         py::sorted_by_lt(all, |a, b| (!a.top, a.r#box) < (!b.top, b.r#box))
     }
+}
+
+/// A screen rewritten, with the words beside its own on their rows that stayed as they were:
+/// each next to one of its words, or to one so taken, in a group it left alone. The summary
+/// turned to another Pokémon said "OT" without its name, the same Trainer's, a move without its
+/// type where the last Pokémon's move there had the same, and the level bare (us_party). Not
+/// words of a group the rewrite changed, which are its own, nor `kept`; and only in a panel it
+/// changed on more than one row, its `lead` row said first among them, a page rewritten: the
+/// AreaNav's bar, "View Details" written again as the area turned, took the tab beside it,
+/// "Secret Bases" (or_areanav_bases). Nor a word after a number.
+fn row_mates(
+    pieces: &[ScreenText],
+    on_screen: &[ScreenText],
+    labels: &HashSet<String>,
+    kept: &HashSet<i64>,
+    lead: &HashSet<i64>,
+) -> Vec<ScreenText> {
+    let mut said: HashSet<i64> = pieces.iter().map(|p| p.r#box).collect();
+    let changed: HashSet<(i64, i64)> = pieces.iter().map(|p| p.group()).collect();
+    let written: Vec<&ScreenText> = pieces
+        .iter()
+        .chain(on_screen.iter().filter(|p| lead.contains(&p.r#box)))
+        .collect();
+    let pages: HashSet<(i64, i64)> = written
+        .iter()
+        .filter(|p| {
+            written.iter().any(|o| {
+                o.root == p.root && o.panel == p.panel && o.glyph > 0.0 && !side_by_side(o, p)
+            })
+        })
+        .map(|p| (p.root, p.panel))
+        .collect();
+    let rest: Vec<&ScreenText> = on_screen
+        .iter()
+        .filter(|q| {
+            !said.contains(&q.r#box)
+                && !kept.contains(&q.r#box)
+                && !changed.contains(&q.group())
+                && pages.contains(&(q.root, q.panel))
+                && !labels.contains(&q.text)
+                && q.glyph > 0.0
+        })
+        .collect();
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for q in &rest {
+            if said.contains(&q.r#box) {
+                continue;
+            }
+            let row: Vec<&ScreenText> = on_screen
+                .iter()
+                .filter(|r| r.r#box != q.r#box && r.root == q.root && side_by_side(r, q))
+                .collect();
+            let middle = (q.left + q.right) / 2.0;
+            // `max(left, key=right)` and `min(right, key=left)`: the first of the most.
+            let mut before: Option<&ScreenText> = None;
+            let mut after: Option<&ScreenText> = None;
+            for &r in &row {
+                let centre = (r.left + r.right) / 2.0;
+                if centre < middle && before.is_none_or(|b| r.right > b.right) {
+                    before = Some(r);
+                }
+                if centre > middle && after.is_none_or(|a| r.left < a.left) {
+                    after = Some(r);
+                }
+            }
+            // A word after a number is no part of it but a button or the next column's: the Bag
+            // took its sort button, "MONEY $36,312 SORT" (us_pokemart).
+            if after.is_some_and(|after| said.contains(&after.r#box))
+                || before.is_some_and(|before| {
+                    said.contains(&before.r#box) && (q.picture || !numbered(before) || numbered(q))
+                })
+            {
+                said.insert(q.r#box);
+                grew = true;
+            }
+        }
+    }
+    on_screen
+        .iter()
+        .filter(|p| said.contains(&p.r#box))
+        .cloned()
+        .collect()
+}
+
+fn numbered(piece: &ScreenText) -> bool {
+    piece.text.chars().any(py::is_digit)
 }
 
 /// The poll's words with the layouts `reread` heard as a screen coming back, every word on
