@@ -225,3 +225,75 @@ champion-hall = Uma salalarga, magnífica de carreiras de osso pálido ao norte 
 champion-lift =  Dá um passo à #programa de copo.  Ascende embaixo você em um bidón de glowing copo, e a luz branca verte abaixo de acima até que tudo é branco.
 champion-room =  Está em uma sala brilhante de creme e ouro. Seu andar é uma janela de rodada soma  de copo em cada cor, estampado com flores. Adiante, além vôo a escasso de passos, uma porta alta é crowned por um vermelho de rodada e janela branca como um Poké Bola, e { TRAINER(276) } estands dantes de que o.
 diantha-waits = O ligeiro dims, e os tanques de vista da janela de rodada sobre a porta a você e { TRAINER(276) }, em frente a frente.
+
+hall-of-fame-room = Tu e eu { TRAINER(276) } a primeira etapa é a de uma máquina com uma piscina azul no topo, entre duas janelas que brilham azul.
+
+hall-of-fame-steps = Vocês dois subem as escadas até à máquina.
+
+hall-of-fame-balls = Uma a uma, as suas bolas Poké são colocadas nas cavernas, e todas iluminam ouro, e a bacia brilha de azul brilhante.
+
+hall-of-fame-pokemon = Um a um, os seus Pokémon aparecem, cada um diante de um fundo de sua própria cor, como confetti de ouro cai.
+
+hall-of-fame-you = Estás de pé com os teus Pokémon a circularem ao teu redor. { PICTURE("congra_font02") }
+
+parade-street = Uma enorme multidão se alinea em ambos os lados de um tapete vermelho, e caem confetos. { TRAINER(327) } espera com dois assistentes em branco.
+
+parade-stage = Vocês cinco estão em fila no palco: { TRAINER(324) }, { TRAINER(325) }- Não, não. { TRAINER(321) } e o teu rival.
+
+parade-medal = No { TRAINER(327) }A mão aberta está com uma pequena medalha: uma torre branca como { PLACE(24) } entre um ponto azul e um vermelho, numa fita verde e branca.
+
+parade-thanks = { TRAINER(327) } atira os braços em toda a parte e confetti cai sobre vocês cinco.
+
+parade-az = { TRAINER(602) } está no tapete do frente do palco, enorme e rasgado, com um pacote de manchas nas costas.
+
+parade-face = Desce do palco e fica diante dele.
+
+floette-sky = { TRAINER(602) } no céu dourado, uma pequena forma escura desce do sol.
+
+floette-eye = Ele olha para ele, e no seu olho amplo está o reflexo: um pequeno Pokémon branco sob uma grande flor.
+
+floette-hands = O pequeno Pokémon flutua debaixo da sua flor, preto, com bordas vermelhas. Ele se estende com as duas mãos, e se instala nelas.
+
+floette-kneels = Ele se enrola em joelhos e olha para ele, e ele olha para ele de suas mãos.
+
+floette-bows = Ele inclina a cabeça sobre ela.
+
+floette-watch = Fica e observa-os. { TRAINER(327) } vem ao teu lado.
+
+floette-together = { TRAINER(602) } sorri para baixo em { POKEMON(670) } nas mãos dele.
+
+floette-city = A multidão, o palco e os telhados caem abaixo, até que { PLACE(22) } mentiras espalhadas em luz dourada, com { PLACE(24) } em pé em cima dela.
+
+floette-bird = A. { POKEMON(661) } voa pelo céu, roda e voa de perto.
+
+credits-paper = Papel velho, manchado, como uma página de um caderno, os nomes passam por cima dele, e os desenhos vêm e vão atrás deles em tinta castanha, com notas rabiscadas em torno de cada um.
+
+credits-ball = A. { ITEM(4) }.
+
+credits-letter = Uma carta, selada com cera e fita.
+
+credits-skates = { ITEM(643) }O sapato, a suela e as rodas, dobrados e depois descalços.
+
+credits-tower = { PLACE(24) } pela água, e por um plano,
+
+credits-flute = O { ITEM(651) }, com um protuberante bulbo redondo perto da boca, e suas partes desenhadas em torno dele.
+
+credits-ring = A. { ITEM(696) }E ao lado dele um desenho mais próximo da pedra colocada nele.
+
+credits-caster = A. { ITEM(641) }, abrindo e lançando um cone de luz abaixo dele, e ao lado dele um que está fechado.
+
+credits-flower = A flor de cristal que surgiu { PLACE(52) }, os seus longos pétalas espalhados e uma esfera redonda no seu coração.
+
+credits-ornament = Um ornamento semicírculo, com seus rolos enrolados espalhados em torno de um oval pontuoso.
+
+credits-machine = Uma abelha, e debaixo dela uma máquina construída como uma, com asas, pernas juntas e uma cauda longa. Onde a abelha tem a cabeça, tem uma lâmpada.
+
+credits-tree = { POKEMON(716) } quando dormia, era uma árvore alta e nua, com ramos torcidos e raízes.
+
+credits-house = A tua casa está lá dentro. { PLACE(6) }O seu caminho entre dois postos de entrada de tijolos e a grande árvore no seu jardim.
+
+y-credits-flower = A flor de cristal que surgiu { PLACE(52) }, as suas longas pétalas espalhadas e um alto, espinha em seu coração.
+
+y-credits-cocoon = { POKEMON(717) } quando dormia, um casulo com três pontos como dedos, vermelho e amarelo.
+
+the-end = Papel pálido e esmagado, e sobre ele, sobre uma linha de curling: { PICTURE("the_end_txt") }

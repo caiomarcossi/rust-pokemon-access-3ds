@@ -46,7 +46,6 @@ use indexmap::IndexMap;
 
 use crate::core::keyfile;
 use crate::core::toml;
-use crate::core::touch;
 use crate::core::words::own;
 use crate::core::{azahar, folders};
 use crate::py::{self, Result};
@@ -127,6 +126,11 @@ pub struct Ui {
     /// How many Pokémon a trainer has, as its battle opens: said, "2 Pokémon", after "You are
     /// challenged by ...", a beep a Pokémon, or nothing.
     pub trainer_party: String,
+    /// The staff's names are said as they go by in a game's credits.
+    pub credits_names: bool,
+    /// The words of X's and Y's credits' song, drawn in two languages and then in seven at once:
+    /// in the player's own, in all, or not at all.
+    pub credits_song: String,
 }
 
 impl Default for Ui {
@@ -138,6 +142,8 @@ impl Default for Ui {
             descriptions: true,
             language: String::new(),
             trainer_party: PARTY_TEXT.to_string(),
+            credits_names: true,
+            credits_song: SONG_OWN.to_string(),
         }
     }
 }
@@ -151,6 +157,8 @@ impl Table for Ui {
             ("descriptions", Value::Bool(self.descriptions)),
             ("language", Value::Str(self.language.clone())),
             ("trainer_party", Value::Str(self.trainer_party.clone())),
+            ("credits_names", Value::Bool(self.credits_names)),
+            ("credits_song", Value::Str(self.credits_song.clone())),
         ]
     }
 
@@ -162,6 +170,8 @@ impl Table for Ui {
             ("descriptions", Value::Bool(value)) => self.descriptions = value,
             ("language", Value::Str(value)) => self.language = value,
             ("trainer_party", Value::Str(value)) => self.trainer_party = value,
+            ("credits_names", Value::Bool(value)) => self.credits_names = value,
+            ("credits_song", Value::Str(value)) => self.credits_song = value,
             _ => {}
         }
     }
@@ -491,6 +501,35 @@ impl Table for PokeFinder {
     }
 }
 
+/// `[pa3ds.mantine_surf]`: how the Ultra games' Mantine Surf is heard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MantineSurf {
+    /// What a ride says and sounds unasked: a tone where Mantine is, its points, speed, the wave
+    /// and what is in the way said, both, or nothing; its keys answer, and its results are said, in
+    /// every one.
+    pub feedback: String,
+}
+
+impl Default for MantineSurf {
+    fn default() -> Self {
+        MantineSurf {
+            feedback: "both".to_string(),
+        }
+    }
+}
+
+impl Table for MantineSurf {
+    fn fields(&self) -> Vec<(&'static str, Value)> {
+        vec![("feedback", Value::Str(self.feedback.clone()))]
+    }
+
+    fn set(&mut self, setting: &str, value: Value) {
+        if let ("feedback", Value::Str(value)) = (setting, value) {
+            self.feedback = value;
+        }
+    }
+}
+
 /// `[pa3ds.extras]`: what the game shows in a way pa3ds cannot read, said from the game's own
 /// numbers, each off unless asked for (ADR-0017).
 #[derive(Debug, Clone, PartialEq)]
@@ -498,6 +537,8 @@ pub struct Extras {
     pub conditions: bool,
     pub base_stats: bool,
     pub hidden_items: String,
+    pub trainer_names: bool,
+    pub puzzle_aid: bool,
 }
 
 impl Default for Extras {
@@ -506,6 +547,8 @@ impl Default for Extras {
             conditions: false,
             base_stats: false,
             hidden_items: HIDDEN_OFF.to_string(),
+            trainer_names: false,
+            puzzle_aid: false,
         }
     }
 }
@@ -516,6 +559,8 @@ impl Table for Extras {
             ("conditions", Value::Bool(self.conditions)),
             ("base_stats", Value::Bool(self.base_stats)),
             ("hidden_items", Value::Str(self.hidden_items.clone())),
+            ("trainer_names", Value::Bool(self.trainer_names)),
+            ("puzzle_aid", Value::Bool(self.puzzle_aid)),
         ]
     }
 
@@ -524,6 +569,8 @@ impl Table for Extras {
             ("conditions", Value::Bool(value)) => self.conditions = value,
             ("base_stats", Value::Bool(value)) => self.base_stats = value,
             ("hidden_items", Value::Str(value)) => self.hidden_items = value,
+            ("trainer_names", Value::Bool(value)) => self.trainer_names = value,
+            ("puzzle_aid", Value::Bool(value)) => self.puzzle_aid = value,
             _ => {}
         }
     }
@@ -543,6 +590,7 @@ pub struct Tables {
     pub extras: Extras,
     pub training: Training,
     pub finder: PokeFinder,
+    pub mantine_surf: MantineSurf,
 }
 
 pub const HIDDEN_OFF: &str = "off";
@@ -560,6 +608,9 @@ pub const CRYING: [&str; 2] = [STYLE_CRY, STYLE_BOTH];
 pub const PARTY_TEXT: &str = "text";
 pub const PARTY_BEEPS: &str = "beeps";
 pub const PARTY_OFF: &str = "off";
+pub const SONG_OWN: &str = "own";
+pub const SONG_ALL: &str = "all";
+pub const SONG_OFF: &str = "off";
 pub const CUE_AS_SOUND: &str = "sound";
 pub const CUE_AS_SPEECH: &str = "speech";
 pub const CUE_OFF: &str = "off";
@@ -567,8 +618,8 @@ pub const FINDER_BOTH: &str = "both";
 pub const FINDER_SPEECH: &str = "speech";
 pub const FINDER_TONES: &str = "tones";
 pub const FINDER_OFF: &str = "off";
-/// The Poké Finder's feedbacks that say its view, and that beep its first Pokémon (`FINDER_BEEPS`).
-/// Each a `frozenset` in Python, only ever tested for membership.
+/// The feedbacks of the Poké Finder and of Mantine Surf that speak, and that sound
+/// (`FINDER_BEEPS`). Each a `frozenset` in Python, only ever tested for membership.
 pub const FINDER_SPEAKS: [&str; 2] = [FINDER_BOTH, FINDER_SPEECH];
 pub const FINDER_BEEPS: [&str; 2] = [FINDER_BOTH, FINDER_TONES];
 pub const DEGREES: &str = "degrees";
@@ -578,11 +629,12 @@ pub const COMPASS: &str = "compass";
 /// cannot be used and a sighted player is taken to see them, or all; a word it
 /// does not have lists none. `[pa3ds.touch] drag` holds a touch mode drag while its key is held,
 /// or picks up with one press and lets go with the next, for a player who cannot hold a key.
-pub const CHOICES: [(&str, &[&str]); 9] = [
+pub const CHOICES: [(&str, &[&str]); 11] = [
     (
         "pa3ds.ui.trainer_party",
         &[PARTY_TEXT, PARTY_BEEPS, PARTY_OFF],
     ),
+    ("pa3ds.ui.credits_song", &[SONG_OWN, SONG_ALL, SONG_OFF]),
     (
         "pa3ds.training.shot_cue",
         &[CUE_AS_SOUND, CUE_AS_SPEECH, CUE_OFF],
@@ -596,6 +648,10 @@ pub const CHOICES: [(&str, &[&str]); 9] = [
         &[FINDER_BOTH, FINDER_SPEECH, FINDER_TONES, FINDER_OFF],
     ),
     ("pa3ds.finder.directions", &[DEGREES, COMPASS]),
+    (
+        "pa3ds.mantine_surf.feedback",
+        &[FINDER_BOTH, FINDER_SPEECH, FINDER_TONES, FINDER_OFF],
+    ),
     (
         "pa3ds.extras.hidden_items",
         &[HIDDEN_OFF, HIDDEN_UNDERWATER, HIDDEN_ALL],
@@ -616,7 +672,7 @@ pub const CHOICES: [(&str, &[&str]); 9] = [
 ///
 /// The class is no value a Rust array holds: `defaults` gives what `kind()` holds by the
 /// table's name, and `prepare` reads each into its own type.
-pub const TABLES: [(&str, &str); 9] = [
+pub const TABLES: [(&str, &str); 10] = [
     ("pa3ds", "general"),
     ("pa3ds.ui", "ui"),
     ("pa3ds.audio", "audio"),
@@ -625,6 +681,7 @@ pub const TABLES: [(&str, &str); 9] = [
     ("pa3ds.amie", "amie"),
     ("pa3ds.training", "training"),
     ("pa3ds.finder", "finder"),
+    ("pa3ds.mantine_surf", "mantine_surf"),
     ("pa3ds.extras", "extras"),
 ];
 
@@ -671,6 +728,7 @@ pub(crate) fn defaults(name: &str) -> Vec<(&'static str, Value)> {
         "pa3ds.amie" => Amie::default().fields(),
         "pa3ds.training" => Training::default().fields(),
         "pa3ds.finder" => PokeFinder::default().fields(),
+        "pa3ds.mantine_surf" => MantineSurf::default().fields(),
         "pa3ds.extras" => Extras::default().fields(),
         _ => Vec::new(),
     }
@@ -735,19 +793,18 @@ pub fn azahar() -> IndexMap<&'static str, (Value, &'static str)> {
                 "do not wait for the monitor between frames",
             ),
         ),
-        (
-            "use_touchpad",
-            (
-                Value::Bool(true),
-                "take touches from a second device beside the mouse: pa3ds's taps in touch mode",
-            ),
-        ),
+    ])
+}
+
+/// What pa3ds shipped in `[azahar]` while Azahar read its touches from a second touch device
+/// (ADR-0009, amended 2026-12-18): taken out of the player's file where both are as shipped.
+/// Azahar's own file keeps them, a device nothing answers for.
+pub fn old_touch() -> IndexMap<&'static str, Value> {
+    IndexMap::from([
+        ("use_touchpad", Value::Bool(true)),
         (
             "controller_touch_device",
-            (
-                Value::Str(touch::DEVICE.to_string()),
-                "that second device: pa3ds itself, in the touch screen's own pixels",
-            ),
+            Value::Str("engine:cemuhookudp,max_x:320,max_y:240,min_x:0,min_y:0".to_string()),
         ),
     ])
 }
@@ -1216,9 +1273,28 @@ pub fn prepare(
         } else {
             (text.clone(), Vec::new())
         };
+        let held = toml::table(loaded.get(EMULATOR_SECTION));
+        let old = old_touch();
+        // Python's `==` says True is 1, so `use_touchpad = 1` is as shipped too.
+        let shipped = old.iter().all(|(name, value)| {
+            held.get(*name).is_some_and(|held| match (value, held) {
+                (Value::Bool(value), ::toml::Value::Boolean(held)) => held == value,
+                (Value::Bool(value), ::toml::Value::Integer(held)) => *held == i64::from(*value),
+                (Value::Bool(value), ::toml::Value::Float(held)) => {
+                    *held == f64::from(u8::from(*value))
+                }
+                (Value::Str(value), ::toml::Value::String(held)) => held == value,
+                _ => false,
+            })
+        });
+        let lacking: Vec<String> = if shipped {
+            old.keys().map(|name| name.to_string()).collect()
+        } else {
+            Vec::new()
+        };
         let removed;
         (filled, removed) = if problem.is_empty() {
-            tidy(&filled, &[])
+            tidy(&filled, &lacking)
         } else {
             (filled, Vec::new())
         };
@@ -1301,6 +1377,7 @@ pub fn prepare(
     let extras: Extras = placed(&loaded, "extras", &path, &mut notes);
     let training: Training = placed(&loaded, "training", &path, &mut notes);
     let finder: PokeFinder = placed(&loaded, "finder", &path, &mut notes);
+    let mantine_surf: MantineSurf = placed(&loaded, "mantine_surf", &path, &mut notes);
 
     let mut wanted: IndexMap<String, Value> = IndexMap::new();
     for (name, value) in toml::table(loaded.get(EMULATOR_SECTION)) {
@@ -1389,6 +1466,7 @@ pub fn prepare(
             extras,
             training,
             finder,
+            mantine_surf,
         },
         notes,
         said,

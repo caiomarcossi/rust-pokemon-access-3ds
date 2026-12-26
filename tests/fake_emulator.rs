@@ -1,7 +1,7 @@
 //! A UDP server speaking Azahar's RPC protocol, so transport tests need no emulator.
 //!
 //! It implements the wire format from the emulator's `src/core/rpc/packet.h`: the same 16-byte
-//! header, the same request payloads, the same 1024-byte cap, and the same habit of answering
+//! header, the same request payloads, the same 32 KiB cap on a read, and the same habit of answering
 //! oversized reads with an empty reply rather than an error.
 
 use std::collections::HashMap;
@@ -9,9 +9,8 @@ use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
-use crate::core::rpc::{HEADER_SIZE, MAX_READ, PROTOCOL_VERSIONS, PacketType};
+use crate::core::rpc::{HEADER_SIZE, INPUT_SIZE, LONGEST, MAX_READ, PROTOCOL_VERSION, PacketType};
 
 pub const NO_PROCESS: u32 = 0xFFFF_FFFF;
 
@@ -25,7 +24,12 @@ struct State {
     drop_every: i64,
     /// The protocol version served; a packet of any other is answered with nothing.
     version: u32,
+    /// Every input request taken, its fields in `INPUT`'s order.
+    inputs: Vec<Input>,
 }
+
+/// An input request's fields: the buttons, the flags, the touch's x and y, the Circle Pad's.
+pub type Input = (u32, u32, u16, u16, i16, i16);
 
 /// Serves `memory` page by page. Addresses with no data read back as zeros.
 pub struct FakeEmulator {
@@ -53,13 +57,7 @@ impl FakeEmulator {
         drop_first: i64,
         drop_every: i64,
     ) -> Self {
-        FakeEmulator::with_version(
-            memory,
-            processes,
-            drop_first,
-            drop_every,
-            PROTOCOL_VERSIONS[0],
-        )
+        FakeEmulator::with_version(memory, processes, drop_first, drop_every, PROTOCOL_VERSION)
     }
 
     /// `with`, serving protocol `version`.
@@ -70,9 +68,9 @@ impl FakeEmulator {
         drop_every: i64,
         version: u32,
     ) -> Self {
+        // No read timeout: Windows loses a datagram that comes as one runs out, and a press asked
+        // for a round time after the last was lost so.
         let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
-        sock.set_read_timeout(Some(Duration::from_millis(200)))
-            .expect("timeout");
         let port = sock.local_addr().expect("addr").port();
         let state = Arc::new(Mutex::new(State {
             memory,
@@ -83,6 +81,7 @@ impl FakeEmulator {
             drop: drop_first,
             drop_every,
             version,
+            inputs: Vec::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -108,6 +107,11 @@ impl FakeEmulator {
     /// Reads answered with no process selected, which crash the real emulator.
     pub fn unselected_reads(&self) -> i64 {
         self.state.lock().unwrap().unselected_reads
+    }
+
+    /// Every input request taken.
+    pub fn inputs(&self) -> Vec<Input> {
+        self.state.lock().unwrap().inputs.clone()
     }
 
     /// `emu.memory[base] = data`: the game writing a page while a client holds the connection.
@@ -147,6 +151,10 @@ impl FakeEmulator {
 impl Drop for FakeEmulator {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // An empty datagram, to wake the thread waiting for one.
+        UdpSocket::bind("127.0.0.1:0")
+            .and_then(|sock| sock.send_to(&[], ("127.0.0.1", self.port)))
+            .expect("wake");
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -170,6 +178,9 @@ fn serve(sock: &UdpSocket, state: &Mutex<State>, stop: &AtomicBool) {
         let Ok((got, peer)) = sock.recv_from(&mut raw) else {
             continue;
         };
+        if got == 0 {
+            continue; // `drop`'s
+        }
         let word = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
         let (version, request_id, packet_type, size) =
             (word(0), word(4), word(8), word(12) as usize);
@@ -198,7 +209,7 @@ fn serve(sock: &UdpSocket, state: &Mutex<State>, stop: &AtomicBool) {
                 if s.selected == NO_PROCESS {
                     s.unselected_reads += 1;
                 }
-                if 0 < arg2 && arg2 as i64 <= MAX_READ {
+                if 0 < arg2 && arg2 as i64 <= LONGEST {
                     reply = bytes_at(&s.memory, arg1 as i64, arg2 as i64);
                 }
             } else if packet_type == PacketType::ProcessList as u32 {
@@ -217,6 +228,17 @@ fn serve(sock: &UdpSocket, state: &Mutex<State>, stop: &AtomicBool) {
                 } else {
                     s.selected = arg2;
                 }
+            } else if packet_type == PacketType::SetInput as u32 {
+                assert_eq!(payload.len(), INPUT_SIZE, "an input request's size");
+                let half = |at: usize| u16::from_le_bytes(payload[at..at + 2].try_into().unwrap());
+                s.inputs.push((
+                    arg1,
+                    arg2,
+                    half(8),
+                    half(10),
+                    half(12) as i16,
+                    half(14) as i16,
+                ));
             }
         }
         let mut packet = Vec::with_capacity(HEADER_SIZE + reply.len());

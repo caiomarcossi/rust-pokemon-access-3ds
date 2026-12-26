@@ -73,7 +73,6 @@
 
 pub mod amie;
 pub mod amie_decorate;
-pub mod amie_stylus;
 pub mod amie_switch;
 pub mod berry_picker;
 pub mod head_it;
@@ -97,6 +96,7 @@ use crate::core::rtti::ClassNames;
 use crate::core::speech::Category;
 use crate::core::words::own;
 use crate::games::common::layout::Layouts;
+use crate::games::common::petting::{Moods, Petted, StylusKeys};
 use crate::games::common::screen::ScreenText;
 use crate::games::common::touch::{FileOf, HOLDING, ImageOf, OnScreen, Target};
 use crate::games::common::{lyt, pokemon};
@@ -108,7 +108,7 @@ use crate::games::gen6::game::Game;
 use crate::games::gen6::rom::archives::GameText;
 use crate::games::gen6::screens::rows::PARTY;
 use crate::py::{self, Result};
-use amie::{AmiePage, Moods, StylusKeys};
+use amie::AmiePage;
 use amie_decorate::{Goods, Puffs};
 use amie_switch::SwitchScreen;
 use berry_picker::{BerryKeys, BerryPicker, Process, Touching};
@@ -817,6 +817,7 @@ impl Subscreens {
             picked,
             wrong.clone(),
             clock.clone(),
+            on_screen.clone(),
         )));
         // Its Head It drops balls of yarn at the party's Pokémon, and names neither the Pokémon nor
         // which one each ball falls at; the game's "!" says when to tap, where the player asks.

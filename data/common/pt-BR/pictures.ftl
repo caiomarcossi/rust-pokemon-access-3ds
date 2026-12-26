@@ -177,3 +177,5 @@ contest-hearts = { $count ->
     [one] { $count } coração
    *[other] { $count } corações
 }
+
+star = Estrela

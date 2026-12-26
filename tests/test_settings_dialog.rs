@@ -50,6 +50,7 @@ fn test_every_setting_is_one_control_on_its_tables_page() {
             ("pa3ds.azahar_folder", "folder"),
             ("pa3ds.ui.language", "choice"),
             ("pa3ds.ui.trainer_party", "choice"),
+            ("pa3ds.ui.credits_song", "choice"),
             ("pa3ds.audio.tones", PERCENT),
             ("pa3ds.audio.footsteps", PERCENT),
             ("pa3ds.audio.ticks", PERCENT),
@@ -63,6 +64,7 @@ fn test_every_setting_is_one_control_on_its_tables_page() {
             ("pa3ds.training.block_cue", "choice"),
             ("pa3ds.finder.feedback", "choice"),
             ("pa3ds.finder.directions", "choice"),
+            ("pa3ds.mantine_surf.feedback", "choice"),
             ("pa3ds.training.block_lead", SECONDS),
         ])
     );

@@ -161,7 +161,6 @@ touch-nothing = タッチするものがない
 touch-no-drag = ドラッグするものがない
 touch-continue = 続ける
 touch-off = タッチはオフ
-touch-not-listening = Azaharはpa3dsからのタッチを受け付けていない
 touch-holding = { $target }をつかんでいる
 touch-dropped = { $target }の上で離した
 
@@ -175,6 +174,14 @@ dowsing-red = 赤
 dowsing-nothing = 反応なし
 decorating-placeable = 置ける
 decorating-not-placeable = 置けない
+page-placed = { $sign }, { $side ->
+        [left] 左
+        [middle] 中央
+       *[right] 右
+    }{ $row ->
+        [top] 上
+       *[bottom] 下
+    }
 
 ## The Pokédex's habitat map
 
@@ -272,6 +279,7 @@ berry-picker-lineup = { $first }、{ $second }と{ $third }
 berry-picker-not-up = { $pokemon }は出ていない
 berry-picker-no-berry = きのみ{ $number }はない
 berry-picker-no-pokemon = ポケモン{ $number }はいない
+berry-picker-chances = 残りチャンス{ $count }回
 head-it-ball = { $pokemon }
 head-it-ball-nobody = 毛糸玉
 head-it-no-pokemon = ポケモン{ $number }はいない
@@ -327,8 +335,15 @@ setting-pa3ds-ui-trainer_party-about = トレーナーとのバトルが始ま�
 setting-pa3ds-ui-trainer_party-text = 読み上げる
 setting-pa3ds-ui-trainer_party-beeps = 1匹ごとにビープ音
 setting-pa3ds-ui-trainer_party-off = どちらもしない
+setting-pa3ds-ui-credits_names = エンディングのスタッフの名前
+setting-pa3ds-ui-credits_names-about = エンディングで流れるスタッフの名前を読み上げる。読み上げなかったものは、自分のゲームからpa3dsのuserフォルダーのcreditsフォルダーにあるファイルに書き出され、いつでも読める。
+setting-pa3ds-ui-credits_song = X・Yのエンディングの歌詞
+setting-pa3ds-ui-credits_song-about = X・Yのエンディングでは、歌詞が自分の言語とその下のフランス語で表示され、最後の数行は7つの言語で同時に表示される。自分の言語で読み上げる（"own"）、すべての言語で読み上げる（"all"）、読み上げない（"off"）。
+setting-pa3ds-ui-credits_song-own = 自分の言語で
+setting-pa3ds-ui-credits_song-all = すべての言語で
+setting-pa3ds-ui-credits_song-off = 読み上げない
 setting-pa3ds-ui-language = 言語
-setting-pa3ds-ui-language-about = pa3dsが自分の言葉を話す言語。データのフォルダ名で指定する：en、fr、de、es、it、ja、ko、zh-CN、zh-TW。空にするとゲーム自体の言語に従い、pa3dsはそれをセーブデータから読み取る。それが正しくない場合、たとえば別の言語の上にファン翻訳を当てている場合はここで設定する。pa3dsがセーブデータを読めないサン・ムーンでもここで設定し、その場合はこれがゲームの言語にもなる。
+setting-pa3ds-ui-language-about = pa3dsが自分の言葉を話す言語。データのフォルダ名で指定する：en、fr、de、es、it、ja、ko、zh-CN、zh-TW。空にするとゲーム自体の言語に従い、pa3dsはそれをセーブデータから読み取る。それが正しくない場合、たとえば別の言語の上にファン翻訳を当てている場合はここで設定する。
 setting-pa3ds-audio-tones = トーンの相対音量
 setting-pa3ds-audio-tones-about = マップのカーソルやタッチモードが動くときに鳴る短いトーンの大きさ。トーンはカーソルが上にあるほど高く、右にあるほど右から聞こえ、カーソルの位置を伝える。1でゲームと同じ大きさ、0.5で半分、1.5でより大きく、0で鳴らない。設定ダイアログではパーセントで、100がゲームと同じ大きさ。
 setting-pa3ds-audio-footsteps = 足音の相対音量
@@ -358,11 +373,11 @@ setting-pa3ds-touch-wrap-about = タッチモードで、最後のボタンか�
 setting-pa3ds-touch-next_row = 次の行へ進む
 setting-pa3ds-touch-next_row-about = タッチモードで、行の端に来たらJとLで上または下の行へ進む。falseにすると行の中にとどまるので、Lを何回か押せば必ずその行の右端で止まる。
 setting-pa3ds-touch-drag = ドラッグの方法
-setting-pa3ds-touch-drag-about = Shift、またはkeys.tomlでドラッグに割り当てた自分のキーを押したままドラッグし、キーを離すとタッチも離す（"hold"）。または、キーを一度押してつかみ、もう一度押して離す（"toggle"）。ドラッグするのはポケパルレだけ。
+setting-pa3ds-touch-drag-about = Shift、またはkeys.tomlでドラッグに割り当てた自分のキーを押したままドラッグし、キーを離すとタッチも離す（"hold"）。または、キーを一度押してつかみ、もう一度押して離す（"toggle"）。ドラッグするのはポケパルレとポケリフレだけ。
 setting-pa3ds-touch-drag-hold = Shiftを押したまま
 setting-pa3ds-touch-drag-toggle = 押してつかみ、もう一度押して離す
 setting-pa3ds-amie-descriptions = ポケモンのしていることを説明する
-setting-pa3ds-amie-descriptions-about = ポケパルレで、ポケモンのしていることを始まりと終わりに伝える。あたりを見回す、あなたの手を見る、食べる、ハイタッチのために手を上げるなど。動きのひとつひとつも、そのポケモンだけの文で伝える。なでて出たハートの数と、ハイタッチが決まったことも伝える。
+setting-pa3ds-amie-descriptions-about = ポケパルレとポケリフレで、ポケモンのしていることを始まりと終わりに伝える。あたりを見回す、あなたの手を見る、食べる、ハイタッチのために手を上げるなど。動きのひとつひとつも、そのポケモンだけの文で伝える。なでて出たハートの数と、ハイタッチが決まったことも伝える。
 setting-pa3ds-amie-fidgets = ポケモンの何気ないしぐさを説明する
 setting-pa3ds-amie-fidgets-about = ポケパルレの説明がオンのとき、ポケモンが数秒ごとに自分からする小さなしぐさも伝える。オフのときは、あなたへの反応だけを伝える。
 setting-pa3ds-amie-berry_first = もぎってナッツできのみを先に言う
@@ -410,6 +425,12 @@ setting-pa3ds-finder-directions = ポケファインダーの方向
 setting-pa3ds-finder-directions-about = ポケファインダーの向きとポケモンへの方向を、角度（「degrees」）または方位（「compass」）で伝えます。
 setting-pa3ds-finder-directions-degrees = 角度
 setting-pa3ds-finder-directions-compass = 方位
+setting-pa3ds-mantine_surf-feedback = マンタインサーフが自動で伝えること
+setting-pa3ds-mantine_surf-feedback-about = ウルトラサン・ウルトラムーンのマンタインサーフで、キーを押さずに聞こえるもの。右にたおす・引き返す・回転する・着水するタイミング、得点、スピード、波の高さ、行く手にあるもの（「speech」）、マンタインが波をのぼりジャンプすると高くなり、スライドパッドをたおすと速くなるときやまだ回転できるあいだ速いビープ音になる音と、てっぺん・波の底・回転の終わりの笛の音（「tones」）、両方（「both」）、なし（「off」）。どれでもキーは答え、結果は読み上げます。
+setting-pa3ds-mantine_surf-feedback-both = 音声と音
+setting-pa3ds-mantine_surf-feedback-speech = 音声
+setting-pa3ds-mantine_surf-feedback-tones = 音
+setting-pa3ds-mantine_surf-feedback-off = オフ
 setting-pa3ds-extras-base_stats = スパトレの能力を数値で
 setting-pa3ds-extras-base_stats-about = スパトレのページで R を押すと、グラフで描かれている各能力のポイントを、おおよその割合の代わりに読み上げます。
 setting-pa3ds-extras-hidden_items = 隠された道具
@@ -417,6 +438,10 @@ setting-pa3ds-extras-hidden_items-about = まだ見つかっていない隠さ�
 setting-pa3ds-extras-hidden_items-off = オフ
 setting-pa3ds-extras-hidden_items-underwater = 海の底
 setting-pa3ds-extras-hidden_items-all = どこでも
+setting-pa3ds-extras-trainer_names = トレーナーの名前
+setting-pa3ds-extras-trainer_names-about = マップ上のトレーナーを、見た目のトレーナーの種類ではなく、肩書きと名前で呼ぶ。ゲームがトレーナーの名前を見せるのは、その勝負が始まるときだけ。
+setting-pa3ds-extras-puzzle_aid = パズルの手助け
+setting-pa3ds-extras-puzzle_aid-about = ゲームがプレイヤーに任せているパズルの解き方を言う。X・Yのパルファム宮殿の庭でトリミアンを追うときの次の手順をマップの一覧に加え、ウルトラサン・ウルトラムーンのマーマネの試練では押すボタンを回転パネルのキー(R)で言う。
 settings-title = MODの設定
 settings-page-general = 全般
 settings-page-speech = 読み上げ
@@ -426,6 +451,7 @@ settings-page-touch = タッチモード
 settings-page-amie = ポケパルレ
 settings-page-training = スパトレ
 settings-page-finder = ポケファインダー
+settings-page-mantine-surf = マンタインサーフ
 settings-page-extras = 追加機能
 settings-browse = 参照(&B)...
 settings-language-game = ゲーム自体の言語
@@ -523,6 +549,7 @@ kind-crumbled-cliff = 崩れた崖
 ## Battle
 
 battle-battler = { $name } レベル{ $level } { $hp }
+pokemon-form = { $form } { $name }
 battle-share = { $percent }%
 battle-party = ポケモン{ $count }匹
 

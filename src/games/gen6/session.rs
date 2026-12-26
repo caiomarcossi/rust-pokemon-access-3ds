@@ -14,7 +14,7 @@ use indexmap::IndexMap;
 use crate::core::clips::sounds;
 use crate::core::discovery::{Found, HEAP_SPAN};
 use crate::core::heaps::{Block, Heaps};
-use crate::core::memory::{Cache, Memory, PageCache, RpcMemory};
+use crate::core::memory::{Cache, PageCache, RpcMemory};
 use crate::core::names::Names;
 use crate::core::pathfind;
 use crate::core::rpc::Rpc;
@@ -22,6 +22,7 @@ use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
 use crate::core::window;
 use crate::core::words::{self, Words};
+use crate::games::common::credits::Credits;
 use crate::games::common::session::{Profile, Session, Setup};
 use crate::games::gen6::feedback;
 use crate::games::gen6::field::footsteps;
@@ -129,10 +130,12 @@ pub fn start(
             title: Some(setup.process.title_id),
             census: setup.census,
             ways: setup.ways.clone(),
+            credits: game
+                .credits
+                .clone()
+                .map(|source| Credits::of(source, &game.name, &setup)),
             played: setup.played,
-            drawn: rpc
-                .reads_beside_gpu()
-                .then(|| Arc::new(RpcMemory::new(rpc.clone())) as Arc<dyn Memory>),
+            drawn: Some(Arc::new(RpcMemory::new(rpc.clone()))),
         },
     ));
     // What the game allocates is found where it was allocated, the look after (spike 110).
@@ -190,7 +193,10 @@ pub fn game_text_with(
 ) -> Result<GameText> {
     Ok(setup
         .words(
-            |image, language| GameText::load_with(image, language, layout, teleporting),
+            |image, language| {
+                let own = setup.tables.extras.trainer_names;
+                GameText::load_with(image, language, layout, teleporting, own)
+            },
             "the game's own words for places and the rival are off",
         )?
         .unwrap_or_else(no_text))

@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
+use crate::core::config::Extras;
 use crate::core::memory::Memory;
+use crate::games::common::credits::Source;
 use crate::games::gen6::anchors::Chain;
 use crate::games::gen6::field::camera;
 use crate::games::gen6::field::features::Feature;
@@ -43,7 +45,7 @@ pub struct CursorShapes {
     /// The Pokémon the summary shows and its pages' lists (`summary.Pages`, spikes 303 and
     /// 304).
     pub summary: Option<summary::Shape>,
-    /// The PC Box's mode and the box its grid shows (`boxes.Mode`, `boxes.shown`, spikes 288
+    /// The PC Box's mode and the box its grid shows (`slots.Mode`, `boxes.shown`, spikes 288
     /// and 298).
     pub r#box: Option<boxes::Shape>,
     /// The place under the AreaNav's map cursor (`townmap.Places`, spike 309).
@@ -64,9 +66,9 @@ pub enum FurnitureKind {
 /// made as the module loads; a `Game` lives in a `static`, so here it is the function making it.
 pub type Data = fn() -> PathBuf;
 
-/// `Callable[[Memory, bytes, GameText], Feature]`: a plain `fn`, since a `Game` is built once
-/// and kept in a `static`, where an `Rc<dyn Fn>` cannot be.
-pub type FeatureFactory = fn(Arc<dyn Memory>, &[u8], &GameText) -> Rc<dyn Feature>;
+/// `Callable[[Memory, bytes, GameText, Extras], Feature]`: a plain `fn`, since a `Game` is built
+/// once and kept in a `static`, where an `Rc<dyn Fn>` cannot be.
+pub type FeatureFactory = fn(Arc<dyn Memory>, &[u8], &GameText, &Extras) -> Rc<dyn Feature>;
 /// `Callable[[Kit], Own]`.
 pub type OwnFactory = fn(&Kit) -> Rc<dyn Own>;
 
@@ -126,8 +128,8 @@ pub struct Game {
     /// and soaring (`oras.own`), X's opening (`xy.own`); nothing, in a game with none of them.
     pub own: OwnFactory,
     /// The readers of what else it has on its field to list, each in its own words, given the
-    /// executable's image where its table is, and the game's words: ORAS's berry spots, Route
-    /// 113's ash piles, its Secret Bases' spots and the DexNav's find
+    /// executable's image where its table is, the game's words and the player's Extras: ORAS's
+    /// berry spots, Route 113's ash piles, its Secret Bases' spots and the DexNav's find
     /// (`games.oras.field.berries`, `games.oras.field.ash`, `games.oras.field.secret_base`,
     /// `games.oras.field.hidden`). One that shows and goes between sweeps is read at every poll
     /// (`features.Watched`).
@@ -199,6 +201,8 @@ pub struct Game {
     /// Pokémon (`mmodel.FORM`), or None in X and Y, whose byte there reads the same surfing and on
     /// a Skiddo, and which tell the water by `mmodel.RIDE` instead (`mmodel.WATER_XY`).
     pub form: Option<i64>,
+    /// Where its credits are (`common.credits`).
+    pub credits: Option<Source>,
     /// Where its move model keeps a step's moment and which ground it plays no footstep on
     /// (`footsteps.Steps`): ORAS's, or X's (spike 231).
     pub steps: Steps,
@@ -285,6 +289,7 @@ impl Game {
             teleporting: IndexMap::new(),
             gates: false,
             form: None,
+            credits: None,
             steps: ORAS,
             training: ICONS,
             amie: NUMBER,

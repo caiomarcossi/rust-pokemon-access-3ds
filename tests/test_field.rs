@@ -12,13 +12,14 @@ use indexmap::{IndexMap, IndexSet};
 
 use super::fake_memory::{CODE, FakeClasses, FakeMemory};
 use super::test_rail;
-use crate::core::config::{HIDDEN_ALL, HIDDEN_OFF, HIDDEN_UNDERWATER};
+use crate::core::config::{Extras, HIDDEN_ALL, HIDDEN_OFF, HIDDEN_UNDERWATER};
 use crate::core::discovery::{ALLOCATION, Found};
 use crate::core::memory::Memory;
 use crate::core::pathfind;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Category;
 use crate::core::{SyncRefCell, lock};
+use crate::games::common::field::boulder::Boulder;
 use crate::games::common::field::chunk::{
     ANY_FLOOR, BLOCKED, CHUNK, COUNTER, Chunk, Floor, KIND_SHIFT,
 };
@@ -165,13 +166,18 @@ thread_local! {
 /// factory is a plain `fn`, so the reader waits in a thread-local for the field reader to ask.
 fn given_feature(reader: Rc<dyn Feature>) -> FeatureFactory {
     GIVEN_FEATURE.with(|given| *given.borrow_mut() = Some(reader));
-    |_memory, _image, _text| {
+    |_memory, _image, _text, _extras| {
         GIVEN_FEATURE.with(|given| given.borrow().clone().expect("a test's reader"))
     }
 }
 
 /// ORAS's DexNav, as its `Game.features` builds it.
-pub(crate) fn dexnav(memory: Arc<dyn Memory>, _image: &[u8], _text: &GameText) -> Rc<dyn Feature> {
+pub(crate) fn dexnav(
+    memory: Arc<dyn Memory>,
+    _image: &[u8],
+    _text: &GameText,
+    _extras: &Extras,
+) -> Rc<dyn Feature> {
     Rc::new(DexNav::new(memory))
 }
 
@@ -281,7 +287,10 @@ pub(crate) fn field_reader(memory: Arc<FakeMemory>, given: Given, game: Game) ->
         clock.unwrap_or_else(|| Rc::new(py::time::monotonic)),
         tiles.as_ref(),
         furniture_words.as_ref(),
-        extras_hidden_items.unwrap_or(HIDDEN_OFF),
+        &Extras {
+            hidden_items: extras_hidden_items.unwrap_or(HIDDEN_OFF).to_string(),
+            ..Extras::default()
+        },
     )
 }
 
@@ -2906,6 +2915,24 @@ fn test_a_hole_is_listed_until_a_big_boulder_fills_it_and_then_both_are_floor() 
             assert!(!ground.open(cell)?);
         }
     }
+    // A hole holds one: the next pushed onto it stands there, and moves on as from any floor.
+    town.model_sized(6, TOWN, 5, oras::BIG_BOULDER, (104, 175), (2, 2));
+    let r#where = town.r#where()?;
+    let second: Vec<_> = r#where
+        .of("obstacles")
+        .into_iter()
+        .filter(|item| item.cell == (104, 175))
+        .map(|item| (item.code, item.pushes.clone()))
+        .collect();
+    assert_eq!(second, [(oras::BIG_BOULDER, Some(Vec::new()))]);
+    let boulders = town.reader.ground(&r#where)?.boulders;
+    let other = [(100, 179), (100, 180), (101, 179), (101, 180)];
+    assert_eq!(boulders.standing.len(), 2);
+    for cells in [full, other] {
+        let cells: Boulder = cells.into_iter().collect();
+        assert!(boulders.standing.contains(&cells));
+    }
+    assert_eq!(boulders.holes, HashSet::from(empty));
     Ok(())
 }
 
@@ -4942,7 +4969,7 @@ fn test_orass_gyms_are_swept_for_after_the_saves_works_the_doors_first() {
         Rc::new(py::time::monotonic),
         None,
         None,
-        HIDDEN_OFF,
+        &Extras::default(),
     );
     let classes = reader.classes();
     assert_eq!(
@@ -6663,7 +6690,7 @@ fn test_a_trainer_is_read_off_the_flag_its_record_holds() -> Result<()> {
         ],
         ..ZoneSpec::default()
     });
-    assert_eq!(npc_trainers(&data, 950)?, [(0xDA, 7), (0xDB, 10)]);
+    assert_eq!(npc_trainers(&data, 950)?, [(0, 0xDA, 7), (1, 0xDB, 10)]);
     assert_eq!(npc_trainers(b"not a zone", 950)?, []);
     Ok(())
 }
@@ -8473,7 +8500,7 @@ fn test_a_secret_bases_decorations_are_swept_for_last_and_its_spots_before_the_d
         Rc::new(py::time::monotonic),
         None,
         None,
-        HIDDEN_OFF,
+        &Extras::default(),
     )
     .classes();
     let mut inside = vec![secret_base::MAPPER_CLASS, secret_base::CURSOR_CLASS];

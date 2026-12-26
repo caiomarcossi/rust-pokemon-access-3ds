@@ -155,14 +155,31 @@ impl Announcements {
                 Shown::Page(item) => fresh.push(item.clone()),
             }
         }
-        self.said = self.ready(fresh)?;
-        for item in self.said.clone() {
+        let pages = self.ready(fresh)?;
+        self.say_pages(pages)
+    }
+
+    /// Say now the pages held for a speaker's name, as a list opens: one is the list's
+    /// question, and "Yes" was heard before "Would you like to save your adventure so far?" at
+    /// nearly every save in Sun. Not a battle's, which waits for its gauges. Returns whether one
+    /// was said.
+    pub fn release(&mut self) -> Result<bool> {
+        if (self.nameless)() {
+            return Ok(false);
+        }
+        let held = std::mem::take(&mut self.unnamed);
+        self.say_pages(held.into_iter().map(|(_waited, item)| item).collect())
+    }
+
+    fn say_pages(&mut self, pages: Vec<PageShown>) -> Result<bool> {
+        self.said = pages.clone();
+        for item in &pages {
             let window = item.window;
-            self.say(&item)?;
+            self.say(item)?;
             // A page covers whatever was written over its window before it.
             self.written.retain(|held| held.1.window != window);
         }
-        Ok(!self.said.is_empty())
+        Ok(!pages.is_empty())
     }
 
     /// The pages to say now, in order: those held for a name that has come, or that have
@@ -274,13 +291,17 @@ impl Announcements {
     /// than cutting it off, which is the order asked for.
     pub fn battlers(&mut self, sides: &[Battler]) {
         for side in sides {
-            (self.log)(&format!(
-                "battle {}: {}",
-                if side.player { "ours" } else { "theirs" },
-                side.text
-            ));
-            self.speech.say(&side.text, Category::Battle);
             self.sides.insert(side.panel, side.clone());
+            let whose = if side.player { "ours" } else { "theirs" };
+            if side.quiet {
+                (self.log)(&format!(
+                    "battle {whose} asked: {}",
+                    side.asked.as_deref().unwrap_or("None")
+                ));
+                continue;
+            }
+            (self.log)(&format!("battle {whose}: {}", side.text));
+            self.speech.say(&side.text, Category::Battle);
         }
     }
 
@@ -300,13 +321,19 @@ impl Announcements {
     }
 
     /// The player's side as last said, or the enemy's, each Pokémon on it in the order the
-    /// battle said them; None before anything was said this battle, or out of one.
+    /// battle said them, with its form where the reader names one (`Battler.asked`); None before
+    /// anything was said this battle, or out of one.
     pub fn sides(&self, player: bool) -> Option<String> {
         let said: Vec<&str> = self
             .sides
             .values()
             .filter(|side| side.player == player)
-            .map(|side| side.text.as_str())
+            .map(|side| {
+                side.asked
+                    .as_deref()
+                    .filter(|asked| !asked.is_empty())
+                    .unwrap_or(&side.text)
+            })
             .collect();
         let said = said.join(", ");
         if said.is_empty() { None } else { Some(said) }

@@ -725,6 +725,27 @@ fn test_a_sign_is_joined_to_the_number_after_it() {
     );
 }
 
+/// Sun's battle draws "9" 9 units from "PP" at a glyph width of 15, where two digits come 15
+/// off, and a move short of 10 read "Electric PP9/10" (sun_brooklet_hill_2). The level's mark
+/// stays with its number.
+#[test]
+fn test_a_word_and_the_lone_digit_drawn_against_it_are_two() {
+    let count = [
+        ScreenText::placed(2, "9", false, 75.25, 82.75, 45.0, 15.0),
+        ScreenText::placed(3, "/", false, 84.0, 88.0, 45.0, 15.0),
+        ScreenText::placed(4, "10", false, 90.0, 105.0, 45.0, 15.0),
+    ];
+    let word = ScreenText::placed(1, "PP", false, 51.0, 66.0, 45.0, 15.0);
+    let row = [std::slice::from_ref(&word), &count[..]].concat();
+    assert_eq!(join(&row, false), "PP 9/10");
+    assert_eq!(join(&row, true), "PP: 9/10");
+    let mark = ScreenText {
+        text: "L".to_string(),
+        ..word
+    };
+    assert_eq!(join(&[mark, count[0].clone()], true), "L9");
+}
+
 /// The Move Reminder draws its details 10 apart at a glyph width of 12.5, and joined they were
 /// "PHYSICALPOWER 120ACCURACY 100" (or_move_reminder_bugs).
 #[test]
@@ -1178,6 +1199,35 @@ fn test_pictures_of_two_groups_side_by_side_are_two() {
     let mut texts: Vec<String> = found.into_values().map(|piece| piece.text).collect();
     texts.sort();
     assert_eq!(texts, ["Coolness", "Toughness"]);
+}
+
+/// A Z-Move's category is an icon against the next label, "Category StatusPower —"
+/// (sun_battle_and_z_moves). A digit drawn as a picture still joins what it touches.
+#[test]
+fn test_a_picture_said_in_words_is_no_part_of_the_word_drawn_against_it() {
+    let pieces = measured(&[
+        ("Status", 0.0, 40.0, 0.0, 10.0),
+        ("Power", 41.0, 80.0, 0.0, 10.0),
+    ]);
+    let (status, power) = (&pieces[0], &pieces[1]);
+    let drawn = |piece: &ScreenText, text: &str, picture: bool| ScreenText {
+        text: text.to_string(),
+        picture,
+        ..piece.clone()
+    };
+    assert_eq!(join(&[status.clone(), power.clone()], false), "StatusPower");
+    assert_eq!(
+        join(&[drawn(status, "Status", true), power.clone()], false),
+        "Status Power"
+    );
+    assert_eq!(
+        join(&[status.clone(), drawn(power, "Power", true)], false),
+        "Status Power"
+    );
+    assert_eq!(
+        join(&[drawn(status, "1", true), drawn(power, "2", false)], false),
+        "12"
+    );
 }
 
 /// The Colosseum's BATTLE POKÉMON hangs each Pokémon's gender and level from its icon, the
@@ -1700,6 +1750,74 @@ fn test_words_moving_onto_their_screen_unchanged_have_scrolled_in() {
     assert_eq!((piece.text.as_str(), piece.scrolled), ("Japanese", true));
 }
 
+/// A mark put after an icon's name: Ultra Sun's X menu, its page turned, said "FESTIVAL PLAZA
+/// requests pending" beside the cursor's own icon.
+#[test]
+fn test_words_said_in_others_have_scrolled_in_by_what_is_drawn() {
+    let mut game = Game::new();
+    game.reader.set_reworded(Rc::new(|mut found| {
+        for piece in found.values_mut() {
+            piece.text = format!("{} new", piece.text);
+        }
+        Ok(found)
+    }));
+    let (_work, group) = game.screen(BOTTOM);
+    let row = game.text_box(BOTTOM + 0x1000, group, "BAG");
+    game.place(row, (-120.0, -160.0), 100.0, 12.5);
+    game.sweep();
+    assert_eq!(game.heard_now(), words(&[]));
+    game.place(row, (-120.0, -100.0), 100.0, 12.5);
+    let [piece]: [ScreenText; 1] = game
+        .reader
+        .poll(&none(), false)
+        .unwrap()
+        .texts
+        .try_into()
+        .unwrap();
+    assert_eq!((piece.text.as_str(), piece.scrolled), ("BAG new", true));
+}
+
+/// What is heard each poll of the credits' "LEAD :" and the name 60 left of it, moved through
+/// these places.
+fn heard_scrolling(places: &[(f64, f64)]) -> Vec<Vec<String>> {
+    let mut game = Game::new();
+    let (_work, group) = game.screen(BOTTOM);
+    let lead = game.text_box(BOTTOM + 0x1000, group, "LEAD :");
+    let name = game.text_box(BOTTOM + 0x1200, group, "Nozomu Saito");
+    game.sweep();
+    let mut out = Vec::new();
+    for &(across, row) in places {
+        game.place(lead, (across, row), 50.0, 5.0);
+        game.place(name, (across - 60.0, row), 50.0, 10.0);
+        out.push(game.heard().into_iter().map(|(text, _)| text).collect());
+    }
+    out
+}
+
+/// The credits' "LEAD :", smaller than the name beside it, came over the screen's edge a poll
+/// after it and was said after it, as if the next name's (sun_champion's_chamber). A page sliding
+/// in from the side does not wait, its words coming one after another: one of Mantine Surf's went
+/// unsaid (us_mantine_surf).
+#[test]
+fn test_a_row_scrolling_up_waits_for_the_last_of_its_words() {
+    let nothing = Vec::<String>::new;
+    let names = |texts: &[&str]| -> Vec<String> { texts.iter().map(|t| t.to_string()).collect() };
+    assert_eq!(
+        heard_scrolling(&[-160.0, -128.0, -116.0, -104.0, -92.0].map(|row| (0.0, row))),
+        [
+            nothing(),
+            nothing(),
+            nothing(),
+            names(&["LEAD :", "Nozomu Saito"]),
+            nothing()
+        ]
+    );
+    assert_eq!(
+        heard_scrolling(&[300.0, 180.0, 160.0].map(|across| (across, 0.0))),
+        [nothing(), nothing(), names(&["Nozomu Saito"])]
+    );
+}
+
 #[test]
 fn test_words_shown_where_they_are_have_not_scrolled_in() {
     let (mut game, _work, _group, value) = settled();
@@ -1979,6 +2097,46 @@ fn test_a_picture_the_game_names_by_its_image_is_heard_where_it_is() {
     game.sweep();
     game.heard();
     assert_eq!(game.heard(), words(&[("TYPE", false), ("Fire", false)]));
+}
+
+/// A trial's "Trial Start" is one picture in a layout with no TextBox (us_kiawe's_trial), and
+/// pictures are named only beside words but for those: a mark left alone on its layout is not.
+#[test]
+fn test_a_picture_said_alone_needs_no_words_in_its_layout() {
+    for (alone, said) in [
+        (
+            HashSet::from(["TextL_00".to_string()]),
+            &["Trial Start"][..],
+        ),
+        (HashSet::new(), &[]),
+    ] {
+        let mut game = Game::new();
+        let picture =
+            FakeClasses::starting(game.memory.clone(), CODE.0 + 0x8000).add(lyt::PICTURE_CLASS);
+        let (_work, group) = game.top_screen(TOP);
+        let banner = TOP + 0x1000;
+        game.fake.pane_with_vtable(banner, group, Some(picture));
+        game.memory.write(banner + lyt::NAME, b"TextL_00");
+        write_floats(
+            &game.memory,
+            banner,
+            &[
+                (lyt::WIDTH, 250.0),
+                (lyt::HEIGHT, 80.0),
+                (lyt::SCALE_X, 1.0),
+                (lyt::SCALE_Y, 1.0),
+            ],
+        );
+        game.reader = reader_with(
+            &game,
+            Rc::new(move |pane| Ok((pane == banner).then(|| "Trial Start".to_string()))),
+        );
+        game.reader.set_alone(alone);
+        game.sweep();
+        game.heard();
+        let said: Vec<(&str, bool)> = said.iter().map(|&text| (text, false)).collect();
+        assert_eq!(game.heard(), words(&said));
+    }
 }
 
 /// Surskit's entry read "Type BugWater", its two type icons joined as drawn:

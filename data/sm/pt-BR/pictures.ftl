@@ -23,3 +23,45 @@ button-Hero_07 = Menina, pele escura, cabelo preto, olhos castanhos, gorro verme
 button-Btn_Bag = bolsa
 button-Btn_Run = fugir
 button-Btn_Zenryoku = Poder Z
+
+button-Btn_Mega = Mega Evolução
+
+texture-Battle_Kouka_00 = Super eficaz
+
+texture-Battle_Kouka_01 = Não muito eficaz
+
+texture-Battle_Kouka_02 = Sem efeito
+
+texture-Battle_Kouka_03 = Eficaz
+
+button-JoinFestaSubScreenMainLowerView-ModeTub_00 = Lista de jogadores
+
+button-JoinFestaSubScreenMainLowerView-ModeTub_01 = seu perfil
+
+button-JoinFestaSubScreenMainLowerView-ModeTub_04 = Conexão à Internet
+
+button-JoinFestaPlayerListSelectLowerViewBase-Parts_04 = lista anterior
+
+button-JoinFestaPlayerListSelectLowerViewBase-Parts_03 = Lista seguinte
+
+button-InfoButton = ajuda
+
+button-LowerUIDraw-PageCursor_L = ilha anterior
+
+button-LowerUIDraw-PageCursor_R = próxima ilha
+
+button-PageCursor_L = anterior
+
+button-PageCursor_R = Próximo
+
+button-InfoWindowBookType-Cursor_L = página anterior
+
+button-InfoWindowBookType-Cursor_R = página seguinte
+
+button-MenuDraw-Cursor_L = página anterior
+
+button-MenuDraw-Cursor_R = página seguinte
+
+button-KawaigariUIManager-MameButton = Poké Beans
+
+button-KawaigariUIManager-PokeSelectButton = Trocar de Pokémon

@@ -5,11 +5,19 @@
 
 pub mod bag;
 pub mod battle;
+pub mod beans;
+pub mod boutique;
 pub mod r#box;
+pub mod chosen;
+pub mod counts;
 pub mod langselect;
 pub mod lists;
 pub mod moved;
 pub mod party;
+pub mod pokedex;
 pub mod shop;
 pub mod sources;
 pub mod summary;
+
+pub mod ride;
+pub mod xmenu;

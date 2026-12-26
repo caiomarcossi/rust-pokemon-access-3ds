@@ -161,7 +161,6 @@ touch-nothing = 没有可触摸的
 touch-no-drag = 没有可拖动的
 touch-continue = 继续
 touch-off = 触摸已关闭
-touch-not-listening = Azahar不接受pa3ds的触摸
 touch-holding = 按住{ $target }
 touch-dropped = 在{ $target }上松开
 
@@ -175,6 +174,14 @@ dowsing-red = 红
 dowsing-nothing = 无反应
 decorating-placeable = 可放置
 decorating-not-placeable = 不可放置
+page-placed = { $sign }, { $side ->
+        [left] 左
+        [middle] 中
+       *[right] 右
+    }{ $row ->
+        [top] 上
+       *[bottom] 下
+    }
 
 ## The Pokédex's habitat map
 
@@ -272,6 +279,7 @@ berry-picker-lineup = { $first }、{ $second }和{ $third }
 berry-picker-not-up = { $pokemon }没有出来
 berry-picker-no-berry = 没有树果{ $number }
 berry-picker-no-pokemon = 没有宝可梦{ $number }
+berry-picker-chances = 还剩{ $count }次机会
 head-it-ball = { $pokemon }
 head-it-ball-nobody = 毛线球
 head-it-no-pokemon = 没有宝可梦{ $number }
@@ -327,8 +335,15 @@ setting-pa3ds-ui-trainer_party-about = 与训练家的对战开始时，在发�
 setting-pa3ds-ui-trainer_party-text = 朗读
 setting-pa3ds-ui-trainer_party-beeps = 每只一声哔
 setting-pa3ds-ui-trainer_party-off = 都不做
+setting-pa3ds-ui-credits_names = 片尾名单中的姓名
+setting-pa3ds-ui-credits_names-about = 朗读游戏片尾名单中经过的制作人员姓名。未朗读的内容会从你自己的游戏中写入pa3ds的user文件夹内credits文件夹的文件，可随时阅读。
+setting-pa3ds-ui-credits_song = X・Y片尾歌曲的歌词
+setting-pa3ds-ui-credits_song-about = X・Y的片尾会以你的语言显示歌词，下方附有法语，最后几行则同时以七种语言显示。以你的语言朗读（"own"），以所有语言朗读（"all"），或不朗读（"off"）。
+setting-pa3ds-ui-credits_song-own = 以你的语言
+setting-pa3ds-ui-credits_song-all = 以所有语言
+setting-pa3ds-ui-credits_song-off = 不朗读
 setting-pa3ds-ui-language = 语言
-setting-pa3ds-ui-language-about = pa3ds朗读它自己的文字时使用的语言，填写它的一个数据文件夹的名称：en、fr、de、es、it、ja、ko、zh-CN或zh-TW。留空则跟随游戏本身的语言，pa3ds从存档中读取它；读取结果不对时需要设置，比如在另一种语言版本上打了民间翻译补丁时；在《太阳／月亮》中，pa3ds无法读取存档，这里设置的也就是游戏的语言。
+setting-pa3ds-ui-language-about = pa3ds朗读它自己的文字时使用的语言，填写它的一个数据文件夹的名称：en、fr、de、es、it、ja、ko、zh-CN或zh-TW。留空则跟随游戏本身的语言，pa3ds从存档中读取它；读取结果不对时需要设置，比如在另一种语言版本上打了民间翻译补丁时。
 setting-pa3ds-audio-tones = 提示音相对音量
 setting-pa3ds-audio-tones-about = 地图光标或触摸模式移动时短提示音的音量；光标越往上音调越高，越往右声音越偏右，以此表示光标的位置：1与游戏一样响，0.5为一半，1.5更响，0为无声；在设置对话框中以百分比表示，100与游戏一样响。
 setting-pa3ds-audio-footsteps = 脚步声相对音量
@@ -358,13 +373,13 @@ setting-pa3ds-touch-wrap-about = 在触摸模式中，从最后一个按钮回�
 setting-pa3ds-touch-next_row = 继续到下一行
 setting-pa3ds-touch-next_row-about = 在触摸模式中，J和L到达一行的尽头时继续进入上一行或下一行；设为false则让它们留在本行，这样按几次L总会停在这一行的最右边。
 setting-pa3ds-touch-drag = 拖动方式
-setting-pa3ds-touch-drag-about = 按住Shift拖动，或者用你在keys.toml中绑定为拖动的按键，松开按键时触摸也随之松开（"hold"）；或者按一下拿起，再按一下松开（"toggle"）。目前只有宝可拍乐乐需要拖动。
+setting-pa3ds-touch-drag-about = 按住Shift拖动，或者用你在keys.toml中绑定为拖动的按键，松开按键时触摸也随之松开（"hold"）；或者按一下拿起，再按一下松开（"toggle"）。目前只有宝可拍乐乐和宝可清爽乐需要拖动。
 setting-pa3ds-touch-drag-hold = 按住Shift
 setting-pa3ds-touch-drag-toggle = 按一下拿起，再按一下松开
 setting-pa3ds-amie-descriptions = 描述宝可梦在做什么
-setting-pa3ds-amie-descriptions-about = 在宝可拍乐乐中，在宝可梦开始和停止动作时说出能看到的动作：东张西望、看着你的手、吃东西、举手等着击掌。它的每个动作也会在播放时用它自己的一句话描述。也会说出抚摸带来的心，以及击掌成功。
+setting-pa3ds-amie-descriptions-about = 在宝可拍乐乐和宝可清爽乐中，在宝可梦开始和停止动作时说出能看到的动作：东张西望、看着你的手、吃东西、举手等着击掌。它的每个动作也会在播放时用它自己的一句话描述。也会说出抚摸带来的心，以及击掌成功。
 setting-pa3ds-amie-fidgets = 描述宝可梦的小动作
-setting-pa3ds-amie-fidgets-about = 开启宝可拍乐乐的描述时，也说出宝可梦每隔几秒自己做的小动作。关闭时只说它对你的反应。
+setting-pa3ds-amie-fidgets-about = 开启描述时，也说出宝可梦每隔几秒自己做的小动作。关闭时只说它对你的反应。
 setting-pa3ds-amie-berry_first = 采摘坚果先说树果
 setting-pa3ds-amie-berry_first-about = 按你给树果的顺序说出每只想要树果的宝可梦，先说树果再说宝可梦，如“凰梨果给皮卡丘”；设为false则先说宝可梦，如“皮卡丘想要凰梨果”。
 setting-pa3ds-amie-one_at_a_time = 采摘坚果一次说一只宝可梦
@@ -410,6 +425,12 @@ setting-pa3ds-finder-directions = 宝可搜寻镜的方向
 setting-pa3ds-finder-directions-about = 以角度（“degrees”）或方位（“compass”）告知宝可搜寻镜的朝向和宝可梦所在的方向。
 setting-pa3ds-finder-directions-degrees = 角度
 setting-pa3ds-finder-directions-compass = 方位
+setting-pa3ds-mantine_surf-feedback = 巨翅飞鱼冲浪自动告知的内容
+setting-pa3ds-mantine_surf-feedback-about = 在《究极之日／究极之月》的巨翅飞鱼冲浪中，不按键也能听到的内容：何时向右推、折返、旋转和降落，以及得分、速度、海浪的高度和挡在前方的东西（“speech”）、随巨翅飞鱼爬上海浪和跳跃而升高、在推动滑控钮能加速或还来得及旋转时快速鸣响的提示音，以及在浪尖、浪底和每次旋转结束时的哨声（“tones”）、两者（“both”）或无（“off”）。无论哪种，按键都会回答，结果都会朗读。
+setting-pa3ds-mantine_surf-feedback-both = 语音和提示音
+setting-pa3ds-mantine_surf-feedback-speech = 语音
+setting-pa3ds-mantine_surf-feedback-tones = 提示音
+setting-pa3ds-mantine_surf-feedback-off = 关闭
 setting-pa3ds-extras-base_stats = 超级特训能力显示为数字
 setting-pa3ds-extras-base_stats-about = 在超级特训页面按 R 时，读出游戏以图表绘制的各项能力点数，而不是大致比例。
 setting-pa3ds-extras-hidden_items = 隐藏道具
@@ -417,6 +438,10 @@ setting-pa3ds-extras-hidden_items-about = 在道具类中列出尚未找到的�
 setting-pa3ds-extras-hidden_items-off = 关闭
 setting-pa3ds-extras-hidden_items-underwater = 海底
 setting-pa3ds-extras-hidden_items-all = 所有地方
+setting-pa3ds-extras-trainer_names = 训练家的名字
+setting-pa3ds-extras-trainer_names-about = 以训练家的职业和名字称呼地图上的训练家，而不是以其外表所属的训练家种类：游戏只在对战开始时才显示训练家的名字。
+setting-pa3ds-extras-puzzle_aid = 谜题帮助
+setting-pa3ds-extras-puzzle_aid-about = 说出谜题的解法，而游戏把它留给玩家自己想：X和Y中追赶多丽米亚时的下一步，列在地图列表里；究极之日和究极之月的马玛内的考验中该按哪些按键，用转盘键（R）说出。
 settings-title = 模组设置
 settings-page-general = 常规
 settings-page-speech = 语音
@@ -426,6 +451,7 @@ settings-page-touch = 触摸模式
 settings-page-amie = 宝可拍乐乐
 settings-page-training = 超级特训
 settings-page-finder = 宝可搜寻镜
+settings-page-mantine-surf = 巨翅飞鱼冲浪
 settings-page-extras = 附加功能
 settings-browse = 浏览(&B)...
 settings-language-game = 跟随游戏语言
@@ -523,6 +549,7 @@ kind-crumbled-cliff = 崩塌的悬崖
 ## Battle
 
 battle-battler = { $name } 等级{ $level } { $hp }
+pokemon-form = { $form } { $name }
 battle-share = { $percent }%
 battle-party = { $count }只宝可梦
 

@@ -42,6 +42,7 @@ use crate::core::touch::TouchScreen;
 use crate::core::words::own;
 use crate::games::common::announce::{Announcements, Speaker};
 use crate::games::common::clocks::Clocks;
+use crate::games::common::credits::Credits;
 use crate::games::common::cursors::menu::Blank;
 use crate::games::common::cursors::reader::CursorReader;
 use crate::games::common::cursors::shared::{Rect, Slot};
@@ -205,6 +206,7 @@ pub struct Options {
     /// None is `Tables()`.
     pub tables: Option<Tables>,
     pub drawn: Option<Arc<dyn Memory>>,
+    pub credits: Option<Credits>,
 }
 
 /// The gen 6 readers, and what each sweep and poll does with them, for ORAS or for X and Y.
@@ -216,6 +218,8 @@ pub struct Options {
 pub struct Gen6Profile {
     memory: Arc<dyn Cache>,
     names: Arc<ClassNames>,
+    /// What of the credits the player wants unsaid (`[pa3ds.ui]`).
+    credits: Option<RefCell<Credits>>,
     /// Touch mode's targets as last logged, or None where they are not (`census`).
     census: RefCell<Option<String>>,
     /// What P's ways at each listing are read inside, or None where they are not logged
@@ -336,6 +340,8 @@ pub struct Gen6Profile {
     /// Message windows the field has shown a page in that no talk object kept was showing,
     /// swept for once each, and again after the player enters another zone.
     unheard: RefCell<HashSet<i64>>,
+    /// `GameText.save_question`, whose page no sweep looks for a speaker of.
+    save_question: Option<String>,
     /// Whether a sweep is wanted for the talk object showing a page.
     speaker_wanted: Cell<bool>,
     after_forget: AfterForget,
@@ -413,6 +419,7 @@ impl Gen6Profile {
             contexts,
             tables,
             drawn,
+            credits,
         } = options;
         // The settings file's tables, each handed to the readers it is for (`config.Tables`).
         let tables = tables.unwrap_or_default();
@@ -574,7 +581,12 @@ impl Gen6Profile {
         )));
         let battlers = Rc::new(Battlers::new(memory.clone(), names.clone()));
         let gauges = Rc::new(Gauges::new(memory.clone(), names.clone()));
-        let battle = BattleReader::new(layouts.clone(), battlers.clone(), gauges.clone());
+        let battle = BattleReader::new(
+            layouts.clone(),
+            battlers.clone(),
+            gauges.clone(),
+            text.forms.clone(),
+        );
         // How many Pokémon a trainer has, from the tray of balls its battle opens with (spike 285),
         // said or beeped as the player chose.
         let opponents = (ui.trainer_party != PARTY_OFF)
@@ -597,7 +609,7 @@ impl Gen6Profile {
             Rc::new(py::time::monotonic),
             Some(&named.words(TILES)),
             Some(&named.words(FURNITURE)),
-            &tables.extras.hidden_items,
+            &tables.extras,
         );
         let announcements = Rc::new(RefCell::new(Announcements::with(
             speech.clone(),
@@ -1056,6 +1068,7 @@ impl Gen6Profile {
                     Rc::new(move || subscreens.pace())
                 }),
                 sound: sounds.dragged(),
+                ..touch::ModeOptions::default()
             },
         );
         // The Hoenn map's cursor says nothing between places: a tone says where it is.
@@ -1065,7 +1078,7 @@ impl Gen6Profile {
             tones.clone().map(|tones| {
                 Rc::new(move |start: (f64, f64), end: (f64, f64)| {
                     // The sound thread not starting, raised to the screen's poll in Python.
-                    let _ = tones.glide(start, end);
+                    let _ = tones.glide(start, end, sine);
                 }) as crate::games::gen6::screens::mapcursor::Tone
             }),
         );
@@ -1152,10 +1165,11 @@ impl Gen6Profile {
                 drags: Some({
                     let apps = apps.clone();
                     Rc::new(move || {
-                        apps.borrow()
+                        Ok(apps
+                            .borrow()
                             .running
                             .as_deref()
-                            .is_some_and(|running| subscreen::DRAGS.contains(&running))
+                            .is_some_and(|running| subscreen::DRAGS.contains(&running)))
                     })
                 }),
                 toggle: touch_settings.drag == DRAG_TOGGLE,
@@ -1294,6 +1308,7 @@ impl Gen6Profile {
         };
         named.use_game(Some(sprite), Some(place));
         Gen6Profile {
+            credits: credits.map(RefCell::new),
             memory: cache,
             names: names.clone(),
             census: RefCell::new(census.then(String::new)),
@@ -1351,6 +1366,7 @@ impl Gen6Profile {
             claims,
             zone: Cell::new(None),
             unheard: RefCell::new(HashSet::new()),
+            save_question: text.save_question.clone(),
             speaker_wanted: Cell::new(false),
             after_forget: AfterForget::default(),
             moving: Cell::new(false),
@@ -1548,6 +1564,9 @@ impl Gen6Profile {
         // A battle's sides are said again on a key only while it lasts.
         self.announcements.borrow_mut().forget_sides();
         self.subscreens.started();
+        if let Some(credits) = &self.credits {
+            credits.borrow_mut().started(Some(&started))?;
+        }
         if started == BATTLE {
             self.battle.borrow_mut().begin();
             if let Some(opponents) = &self.opponents {
@@ -1561,7 +1580,7 @@ impl Gen6Profile {
                 &mut self.narrate(),
             )?;
             if DEMOS.contains(&started.as_str()) {
-                scenes.borrow_mut().demo(None, None, &mut self.narrate())?;
+                scenes.borrow_mut().demo(None, &mut self.narrate())?;
             }
         }
         for app in self.own.apps() {
@@ -1620,6 +1639,12 @@ impl Gen6Profile {
         let shown = phase(&*self.memory, "dialogue", || {
             self.dialogue.borrow_mut().poll()
         })?;
+        self.pages_shown(&shown)
+    }
+
+    /// `poll_dialogue` once the dialogue reader has said what it shows: apart for a test to hand
+    /// the pages, where Python's puts a `poll` of its own on the reader.
+    pub(crate) fn pages_shown(&self, shown: &[Shown]) -> Result<bool> {
         let texts: Vec<&str> = shown
             .iter()
             .filter_map(|page| match page {
@@ -1628,16 +1653,16 @@ impl Gen6Profile {
             })
             .collect();
         self.own.heard(&texts)?;
-        self.after_forget.paged(&shown);
-        let said = self.announcements.borrow_mut().pages(&shown)?;
+        self.after_forget.paged(shown);
+        let said = self.announcements.borrow_mut().pages(shown)?;
         if said && let Some(opponents) = &self.opponents {
             opponents.borrow_mut().paged();
         }
         if said && self.apps.borrow().running.as_deref() == Some(FIELD) {
-            self.look_for_speakers(&shown)?;
+            self.look_for_speakers(shown)?;
         }
         if said && let Some(scenes) = &self.scenes {
-            for page in &shown {
+            for page in shown {
                 if let Shown::Page(page) = page {
                     scenes.borrow_mut().heard(
                         page.index,
@@ -1661,10 +1686,15 @@ impl Gen6Profile {
     /// on, where no sweep of new blocks looks, and the first pages Mom said in the house had no
     /// name to them (movie1, 2026-09-26). Asked as the talk starts, the sweep finds it for the
     /// pages after; swept for at every door instead, the replays went their own way.
+    ///
+    /// Not for the question before saving, which nobody asks: the sweep took the second the Yes
+    /// and No came up in, and "YES" was said 1.2 s after the question, or not at all where the
+    /// player had answered it, 23 times of 64 on the tapes.
     fn look_for_speakers(&self, shown: &[Shown]) -> Result<()> {
         for page in shown {
             if let Shown::Page(page) = page
                 && !self.unheard.borrow().contains(&page.window)
+                && Some(&page.text) != self.save_question.as_ref()
                 && !self.speaker.shows(page.window)?
             {
                 self.unheard.borrow_mut().insert(page.window);
@@ -1731,7 +1761,9 @@ impl Gen6Profile {
         let chase = phase(&*self.memory, "rows", || {
             self.sources
                 .borrow_mut()
-                .moved(&|| self.cursors.borrow().windows())
+                .moved(&|| self.cursors.borrow().windows(), &|| {
+                    self.cursors.borrow().pictures()
+                })
         })?;
         if chase.any(Chase::ROW | Chase::DETAILS) {
             self.chasing.set(rows::CHASE);
@@ -1793,7 +1825,10 @@ impl Gen6Profile {
                     .track(self.layouts.panes(lyt::WINDOW_CLASS))?;
             }
             let exclude: HashSet<i64> = self.dialogue.borrow().line_objects().iter().collect();
-            let screen = self.screen.borrow_mut().poll(&exclude, hold)?;
+            let mut screen = self.screen.borrow_mut().poll(&exclude, hold)?;
+            if let Some(credits) = &self.credits {
+                screen = credits.borrow().heard(screen);
+            }
             // A message box's lines lead to a window typing into them before any sweep finds it.
             let lines: Vec<i64> = screen.message_lines.iter().copied().collect();
             self.dialogue.borrow_mut().watch(&lines);

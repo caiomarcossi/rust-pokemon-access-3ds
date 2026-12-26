@@ -21,12 +21,15 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use crate::core::config::{HIDDEN_OFF, Navigation, PARTY_BEEPS, PARTY_OFF, PokeFinder, Ui};
+use crate::core::config::{
+    Amie, DRAG_TOGGLE, HIDDEN_OFF, MantineSurf, Navigation, PARTY_BEEPS, PARTY_OFF, PokeFinder,
+    Touch, Ui,
+};
 use crate::core::discovery::Found;
 use crate::core::heaps::ReadEach;
 use crate::core::keys::shifted;
@@ -35,26 +38,35 @@ use crate::core::names::{FURNITURE, MODELS, Names};
 use crate::core::pathfind::EIGHTHS;
 use crate::core::rtti::{ClassNames, demangle};
 use crate::core::speech::{Category, Speech};
-use crate::core::tones::{Tones, triangle, working};
+use crate::core::tones::{Tones, sine, triangle, working};
+use crate::core::touch::TouchScreen;
 use crate::core::words::own;
 use crate::games::common::announce::Announcements;
 use crate::games::common::battle::{MAX_ASKS, REASK};
+use crate::games::common::credits::Credits;
 use crate::games::common::cursors::reader::CursorReader;
 use crate::games::common::cursors::shared::cursors_off;
 use crate::games::common::dialogue::DialogueReader;
+use crate::games::common::feedback::{FeedbackSounds, WRONG_SOUND};
 use crate::games::common::field::ground::{GALLOP, Ground, JET, ROCK_SMASH, STRENGTH, SURF};
 use crate::games::common::field::guide::FieldSource;
-use crate::games::common::field::keys::{Bindings, Contexts, DEFAULT_CONTEXTS, FINDER};
+use crate::games::common::field::keys::{
+    Bindings, Contexts, DEFAULT_CONTEXTS, FINDER, MANTINE_SURF, PELAGO as PELAGO_KEYS,
+    PELAGO_BEANS, ROLLER, STYLUS,
+};
 use crate::games::common::field::navigate::{self, Navigator};
 use crate::games::common::field::pad::{ARRIVAL_QUIET, facing_tone};
 use crate::games::common::field::things::{Field, Interactable, Naming};
+use crate::games::common::forms::form_names;
 use crate::games::common::layout::Layouts;
 use crate::games::common::lyt as common_lyt;
+use crate::games::common::petting::{Moods, Petted, StylusKeys};
 use crate::games::common::scenes::{Scene, Scenes};
 use crate::games::common::screen::{self, Pictures, ScreenText, ScreenTextReader};
 use crate::games::common::screen_announce::{Heard, ScreenAnnouncer, one_line};
 use crate::games::common::screen_order;
 use crate::games::common::session::{Profile, Ways};
+use crate::games::common::touch::{ModeOptions, Target, Tone, TouchMode, Touching, default_touch};
 use crate::games::sm::anchors::{NAME_ENTRY, SunAnchors};
 use crate::games::sm::apps::{self, RunningApp};
 use crate::games::sm::field::camera_regions::CameraSource;
@@ -62,20 +74,34 @@ use crate::games::sm::field::reader::{self as field, Fieldmap, SunFieldReader, W
 use crate::games::sm::field::zones::SunZones;
 use crate::games::sm::finder::{self, Beeper, FinderReader};
 use crate::games::sm::heaps::InMemory;
+use crate::games::sm::images::Images;
+use crate::games::sm::pelago::{PROCESS as PELAGO, Pelago};
+use crate::games::sm::refresh::{
+    CHOICE, PROCESS as REFRESH, Reads, Refresh, VIEW as REFRESH_VIEW, choosing,
+};
+use crate::games::sm::roller::{CHARJABUG, Roller};
+use crate::games::sm::rom::clothes::Clothes;
 use crate::games::sm::rom::gametext::{
-    LAPRAS_PADDLE, MACHAMP_SHOVE, MUDSDALE_GALLOP, SHARPEDO_JET, SunGameText, TAUROS_CHARGE,
+    FORM_NAMES, LAPRAS_PADDLE, MACHAMP_SHOVE, MUDSDALE_GALLOP, SHARPEDO_JET, SPECIES, SunGameText,
+    TAUROS_CHARGE,
 };
 use crate::games::sm::rom::text::SunText;
+use crate::games::sm::rotom::{RotomEyes, SOUND as ROTOM_SOUND};
 use crate::games::sm::screens::bag;
 use crate::games::sm::screens::battle::{self, SunBattleReader, SunOpponentsParty};
+use crate::games::sm::screens::beans;
 use crate::games::sm::screens::r#box;
 use crate::games::sm::screens::langselect::{self, LangSelectReader};
 use crate::games::sm::screens::moved::CHASE;
+use crate::games::sm::screens::ride::Rides;
 use crate::games::sm::screens::shop;
 use crate::games::sm::screens::sources::CursorSources;
 use crate::games::sm::screens::summary;
+use crate::games::sm::screens::xmenu::MenuMarks;
 use crate::games::sm::screens::{lists, party};
+use crate::games::sm::surf::{self, Sounder, SurfReader};
 use crate::games::sm::talk::{self, Speakers};
+use crate::games::sm::touch_targets::SunTouchTargets;
 use crate::games::sm::{SUN_LAYOUT, VersionLayout, lyt, msgwin};
 use crate::py::{self, Log, Result};
 
@@ -116,7 +142,7 @@ pub fn heap_classes() -> Vec<&'static str> {
 /// Without a message window class there is nothing to read: not this game, or not this version.
 pub const REQUIRED: [&str; 2] = msgwin::CLASSES;
 /// Seconds between follows of the GameManager's chains (`anchors`), and at once as an app starts,
-/// as gen 6 follows its app's.
+/// as gen 6 follows its app's, or as the Bag draws a layout not known (`_poll_screen`).
 pub const ANCHOR_EVERY: f64 = 0.2;
 
 /// Python's `SunProfile(...)` arguments after `memory`, `names`, `speech` and `log`, each as Python
@@ -147,12 +173,15 @@ pub struct Options {
     pub layout: Option<VersionLayout>,
     /// `[pa3ds.extras] hidden_items`; None is `HIDDEN_OFF`.
     pub hidden_items: Option<String>,
+    /// `[pa3ds.extras] puzzle_aid`.
+    pub puzzle_aid: bool,
     pub tones: Option<Rc<Tones>>,
     pub types: Option<summary::Types>,
     pub game_manager: Option<i64>,
     pub now: Option<Arc<dyn Memory>>,
     pub cameras: Option<Arc<dyn CameraSource>>,
     pub works: Option<field::Works>,
+    pub clothes: Option<Rc<Clothes>>,
     pub ways: Option<Ways>,
     /// Whether a player is at the keys (`Guide.seek`).
     pub played: bool,
@@ -160,6 +189,18 @@ pub struct Options {
     pub contexts: Option<Contexts>,
     /// `[pa3ds.finder]`; None is its default.
     pub poke_finder: Option<PokeFinder>,
+    /// `[pa3ds.mantine_surf]`; None is its default.
+    pub mantine_surf: Option<MantineSurf>,
+    pub credits: Option<Credits>,
+    /// None is `default_touch`.
+    pub touch: Option<Touch>,
+    pub touch_screen: Option<Rc<dyn TouchScreen>>,
+    pub census: bool,
+    /// `[pa3ds.amie]`; None is its default.
+    pub amie: Option<Amie>,
+    pub drawn: Option<Reads>,
+    /// None plays none.
+    pub sounds: Option<Rc<FeedbackSounds>>,
 }
 
 /// Sun's readers, and what each sweep and poll does with them.
@@ -174,6 +215,7 @@ pub struct Options {
 /// the profile.
 pub struct SunProfile {
     contexts: Contexts,
+    credits: Option<RefCell<Credits>>,
     memory: Arc<dyn Memory>,
     /// What P's ways at each listing are read inside, or None where they are not logged
     /// (`app.Settings.ways`).
@@ -195,7 +237,7 @@ pub struct SunProfile {
     pub langselect: RefCell<LangSelectReader>,
     /// The class of the app running, as `poll_app` last learnt it. Shared with the dialogue's
     /// `says_retyped` and the cursor sources' `app`.
-    app: Rc<RefCell<Option<String>>>,
+    pub(crate) app: Rc<RefCell<Option<String>>>,
     stats_seen: RefCell<Option<String>>,
     /// A level-up's stats panel as the last poll read it, and as it was last said.
     stats_said: RefCell<Option<String>>,
@@ -219,7 +261,7 @@ pub struct SunProfile {
     pub now: Rc<Cell<f64>>,
     /// Every screen's cursor source, the Mart's, the PC Box's, the Bag's, the lists', a
     /// battle's menus' and the summary's pages, asked in their order (`sources`, ADR-0044).
-    pub sources: RefCell<CursorSources>,
+    pub sources: Rc<RefCell<CursorSources>>,
     /// Ticks the move last read is still chased for.
     chasing: Cell<i64>,
     /// Whether the screen poll running is a chase's, which the polls a wait counts are not:
@@ -230,6 +272,9 @@ pub struct SunProfile {
     /// The works the drawn lists held at their last read that held any (`_poll_screen`). A set
     /// only tested.
     drawn_before: RefCell<HashSet<i64>>,
+    /// The Bag's works drawn that no layout is known by, though the chains were followed for
+    /// them: each is followed for once (`_poll_screen`).
+    unknown: RefCell<HashSet<i64>>,
     pub scenes: Option<RefCell<Scenes>>,
     /// The message windows read: the last sweep's, and any a util has held since.
     windows: RefCell<Vec<i64>>,
@@ -238,6 +283,23 @@ pub struct SunProfile {
     pub field: Rc<SunFieldReader>,
     /// The Poké Finder's view, its compass turned as the field's is (spike 347).
     pub finder: RefCell<FinderReader>,
+    pub eyes: Option<Rc<RotomEyes>>,
+    marks: Rc<MenuMarks>,
+    pub surf: RefCell<SurfReader>,
+    pub roller: RefCell<Roller>,
+    /// The game's own sounds beside Rotom's eyes, touch mode's drags and the stylus's edges.
+    sounds: Rc<FeedbackSounds>,
+    /// The bottom screen's buttons, where a screen needs a touch, and Poké Pelago's beans and
+    /// Pokémon, walked and tapped on the player's keys as in gen 6 (ADR-0009): Python's
+    /// `self.touch` is the navigator's `touch`, which it owns here.
+    pub pelago: Option<Rc<Pelago>>,
+    /// Pokémon Refresh's own keys, the arrows that move the stylus.
+    stylus: Option<Rc<RefCell<StylusKeys>>>,
+    refresh: Option<Rc<RefCell<Refresh>>>,
+    /// What is said in Pokémon Refresh at each poll.
+    petting: Vec<Petting>,
+    /// The names `census` last logged, or None where it logs nothing.
+    census: RefCell<Option<Vec<String>>>,
     pub navigator: RefCell<Navigator>,
     /// The name of the place the player was last polled in.
     place: RefCell<Option<String>>,
@@ -258,6 +320,26 @@ pub struct SunProfile {
     /// and their own name's place.
     #[allow(dead_code)]
     spoke: Rc<Cell<Option<(i64, Option<Naming>)>>>,
+}
+
+/// `reader.poll(app)` of one of `SunProfile`'s petting readers, `Refresh`, `StylusKeys` or `Moods`,
+/// each handed touch mode, which Python's keep.
+type Petting =
+    Box<dyn Fn(Option<&str>, &mut dyn Touching) -> Result<Vec<(String, String, Option<Category>)>>>;
+
+/// The cursor sources, for the readers they are built after: Python's lambdas look `self.sources`
+/// up as they are called.
+type Later = Rc<OnceCell<Weak<RefCell<CursorSources>>>>;
+
+/// What `ask` makes of the cursor sources, nothing else holding them while the screen's words or
+/// the cursors are read.
+fn of_sources<R>(later: &Later, ask: impl FnOnce(&CursorSources) -> R) -> R {
+    let sources = later
+        .get()
+        .and_then(Weak::upgrade)
+        .expect("the profile holds its sources");
+    let sources = sources.borrow();
+    ask(&sources)
 }
 
 /// `SunProfile._spoken_to`: what the field's listing calls the person on this move model, or
@@ -328,7 +410,12 @@ impl SunProfile {
     /// is still wet. `ways` is what P's ways at each listing are read inside, or None where
     /// they are not logged (`app.Settings.ways`). `contexts` are the keys of a screen with
     /// keys of its own, the Poké Finder's alone in Sun (`keys.FINDER`), and `poke_finder` how the
-    /// Finder is heard (`[pa3ds.finder]`).
+    /// Finder is heard (`[pa3ds.finder]`), `mantine_surf` how Mantine Surf is
+    /// (`[pa3ds.mantine_surf]`), and `puzzle_aid` is `[pa3ds.extras]`'s. `credits` is what of the
+    /// credits the player wants unsaid (`[pa3ds.ui]`). `touch` is how touch mode's keys walk
+    /// (`[pa3ds.touch]`), `touch_screen` what it taps on, None in a replay, and `census` logs its
+    /// targets as they change (`census`). `amie` is how Pokémon Refresh is described, as
+    /// Pokémon-Amie is (`[pa3ds.amie]`), and `drawn` reads its picture of parts (`refresh`).
     pub fn with(
         memory: Arc<dyn Memory>,
         names: Arc<ClassNames>,
@@ -352,21 +439,40 @@ impl SunProfile {
             ultra_names,
             layout,
             hidden_items,
+            puzzle_aid,
             tones,
             types,
             game_manager,
             now,
             cameras,
             works,
+            clothes,
             ways,
             played,
             contexts,
             poke_finder,
+            mantine_surf,
+            credits,
+            touch,
+            touch_screen,
+            census,
+            amie,
+            drawn,
+            sounds,
         } = options;
         // The layout readers follow pointers down each layout's tree to its words, a pointer out
         // of Sun's memory read as zeros.
-        let panes: Arc<dyn Memory> = Arc::new(InMemory::new(memory.clone()));
-        let layouts = Rc::new(Layouts::new(panes.clone(), names.clone(), lyt::SHAPE));
+        let in_memory = Arc::new(InMemory::new(memory.clone()));
+        let panes: Arc<dyn Memory> = in_memory.clone();
+        let layouts = Rc::new(Layouts::with_burst(
+            panes.clone(),
+            names.clone(),
+            lyt::SHAPE,
+            None,
+            Some(Rc::new(move |reads: &[(i64, i64)]| {
+                in_memory.read_each(reads)
+            })),
+        ));
         let app: Rc<RefCell<Option<String>>> = Rc::default();
         // The options retype TEXT SPEED's description at each turn of its value, to show its speed,
         // and it was said again at each (us_options), as gen 6 leaves it.
@@ -398,6 +504,8 @@ impl SunProfile {
             },
             layout.unwrap_or(SUN_LAYOUT).status_pokemon,
         ));
+        let images = Rc::new(Images::new(panes.clone(), names.clone(), layouts.clone()));
+        let later: Later = Rc::default();
         let pictures = Rc::new(summary::Pictures::new(
             layouts.clone(),
             {
@@ -409,10 +517,15 @@ impl SunProfile {
             text.clone(),
             types.as_ref(),
             summary_types.clone(),
+            images.clone(),
+            {
+                let later = later.clone();
+                Rc::new(move || of_sources(&later, |sources| sources.r#box.holds.borrow().clone()))
+            },
         ));
 
         // The Bag's pockets are titles its frame says (`bag`), each left unsaid on the screen.
-        let mut screen = ScreenTextReader::with(
+        let mut screen = ScreenTextReader::with_pictured(
             panes.clone(),
             names.clone(),
             layouts.clone(),
@@ -423,6 +536,7 @@ impl SunProfile {
                 let pictures = pictures.clone();
                 Rc::new(move |pane| pictures.name(pane)) as Pictures
             }),
+            Rc::new(summary::pictured),
             IndexMap::new(),
             match &text {
                 None => HashSet::new(),
@@ -440,14 +554,83 @@ impl SunProfile {
                 .collect(),
             },
         );
-        screen.set_reworded({
-            let pictures = pictures.clone();
-            // Words apart, and the pictures hung from panes of their own their
-            // panel's (`summary.Pictures.reworded`).
-            Rc::new(move |found| pictures.reworded(lyt::words_apart(found)?))
-        });
-        let cursors = CursorReader::with(layouts.clone(), names.clone(), None, true, None);
+        screen.set_alone(
+            summary::BANNERS
+                .iter()
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+                .collect(),
+        );
         let ui = ui.unwrap_or_default();
+        let gap = if ui.pauses { ", " } else { " " };
+        let anchors = game_manager.map(|game_manager| {
+            Rc::new(RefCell::new(SunAnchors::with(
+                memory.clone(),
+                names.clone(),
+                game_manager,
+                layout.unwrap_or(SUN_LAYOUT),
+            )))
+        });
+        let view_of = |view: fn(&SunAnchors) -> &Cell<i64>| -> Rc<dyn Fn() -> i64> {
+            let anchors = anchors.clone();
+            Rc::new(move || match &anchors {
+                None => 0,
+                Some(anchors) => view(&anchors.borrow()).get(),
+            })
+        };
+        let rides = Rc::new(Rides::new(
+            panes.clone(),
+            layouts.clone(),
+            view_of(|anchors| &anchors.ride_view),
+            layout.unwrap_or(SUN_LAYOUT).ride_arrows,
+            gap,
+        ));
+        let marks = Rc::new(MenuMarks::new(
+            panes.clone(),
+            layouts.clone(),
+            view_of(|anchors| &anchors.icons_view),
+            layout.unwrap_or(SUN_LAYOUT).menu_save,
+            gap,
+        ));
+        screen.set_reworded({
+            let (pictures, layouts, images) = (pictures.clone(), layouts.clone(), images.clone());
+            let (app, later) = (app.clone(), later.clone());
+            let (rides, marks) = (rides.clone(), marks.clone());
+            // Words apart, and the pictures hung from panes of their own their
+            // panel's (`summary.Pictures.reworded`), and a Mart's count with its label.
+            // Poké Pelago's numbers are named by what each counts (`beans`), and where Refresh
+            // chooses another Pokémon each number is a row of pictures (`refresh.choosing`).
+            Rc::new(move |found| {
+                if app.borrow().as_deref() == Some(PELAGO) {
+                    of_sources(&later, |sources| {
+                        sources.beans.reworded(found, Some(&*images))
+                    })
+                } else if app.borrow().as_deref() == Some(CHOICE) {
+                    choosing(&layouts, found)
+                } else {
+                    let found = pictures.reworded(lyt::words_apart(found)?)?;
+                    marks.reworded(rides.reworded(shop::in_bag(&layouts, found)?)?)
+                }
+            })
+        });
+        let cursors = CursorReader::with_buttons(
+            layouts.clone(),
+            names.clone(),
+            None,
+            true,
+            Some(Rc::new(move |picture| images.words(picture))),
+            None,
+            None,
+            None,
+            Rc::new(|| false),
+            {
+                let later = later.clone();
+                Rc::new(move || of_sources(&later, CursorSources::buttons))
+            },
+            {
+                let later = later.clone();
+                Rc::new(move || of_sources(&later, CursorSources::naming))
+            },
+        );
         let screen_announcer =
             ScreenAnnouncer::with_clocks(speech.clone(), log.clone(), ui.pauses, None, true);
         let people: Rc<RefCell<IndexMap<i64, Interactable>>> = Rc::default();
@@ -455,6 +638,9 @@ impl SunProfile {
         let zone: Rc<Cell<Option<i64>>> = Rc::default();
         // The navigator's, built below: Python's `_spoken_to` asks `self.navigator`.
         let naming: Rc<OnceCell<Arc<navigate::Naming>>> = Rc::default();
+        let rotom = game_text
+            .as_ref()
+            .and_then(|game_text| game_text.species_name(talk::ROTOM));
         let speakers = Rc::new(Speakers::with(
             memory.clone(),
             names.clone(),
@@ -463,11 +649,20 @@ impl SunProfile {
                     (people.clone(), spoke.clone(), zone.clone(), naming.clone());
                 Rc::new(move |model| spoken_to(&people, &zone, &spoke, naming.get(), model))
             },
-            game_text
-                .as_ref()
-                .and_then(|game_text| game_text.species_name(talk::ROTOM)),
+            rotom.clone(),
         ));
-        let battle = SunBattleReader::new(panes.clone(), names.clone(), layouts.clone());
+        let forms = match (&text, &types) {
+            (Some(text), Some(types)) => {
+                let species = text.lines(SPECIES);
+                form_names(
+                    &text.lines(FORM_NAMES),
+                    &types.forms(species.len() as i64 - 1),
+                    &species,
+                )
+            }
+            _ => IndexMap::new(),
+        };
+        let battle = SunBattleReader::new(panes.clone(), names.clone(), layouts.clone(), forms);
         // A battle shows no plate: its pages are said as they come, its question before the menu
         // under it (us_battling_hau), but after the HP a gauge is still counting to.
         let announcements = Rc::new(RefCell::new(Announcements::with(
@@ -516,19 +711,11 @@ impl SunProfile {
         let running = Rc::new(RefCell::new(RunningApp::new(memory.clone(), names.clone())));
         // What the readers read, followed from the GameManager as the game reaches it, where a
         // sweep found it seconds on: the X menu's util waited for the next whole sweep (spike 325).
-        let anchors = game_manager.map(|game_manager| {
-            Rc::new(RefCell::new(SunAnchors::with(
-                memory.clone(),
-                names.clone(),
-                game_manager,
-                layout.unwrap_or(SUN_LAYOUT),
-            )))
-        });
         // Every screen's cursor source, the Mart's, the PC Box's, the Bag's, the lists', a
         // battle's menus' and the summary's pages, asked in their order (`sources`, ADR-0044).
         let screen = Rc::new(RefCell::new(screen));
         let cursors = Rc::new(RefCell::new(cursors));
-        let sources = CursorSources::new(
+        let sources = Rc::new(RefCell::new(CursorSources::new(
             memory.clone(),
             names.clone(),
             layouts.clone(),
@@ -547,8 +734,10 @@ impl SunProfile {
                 Rc::new(move || app.borrow().clone())
             },
             log.clone(),
+            ui.pauses,
             now,
-        );
+        )));
+        let _ = later.set(Rc::downgrade(&sources));
         // The field: the player's zone and cell and what is around them (spike 113), walked by
         // ORAS's navigator, and P's way found through the walls out of the ROM (spike 114).
         // Without them, P says where the thing is and that no way is known.
@@ -556,7 +745,7 @@ impl SunProfile {
         let polled_at = Rc::new(Cell::new(0.0));
         let routes = walls.is_some();
         let named = named.unwrap_or_else(|| Arc::new(Names::default()));
-        let reader = Rc::new(SunFieldReader::with_furniture(
+        let reader = SunFieldReader::with_furniture(
             memory.clone(),
             names.clone(),
             zones.clone(),
@@ -579,12 +768,13 @@ impl SunProfile {
                 Rc::new(move || anchors.borrow().holding.get()) as field::Holding
             }),
             cameras,
-            works,
+            works.clone(),
             {
                 let polled_at = polled_at.clone();
                 Rc::new(move || polled_at.get())
             },
-        ));
+        );
+        let reader = Rc::new(reader.with_plaza(text.clone(), clothes));
         // The Poké Finder's view, its compass turned as the field's is (spike 347).
         let heard = poke_finder.unwrap_or_default();
         let finder = FinderReader::new(
@@ -601,6 +791,36 @@ impl SunProfile {
             tones.clone().map(|tones| tones as Rc<dyn Beeper>),
             &heard.feedback,
             &heard.directions,
+        );
+        let surf = SurfReader::new(
+            memory.clone(),
+            {
+                let game_text = game_text.clone();
+                Rc::new(move |number| game_text.as_ref()?.species_name(number))
+            },
+            {
+                let game_text = game_text.clone();
+                Rc::new(move |line| {
+                    match game_text
+                        .as_ref()
+                        .and_then(|game_text| game_text.text.as_ref())
+                    {
+                        None => Ok(None),
+                        Some(text) => text.line(surf::MOVES_FILE, Some(line)),
+                    }
+                })
+            },
+            tones.clone().map(|tones| tones as Rc<dyn Sounder>),
+            &mantine_surf.unwrap_or_default().feedback,
+            works.clone().unwrap_or_else(|| Rc::new(|_flag| Ok(None))),
+        );
+        let roller = Roller::new(
+            layout.unwrap_or(SUN_LAYOUT).roller,
+            works,
+            game_text
+                .as_ref()
+                .and_then(|game_text| game_text.species_name(CHARJABUG)),
+            puzzle_aid,
         );
         // The game's own words for its people, signs, things and doors, behind the player's names
         // and ahead of the shipped (spike 291, ADR-0023).
@@ -626,6 +846,147 @@ impl SunProfile {
                     })
                 }),
             );
+        }
+        // The bottom screen's buttons, where a screen needs a touch, and Poké Pelago's beans and
+        // Pokémon, walked and tapped on the player's keys as in gen 6 (ADR-0009).
+        let eyes = match (&anchors, &rotom) {
+            (Some(anchors), Some(rotom)) if layout.unwrap_or(SUN_LAYOUT).roto_loto => {
+                let anchors = anchors.clone();
+                Some(Rc::new(RotomEyes::new(
+                    memory.clone(),
+                    names.clone(),
+                    Rc::new(move || anchors.borrow().menu_view.get()),
+                    rotom.clone(),
+                )))
+            }
+            _ => None,
+        };
+        let sounds = sounds.unwrap_or_else(|| Rc::new(FeedbackSounds::new(log.clone(), None)));
+        let touch = touch.unwrap_or_else(default_touch);
+        let mut pelago: Option<Rc<Pelago>> = None;
+        let mut stylus: Option<Rc<RefCell<StylusKeys>>> = None;
+        let mut refresh: Option<Rc<RefCell<Refresh>>> = None;
+        let mut petting: Vec<Petting> = Vec::new();
+        let mut touch_mode: Option<TouchMode> = None;
+        // Python's `self.touch.targets`, asked by the drag key too.
+        let mut offered: Option<Rc<dyn Fn() -> Result<Vec<Target>>>> = None;
+        if let (Some(text), Some(game_text), Some(anchors)) = (&text, &game_text, &anchors) {
+            let line = {
+                let text = text.clone();
+                Rc::new(move |file, line| text.line(file, line))
+            };
+            let isle = Rc::new(Pelago::new(
+                panes.clone(),
+                names.clone(),
+                {
+                    let (app, running) = (app.clone(), running.clone());
+                    Rc::new(move || {
+                        if app.borrow().as_deref() == Some(PELAGO) {
+                            running.borrow().process()
+                        } else {
+                            None
+                        }
+                    })
+                },
+                line.clone(),
+                {
+                    let game_text = game_text.clone();
+                    Rc::new(move |number| game_text.species_name(number))
+                },
+            ));
+            let held: Rc<Cell<bool>> = Rc::default();
+            let page = Refresh::new(
+                memory.clone(),
+                names.clone(),
+                {
+                    let (app, anchors) = (app.clone(), anchors.clone());
+                    Rc::new(move || {
+                        if app.borrow().as_deref() == Some(REFRESH) {
+                            anchors.borrow().view_of(REFRESH_VIEW)
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                },
+                held.clone(),
+                line.clone(),
+                drawn,
+            )
+            .shared();
+            let mut targets = SunTouchTargets::with(
+                panes.clone(),
+                names.clone(),
+                layouts.clone(),
+                {
+                    let anchors = anchors.clone();
+                    Rc::new(move || anchors.borrow().views())
+                },
+                {
+                    let screen = screen.clone();
+                    Rc::new(move || screen.borrow().on_screen())
+                },
+                line,
+                rotom,
+                eyes.clone(),
+                {
+                    let (isle, page) = (isle.clone(), page.clone());
+                    Rc::new(move |free| {
+                        let mut found = isle.targets(free)?;
+                        found.extend(page.borrow_mut().targets()?);
+                        Ok(found)
+                    })
+                },
+                gap,
+            );
+            targets.icons = layout.unwrap_or(SUN_LAYOUT).menu_icons.to_vec();
+            targets.rides = Some(rides);
+            targets.marks = Some(marks.clone());
+            pelago = Some(isle);
+            let found: Rc<dyn Fn() -> Result<Vec<Target>>> = Rc::new(move || targets.targets());
+            offered = Some(found.clone());
+            touch_mode = Some(TouchMode::new(
+                found,
+                log.clone(),
+                ModeOptions {
+                    screen: touch_screen,
+                    tone: tones.clone().map(|tones| {
+                        Rc::new(move |across: f64, down: f64| {
+                            // The sound thread not starting, raised to the key's handler in Python.
+                            let _ = tones.play(across, down, sine);
+                        }) as Tone
+                    }),
+                    settings: touch.clone(),
+                    sound: sounds.dragged(),
+                    held,
+                    ..ModeOptions::default()
+                },
+            ));
+            // Pokémon Refresh, petted as Pokémon-Amie is (`common.petting`): read first at each
+            // poll, as the stylus's keys and the moods ask it.
+            let amie = amie.unwrap_or_default();
+            let keys = Rc::new(RefCell::new(StylusKeys::new(
+                page.clone(),
+                {
+                    let sounds = sounds.clone();
+                    Rc::new(move |why: &str| sounds.heard(WRONG_SOUND, why))
+                },
+                page.borrow().labels(),
+            )));
+            petting.push({
+                let page = page.clone();
+                Box::new(move |app, touch| Refresh::poll(&page, app, touch))
+            });
+            petting.push({
+                let keys = keys.clone();
+                Box::new(move |app, touch| keys.borrow().poll(app, touch))
+            });
+            if amie.descriptions {
+                let moods = RefCell::new(Moods::new(page.clone(), amie.fidgets));
+                petting.push(Box::new(move |app, touch| {
+                    moods.borrow_mut().poll(app, touch)
+                }));
+            }
+            (stylus, refresh) = (Some(keys), Some(page));
         }
         // What breaks a rock is said where ORAS says Rock Smash, what pushes a boulder where it
         // says Strength, and what rides over water where it says Surf, by the game's own name
@@ -668,6 +1029,20 @@ impl SunProfile {
                     let announcements = announcements.clone();
                     Rc::new(move |player| Ok(announcements.borrow().sides(player)))
                 }),
+                touch: touch_mode,
+                drags: Some({
+                    let app = app.clone();
+                    Rc::new(move || {
+                        if app.borrow().as_deref() == Some(REFRESH) {
+                            return Ok(true);
+                        }
+                        Ok(match &offered {
+                            None => false,
+                            Some(offered) => offered()?.iter().any(|target| target.rest != 0.0),
+                        })
+                    })
+                }),
+                toggle: touch.drag == DRAG_TOGGLE,
                 speaker: Some({
                     let spoke = spoke.clone();
                     Rc::new(move || spoke.get())
@@ -683,6 +1058,7 @@ impl SunProfile {
         let _ = naming.set(navigator.naming());
         SunProfile {
             contexts: contexts.unwrap_or_else(|| DEFAULT_CONTEXTS.clone()),
+            credits: credits.map(RefCell::new),
             memory,
             ways,
             phase: phases,
@@ -712,17 +1088,28 @@ impl SunProfile {
             anchors,
             anchored: Cell::new(-ANCHOR_EVERY),
             now: polled_at,
-            sources: RefCell::new(sources),
+            sources,
             chasing: Cell::new(0),
             chased: Cell::new(false),
             cursor_said: Cell::new(false),
             drawn_before: RefCell::new(HashSet::new()),
+            unknown: RefCell::new(HashSet::new()),
             scenes,
             windows: RefCell::new(Vec::new()),
             utils: RefCell::new(Vec::new()),
             zones,
             field: reader,
             finder: RefCell::new(finder),
+            eyes,
+            marks,
+            surf: RefCell::new(surf),
+            roller: RefCell::new(roller),
+            sounds,
+            pelago,
+            stylus,
+            refresh,
+            petting,
+            census: RefCell::new(census.then(Vec::new)),
             navigator: RefCell::new(navigator),
             place: RefCell::new(None),
             zone,
@@ -767,6 +1154,11 @@ impl SunProfile {
             anchors.borrow_mut().poll_running(app.as_deref())
         })?;
         self.sources.borrow_mut().followed();
+        self.take_in(anchored)
+    }
+
+    /// Hand the readers what the GameManager's chains led to that is new.
+    fn take_in(&self, anchored: Option<Found>) -> Result<()> {
         if let Some(anchored) = anchored {
             (self.log)(&format!("anchors: {}", anchored.counts()));
             self.track(&anchored)?;
@@ -775,7 +1167,7 @@ impl SunProfile {
     }
 
     fn _poll_app(&self) -> Result<bool> {
-        let (started, late, running, demo) = self.phase("app", || {
+        let (started, late, demo) = self.phase("app", || {
             let started = self.apps.borrow_mut().poll()?;
             let late = if started.is_none() {
                 self.apps.borrow_mut().late_name()?
@@ -791,11 +1183,11 @@ impl SunProfile {
                 Some(at) => self.apps.borrow().demo_at(at)?,
                 None => None,
             };
-            Ok((started, late, running, demo))
+            Ok((started, late, demo))
         })?;
-        if let Some(late) = late {
+        if let Some(late) = &late {
             *self.app.borrow_mut() = Some(late.clone());
-            (self.log)(&format!("app: the one started is {}", demangle(&late)));
+            (self.log)(&format!("app: the one started is {}", demangle(late)));
             // Kevin's battle on Route 1 was named a poll after it started (spike 318).
             if late == apps::BATTLE
                 && let Some(opponents) = &self.opponents
@@ -803,25 +1195,25 @@ impl SunProfile {
                 opponents.borrow_mut().begin();
             }
         }
-        if let (Some(demo), Some(running)) = (demo, &running) {
+        if let Some(demo) = demo {
             (self.log)(&format!("app: demo {demo}"));
-            // The field's demos are numbered apart from the app's, and a scene over one names it.
             if let Some(scenes) = &self.scenes {
-                let app = if running == apps::DEMO {
-                    None
-                } else {
-                    Some(demangle(running))
-                };
-                scenes
-                    .borrow_mut()
-                    .demo(Some(demo), app.as_deref(), &mut self.narrate())?;
+                scenes.borrow_mut().demo(Some(demo), &mut self.narrate())?;
             }
+        }
+        if let Some(credits) = &self.credits
+            && (late.is_some() || started.is_some())
+        {
+            let running = match &started {
+                None => late.as_deref(),
+                Some((_, name)) => name.as_deref(),
+            };
+            credits.borrow_mut().started(running)?;
         }
         let Some((pointer, name)) = started else {
             return Ok(false);
         };
         *self.app.borrow_mut() = name.clone();
-        self.sources.borrow_mut().started();
         let what = match &name {
             None => format!("the manager pointing at {pointer:#010x}"),
             Some(name) => demangle(name),
@@ -843,8 +1235,45 @@ impl SunProfile {
         Ok(true)
     }
 
-    /// Poll the language choice, a Poké Mart's list and the PC Box, which say their own
-    /// items. Returns whether one said anything.
+    /// Tell the scenes the pages just said: a first page waits for its speaker's name, so a
+    /// scene follows the page as it is said.
+    fn _follow_pages(&self) -> Result<()> {
+        if let Some(scenes) = &self.scenes {
+            let pages = self.announcements.borrow().said.clone();
+            for page in pages {
+                scenes.borrow_mut().heard(
+                    page.index,
+                    &page.text,
+                    self.zone.get(),
+                    &mut self.narrate(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every tick: follow Mantine Surf while it runs, whose tone moves with Mantine.
+    fn poll_surf(&self) -> Result<()> {
+        let process = if self.app.borrow().as_deref() == Some(surf::PROCESS) {
+            self.apps.borrow().process()
+        } else {
+            None
+        };
+        let Some(process) = process else {
+            return self.surf.borrow_mut().close();
+        };
+        let said = self.phase("surf", || {
+            self.surf.borrow_mut().poll(process, py::time::monotonic())
+        })?;
+        for (line, category) in said {
+            (self.log)(&format!("surf: {line}"));
+            self.speech.say(&line, category);
+        }
+        Ok(())
+    }
+
+    /// Poll the language choice and the PC Box, which say their own items. Returns whether one
+    /// said anything.
     fn own_menus(&self) -> Result<bool> {
         let shown = self.langselect.borrow_mut().poll()?;
         let item = self.sources.borrow_mut().items()?;
@@ -868,6 +1297,34 @@ impl SunProfile {
         Ok(true)
     }
 
+    /// Log touch mode's targets whenever they have changed, where `census` asked for it, as
+    /// `Gen6Profile.census` does: a replay presses no key of pa3ds's, so a tape holds them only
+    /// so (ADR-0041). Others in another order are no change: Poké Pelago's walk about.
+    pub fn census(&self) -> Result<()> {
+        let navigator = self.navigator.borrow();
+        let (Some(last), Some(touch)) = (&mut *self.census.borrow_mut(), &navigator.touch) else {
+            return Ok(());
+        };
+        let names: Vec<String> = self.phase("census", || {
+            Ok(touch
+                .targets()?
+                .into_iter()
+                .map(|target| target.name)
+                .collect())
+        })?;
+        let mut sorted = names.clone();
+        sorted.sort();
+        if sorted != *last {
+            *last = sorted;
+            let listed = names.join(" | ");
+            (self.log)(&format!(
+                "touch targets: {}",
+                if listed.is_empty() { "none" } else { &listed }
+            ));
+        }
+        Ok(())
+    }
+
     fn _poll_screen(&self) -> Result<()> {
         // Only what the last frames drew is on screen: a list built before it is shown, as the save
         // question's Yes and No are, is not read until it is (`anchors.SunAnchors.drawn`). A
@@ -879,23 +1336,49 @@ impl SunProfile {
             None => None,
             Some(anchors) => anchors.borrow().drawn()?,
         };
-        let steady = drawn
-            .as_ref()
-            .is_some_and(|drawn| !drawn.is_empty() && *drawn == *self.drawn_before.borrow());
+        if let Some(drawn) = drawn
+            && !drawn.is_empty()
         {
-            if let Some(drawn) = drawn
-                && !drawn.is_empty()
+            let app = self.app.borrow().clone();
+            if app.as_deref() == Some(bag::PROCESS)
+                && let Some(anchors) = &self.anchors
             {
-                let before = self.drawn_before.borrow().clone();
-                let away: Vec<i64> = self
-                    .layouts
-                    .works()
-                    .keys()
-                    .copied()
-                    .filter(|work| !drawn.contains(work) && !before.contains(work))
-                    .collect();
-                self.layouts.put_away(away);
-                *self.drawn_before.borrow_mut() = drawn;
+                // The Bag's cursor is in a layout of its own, built a moment after its list's.
+                // Followed for as it is drawn, not up to `ANCHOR_EVERY` later: the list, known
+                // first, was read whole as the Bag opened, "Lv.10 Potion Lv.8 Paralyze Heal …"
+                // (us_bag). The Bag's alone: known as early, the save screen's words came before
+                // its question (sun_title_options_save).
+                let not_known = || -> HashSet<i64> {
+                    let works = self.layouts.works();
+                    let unknown = drawn.iter().filter(|work| !works.contains_key(*work));
+                    unknown.copied().collect()
+                };
+                let followed_for = self.unknown.take();
+                let fresh = |work: &i64| *work != 0 && !followed_for.contains(work);
+                if not_known().iter().any(fresh) {
+                    let anchored = anchors.borrow_mut().poll_running(app.as_deref())?;
+                    self.take_in(anchored)?;
+                }
+                self.unknown.replace(not_known());
+            }
+            let before = self.drawn_before.borrow().clone();
+            let away: Vec<i64> = self
+                .layouts
+                .works()
+                .keys()
+                .copied()
+                .filter(|work| !drawn.contains(work) && !before.contains(work))
+                .collect();
+            self.layouts.put_away(away);
+            *self.drawn_before.borrow_mut() = drawn;
+        }
+        // Refresh's picture of parts is drawn where another screen's layouts were, the one that
+        // chooses a Pokémon's, and a look at them for being built again spoiled it.
+        if self.app.borrow().as_deref() == Some(REFRESH)
+            && let Some(refresh) = &self.refresh
+        {
+            for (low, high) in refresh.borrow().buffers()? {
+                self.layouts.forget_freed(low, high);
             }
         }
         let revived = self.layouts.revive()?;
@@ -905,6 +1388,9 @@ impl SunProfile {
         }
         let line_objects: HashSet<i64> = self.dialogue.borrow().line_objects().iter().collect();
         let mut screen = self.screen.borrow_mut().poll(&line_objects, true)?;
+        if let Some(credits) = &self.credits {
+            screen = credits.borrow().heard(screen);
+        }
         // The battle's party draws the same plates (sun_battle_and_z_moves).
         if matches!(
             self.app.borrow().as_deref(),
@@ -931,10 +1417,10 @@ impl SunProfile {
         // The language choice's buttons are pictures, which only its own reader can name; the
         // other readers keep up with its screen but leave it to that reader.
         let words = !self.langselect.borrow().showing();
-        let polled =
-            self.sources
-                .borrow_mut()
-                .poll(&screen, cursors, self.chased.get(), steady, words)?;
+        let polled = self
+            .sources
+            .borrow_mut()
+            .poll(&screen, cursors, self.chased.get(), words)?;
         let cursors = &polled.cursors;
         self.cursor_said.set(polled.said);
         // An entry's page is built as A opens it, mid-app, and read nothing until the next whole
@@ -1022,49 +1508,65 @@ impl SunProfile {
             } else if app.as_deref() == Some(r#box::PROCESS)
                 || app.as_deref() == Some(summary::PROCESS)
             {
-                let texts = if app.as_deref() == Some(summary::PROCESS)
-                    && !self.pictures.stat_names.is_empty()
-                {
+                let mut texts = texts;
+                if app.as_deref() == Some(summary::PROCESS) {
                     // On screen too, for a page rewritten as the summary turns to another
-                    // Pokémon, which is read from what stands on screen.
+                    // Pokémon, which is read from what stands on screen: "Item Ability Overgrow
+                    // Potion" (us_pc).
                     let names = &self.pictures.stat_names;
-                    let texts = summary::chart_stats(&texts, names, Some(&on_screen));
-                    on_screen = summary::chart_stats(&on_screen, names, None);
-                    texts
-                } else {
-                    texts
-                };
-                let mut texts =
-                    summary::labelled_rows(&summary::types_after_moves(&texts, |r#box| {
-                        self.pictures.move_name(r#box)
-                    })?);
+                    if !names.is_empty() {
+                        texts = summary::chart_stats(&texts, names, Some(&on_screen));
+                        on_screen = summary::chart_stats(&on_screen, names, None);
+                    }
+                    on_screen =
+                        summary::labelled_rows(&summary::types_after_moves(&on_screen, |r#box| {
+                            self.pictures.move_name(r#box)
+                        })?);
+                }
+                texts = summary::labelled_rows_among(
+                    &summary::types_after_moves(&texts, |r#box| self.pictures.move_name(r#box))?,
+                    Some(&on_screen),
+                );
                 if app.as_deref() == Some(r#box::PROCESS) {
+                    let sources = self.sources.borrow();
+                    if sources.r#box.turning {
+                        // A tab's title can come with its layout built again in the same poll,
+                        // when the Box's cursor makes it a menu: "Team 1" went unsaid one time in
+                        // three (us_pc).
+                        for text in &mut texts {
+                            text.with_layout = false;
+                        }
+                    }
                     // The top screen is the panel alone, the slot's details, said once written
                     // whole (`box.BoxReader.details`).
                     if let Some(details) = &polled.details {
                         self._box_panel(details);
                     }
                     on_screen.retain(|p| !p.top);
-                    texts.retain(|text| !text.top);
+                    // A box or a team turned to is said already, by its number (`BoxReader`).
+                    let turned = if texts.iter().any(|t| t.changed) {
+                        sources.r#box.names()?
+                    } else {
+                        HashSet::new()
+                    };
+                    texts
+                        .retain(|text| !text.top && !(text.changed && turned.contains(&text.text)));
                 }
                 texts
             } else {
                 texts
             };
-            if let Some(carried) = &polled.carried {
-                (self.log)(&format!("bag sort: {carried}"));
-                self.speech.say(carried, Category::Menu);
+            for (what, words) in [
+                ("bag sort", &polled.carried),
+                ("box tab", &polled.box_tab),
+                ("box mode", &polled.box_mode),
+                ("count", &polled.count),
+            ] {
+                if let Some(words) = words {
+                    (self.log)(&format!("{what}: {words}"));
+                    self.speech.say(words, Category::Menu);
+                }
             }
-            let texts = match &polled.pocket {
-                // The pocket is the frame's title, and the game writes its word again at every
-                // move, which read the money hung beside it as changed: "MONEY $36,112" with
-                // every item (us_bag).
-                Some(pocket) => texts
-                    .into_iter()
-                    .filter(|text| text.text != *pocket)
-                    .collect(),
-                None => texts,
-            };
             // Nor is the HP box brought back with its layout: Hau's Flareon read "Flareon 28"
             // again after the battle reader's "Flareon♂ L28 100%", as Neptune's Schooling, a
             // banner of the same layout, came back (sun_aether_foundation_nihilego_encounter).
@@ -1076,24 +1578,45 @@ impl SunProfile {
                     .map(|p| p.r#box)
                     .collect()
             };
+            if cursors.items.iter().any(|item| item.opened)
+                && self.announcements.borrow_mut().release()?
+            {
+                self._follow_pages()?;
+            }
             let texts = self._without_plates(texts)?;
             // A layout built again where it was is the one that was there, and a menu stays a
             // menu, as in ORAS.
             let mut roots = self.layouts.roots();
             roots.extend(self.layouts.buried());
+            let subject = || self.summary_types.subject();
             self.screen_announcer.borrow_mut().say(
                 &screen,
                 cursors,
                 &Heard {
                     lead: back,
                     quiet,
+                    own_clocks: app.as_deref() == Some(PELAGO),
                     ..Heard::new(texts, on_screen)
                 },
                 Some(&roots),
-                None,
+                if app.as_deref() == Some(summary::PROCESS) {
+                    Some(&subject)
+                } else {
+                    None
+                },
                 Some(&polled.chosen),
                 polled.title.as_deref(),
             )?;
+            if !polled.page.is_empty() {
+                // After the list's item, which the page turns a moment behind.
+                let line = screen_order::join(&polled.page, self.pauses);
+                (self.log)(&format!("page: {line}"));
+                self.speech.say(&line, Category::Screen);
+            }
+            if let Some(marked) = self.marks.poll()?.filter(|marked| !marked.is_empty()) {
+                (self.log)(&format!("x menu: {marked}"));
+                self.speech.say(&marked, Category::Screen);
+            }
         }
         let balls = match &self.opponents {
             None => None,
@@ -1145,6 +1668,19 @@ impl SunProfile {
             .into_iter()
             .filter(|text| !roots.contains(&text.root) || !plates.contains(&text.text))
             .collect())
+    }
+
+    /// What one of Poké Pelago's keys says: the player's beans, or the isle.
+    fn _of_pelago(&self, action: &str) -> Result<Option<String>> {
+        let Some(pelago) = &self.pelago else {
+            return Ok(None);
+        };
+        let on_screen = self.screen.borrow().on_screen();
+        if action == PELAGO_BEANS {
+            return beans::yours(&self.layouts, &on_screen, &pelago.beans()?, self.pauses)
+                .map(Some);
+        }
+        beans::isle(&self.layouts, &on_screen, pelago.crate_()?, self.pauses).map(Some)
     }
 
     /// A tone as the way up walks turns an eighth, as X's for a quarter: the player cannot see
@@ -1349,7 +1885,7 @@ impl Profile for SunProfile {
     /// page, said with no speaker and its plate as screen text, "Hau" (sun_meeting_hau).
     fn poll_dialogue(&self) -> Result<bool> {
         self.anchor(false)?;
-        let said = self.phase("dialogue", || {
+        let shown = self.phase("dialogue", || {
             let utils = self.utils.borrow().clone();
             let held = talk::windows(&*self.memory, &self.names, utils, &msgwin::CLASSES)?;
             let new: Vec<i64> = {
@@ -1366,31 +1902,29 @@ impl Profile for SunProfile {
                 };
                 self.dialogue.borrow_mut().track(&windows, false);
             }
-            let shown = self.dialogue.borrow_mut().poll()?;
-            self.announcements.borrow_mut().pages(&shown)
+            self.dialogue.borrow_mut().poll()
         })?;
+        if !shown.is_empty()
+            && self.app.borrow().as_deref() == Some(apps::OPTIONS)
+            && self.now.get() < self.quiet.get()
+        {
+            // The first setting's description is a message window's, and dialogue is polled before
+            // the screen: with both up in one tick, it was said before its setting (us_options).
+            self.poll_screen()?;
+        }
+        let said = self.phase("dialogue", || self.announcements.borrow_mut().pages(&shown))?;
         if said && let Some(opponents) = &self.opponents {
             opponents.borrow_mut().paged();
         }
-        // A first page waits for its speaker's name, so a scene follows the page as it is said.
-        if let Some(scenes) = &self.scenes {
-            let pages = self.announcements.borrow().said.clone();
-            for page in pages {
-                scenes.borrow_mut().heard(
-                    page.index,
-                    &page.text,
-                    self.zone.get(),
-                    &mut self.narrate(),
-                )?;
-            }
-        }
+        self._follow_pages()?;
         Ok(said)
     }
 
-    /// Every tick: poll the language choice, a Poké Mart's list and the PC Box, and chase a
-    /// cursor that has moved, the screen polled now and each tick until its item is said, at
-    /// most `moved.CHASE` ticks. Returns whether it said anything or polled the screen.
+    /// Every tick: poll the language choice and the PC Box, and chase a cursor that has moved,
+    /// the screen polled now and each tick until its item is said, at most `moved.CHASE` ticks.
+    /// Returns whether it said anything or polled the screen.
     fn poll_menus(&self) -> Result<bool> {
+        self.poll_surf()?;
         let said = self.phase("menus", || {
             let said = self.own_menus()?;
             if self.sources.borrow_mut().moved()? {
@@ -1422,7 +1956,8 @@ impl Profile for SunProfile {
         // they were as it closes, and a layout found before it was built is taken in once it is,
         // its cursor with it: between the heaps' whole walks the save prompt's Yes and No, and the
         // X menu's, were read out whole with no cursor over them (sun_3.ctm, spike 123).
-        self.phase("screen", || self._poll_screen())
+        self.phase("screen", || self._poll_screen())?;
+        self.census()
     }
 
     /// Poll where the player is, say the place when it changes, and log what is around them
@@ -1437,12 +1972,43 @@ impl Profile for SunProfile {
             (self.log)(&format!("finder: {line}"));
             self.speech.say(&line, category);
         }
+        if let Some(eyes) = &self.eyes
+            && let Some(shown) = eyes.poll()?.filter(|shown| !shown.is_empty())
+        {
+            (self.log)(&format!("rotom: {shown}"));
+            self.sounds.play(ROTOM_SOUND, 0.5);
+            self.speech.say(&shown, Category::Screen);
+        }
+        self.phase("refresh", || {
+            let app = self.app.borrow().clone();
+            for poll in &self.petting {
+                let said = {
+                    let mut navigator = self.navigator.borrow_mut();
+                    let touch = navigator
+                        .touch
+                        .as_mut()
+                        .expect("Refresh is read only where touch mode is built");
+                    poll(app.as_deref(), touch)?
+                };
+                for (logged, line, category) in said {
+                    (self.log)(&format!("{logged}: {line}"));
+                    self.speech.say(&line, category.unwrap_or(Category::Screen));
+                }
+            }
+            Ok(())
+        })?;
         let listing = self.phase("field", || {
             let Some(at) = self.field.poll()? else {
                 self.facing.set(None);
+                self.roller.borrow_mut().poll(None)?;
                 return Ok(None);
             };
             self._arrive(at.zone)?;
+            let board = self.roller.borrow_mut().poll(Some(at.zone))?;
+            if let Some(board) = board.filter(|board| !board.is_empty()) {
+                (self.log)(&format!("roller: {board}"));
+                self.speech.say(&board, Category::Screen);
+            }
             self.face(at.zone, at.bearing)?;
             // The chase after Kukui's call ends on the field, which its last beats wait for.
             if self.zone.get() != Some(at.zone) {
@@ -1481,12 +2047,12 @@ impl Profile for SunProfile {
             .poll_guidance(&|| self.field.poll(), &|name, body| self.phase(name, body))
     }
 
-    /// Sample where each named cursor stands, every tick while there is one, as in ORAS. Sun's
     /// Nothing: Sun's footsteps are not measured (`gen6.field.footsteps`).
     fn poll_footsteps(&self) -> Result<()> {
         Ok(())
     }
 
+    /// Sample where each named cursor stands, every tick while there is one, as in ORAS. Sun's
     /// cursor reader has no layout files, so it knows no named cursor and nothing is read.
     fn poll_pointers(&self) -> Result<()> {
         if !self.cursors.borrow().sampling() {
@@ -1531,12 +2097,14 @@ impl Profile for SunProfile {
         false
     }
 
-    /// Answer a navigation key, by name: the Poké Finder's own while its camera is up, as
-    /// ORAS's screens' (`Gen6Profile.press`). In a phase of its own, so the field's burst of
-    /// heads answers the listing's reads (`SunFieldReader._fetch`).
+    /// Answer a navigation key, by name: the Poké Finder's own while its camera is up and
+    /// Poké Pelago's while it runs, as ORAS's screens' (`Gen6Profile.press`). In a phase of its
+    /// own, so the field's burst of heads answers the listing's reads
+    /// (`SunFieldReader._fetch`).
     fn press(&self, key: &str) -> Result<()> {
         self.phase("keys", || {
-            let action = self.context()?.and_then(|context| {
+            let context = self.context()?;
+            let action = context.and_then(|context| {
                 self.contexts
                     .get(context)
                     .and_then(|keys| shifted(keys, key))
@@ -1544,7 +2112,25 @@ impl Profile for SunProfile {
             let Some(action) = action else {
                 return self.navigator.borrow_mut().press_key(key);
             };
-            let said = self.finder.borrow_mut().press(&action)?;
+            let said = if context == Some(PELAGO_KEYS) {
+                self._of_pelago(&action)?
+            } else if context == Some(MANTINE_SURF) {
+                self.surf.borrow_mut().press(&action)?
+            } else if context == Some(ROLLER) {
+                self.roller.borrow().asked()
+            } else if context == Some(STYLUS)
+                && let Some(stylus) = &self.stylus
+            {
+                let app = self.app.borrow().clone();
+                let mut navigator = self.navigator.borrow_mut();
+                let touch = navigator
+                    .touch
+                    .as_mut()
+                    .expect("Refresh has keys only where touch mode is built");
+                Some(stylus.borrow_mut().press(&action, app.as_deref(), touch)?)
+            } else {
+                self.finder.borrow_mut().press(&action)?
+            };
             if let Some(said) = said.filter(|said| !said.is_empty()) {
                 (self.log)(&format!("key: {said}"));
                 self.speech.say(&said, Category::Key);
@@ -1553,9 +2139,24 @@ impl Profile for SunProfile {
         })
     }
 
-    /// The Poké Finder, while its camera is up; no other screen of Sun and Moon has keys
-    /// of its own yet.
+    /// The screen up that has keys of its own: the Poké Finder, while its camera is up, Mantine
+    /// Surf, the Roller, Poké Pelago or Pokémon Refresh.
     fn context(&self) -> Result<Option<&'static str>> {
-        Ok(self.finder.borrow().open().then_some(FINDER))
+        if self.finder.borrow().open() {
+            return Ok(Some(FINDER));
+        }
+        if self.surf.borrow().open() {
+            return Ok(Some(MANTINE_SURF));
+        }
+        if self.roller.borrow().open() {
+            return Ok(Some(ROLLER));
+        }
+        if let Some(stylus) = &self.stylus
+            && let Some(context) = stylus.borrow().context(self.app.borrow().as_deref())
+        {
+            return Ok(Some(context));
+        }
+        let pelago = self.pelago.is_some() && self.app.borrow().as_deref() == Some(PELAGO);
+        Ok(pelago.then_some(PELAGO_KEYS))
     }
 }

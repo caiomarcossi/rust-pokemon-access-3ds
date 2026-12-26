@@ -257,7 +257,7 @@ touch-no-drag = nada para arrastar
 touch-continue = continuar
 # A tap asked for where pa3ds cannot tap, and one Azahar is not listening for.
 touch-off = modo de toque desativado
-touch-not-listening = Azahar não está aceitando toques do pa3ds
+
 # Shift, or a key bound to drag, holding a touch on a button, and let go of, with the touch
 # where it was carried to.
 touch-holding = segurando { $target }
@@ -514,7 +514,7 @@ setting-pa3ds-ui-trainer_party-text = Dizê-lo
 setting-pa3ds-ui-trainer_party-beeps = Um pitido por cada um
 setting-pa3ds-ui-trainer_party-off = Nenhuma das duas
 setting-pa3ds-ui-language = Idioma
-setting-pa3ds-ui-language-about = O idioma usado nas palavras do próprio pa3ds, identificado pelo nome da pasta de dados: en, fr, de, es, it, ja, ko, pt-BR, zh-CN ou zh-TW. Em branco acompanha o idioma do jogo lido no arquivo salvo. Defina pt-BR ao usar uma tradução de fã sobre outro idioma e em Sun e Moon, cujo idioma do arquivo salvo o pa3ds não consegue ler.
+setting-pa3ds-ui-language-about = Idioma das mensagens do pa3ds. Deixe em branco para seguir o idioma detectado no jogo. Escolha Português do Brasil (pt-BR) se usar uma tradução brasileira sobre uma ROM em outro idioma.
 setting-pa3ds-audio-tones = Volume relativo para tons
 setting-pa3ds-audio-tones-about = Volume do tom curto emitido quando o cursor do mapa ou o modo de toque se move. O tom fica mais agudo quanto mais acima e mais à direita quanto maior a posição horizontal: 1 tem o volume do jogo, 0.5 tem metade, 1.5 é mais alto e 0 silencia; na janela de configurações, 100 por cento corresponde ao volume do jogo.
 setting-pa3ds-audio-footsteps = Volume relativo para passos
@@ -544,13 +544,13 @@ setting-pa3ds-touch-wrap-about = No modo de toque, passar do último botão de v
 setting-pa3ds-touch-next_row = Avançar para a próxima linha
 setting-pa3ds-touch-next_row-about = No modo de toque, J e L avançam para a linha de cima ou de baixo ao chegar ao fim de uma linha; se desativado, permanecem na mesma linha, de modo que pressionar L algumas vezes sempre termina à direita.
 setting-pa3ds-touch-drag = Como arrastar
-setting-pa3ds-touch-drag-about = Arraste mantendo Shift pressionado, ou uma tecla própria associada a arrastar em keys.toml, soltando o toque ao liberar a tecla ("manter"), ou toque para pegar e toque novamente para soltar ("alternar"). Apenas o Pokémon-Amie usa arrastar.
+setting-pa3ds-touch-drag-about = Mantenha Shift ou a tecla configurada em keys.toml para arrastar e solte a tecla para largar. No modo alternar, toque uma vez para pegar e outra para largar. Pokémon-Amie e Pokémon Refresh usam esse gesto.
 setting-pa3ds-touch-drag-hold = Manter Shift pressionado
 setting-pa3ds-touch-drag-toggle = Tocar para pegar e tocar para soltar
 setting-pa3ds-amie-descriptions = Descrever o que faz o Pokémon
-setting-pa3ds-amie-descriptions-about = No Poké Recreio, dizer o que se vê fazer a seu Pokémon quando começa e quando termina: olhar a seu ao redor, olhar sua mão, comer, levantar a mão para chocá-la. A cada uma de suas animações descreve-se enquanto reproduz-se, com uma frase própria desse Pokémon. Também diz os corações que traz uma caricia, e quando acerta ao a chocar.
+setting-pa3ds-amie-descriptions-about = No Pokémon-Amie e no Pokémon Refresh, descreve as animações do Pokémon, como olhar ao redor, acompanhar sua mão, comer ou erguer a pata para um toca aqui.
 setting-pa3ds-amie-fidgets = Descrever os movimentos espontáneos do Pokémon
-setting-pa3ds-amie-fidgets-about = Com as descrições do Poké Recreio ativadas, diz também os pequenos movimentos que seu Pokémon faz por si só a cada poucos segundos. Desativado, só se diz como reage a você.
+setting-pa3ds-amie-fidgets-about = Com as descrições ativadas, anuncia também os pequenos movimentos espontâneos do Pokémon.
 setting-pa3ds-amie-berry_first = Berry Picker anuncia a fruta primeiro
 setting-pa3ds-amie-berry_first-about = Anuncia cada Pokémon que quer uma fruta na ordem em que você a entrega, primeiro a fruta e depois o Pokémon, "Fruta Pinap para Pikachu"; se desativado, anuncia primeiro o Pokémon, "Pikachu quer Fruta Pinap".
 setting-pa3ds-amie-one_at_a_time = Berry Picker anuncia um Pokémon por vez
@@ -793,3 +793,55 @@ setting-pa3ds-finder-directions-compass = Direções da bússola
 settings-page-finder = Poké Finder
 kind-dropped-item = item caído
 kind-gap = passagem estreita
+
+page-placed = { $sign }, { $row ->
+        [top] em cima
+       *[bottom] embaixo
+    } { $side ->
+        [left] esquerda
+        [middle] centro
+       *[right] direita
+    }
+
+berry-picker-chances = { $count ->
+    [one] resta { $count } chance
+   *[other] restam { $count } chances
+}
+
+setting-pa3ds-ui-credits_names = Nomes nos créditos
+
+setting-pa3ds-ui-credits_names-about = Lê os nomes da equipe nos créditos. O texto omitido fica em um arquivo na pasta user/credits do pa3ds.
+
+setting-pa3ds-ui-credits_song = Palavras da canção nos créditos de X e Y
+
+setting-pa3ds-ui-credits_song-about = Nos créditos de X e Y, escolha ouvir o texto da canção no seu idioma, em todos os idiomas que aparecem na tela ou em nenhum.
+
+setting-pa3ds-ui-credits_song-own = Na sua língua
+
+setting-pa3ds-ui-credits_song-all = Em todas as línguas
+
+setting-pa3ds-ui-credits_song-off = Desligado
+
+setting-pa3ds-mantine_surf-feedback = Avisos automáticos do Mantine Surf
+
+setting-pa3ds-mantine_surf-feedback-about = Escolha entre fala, tons, ambos ou nenhum. A fala anuncia manobras, pontuação, velocidade, altura das ondas e obstáculos. Os tons acompanham a altura do Mantine na onda e aceleram quando você pode ganhar velocidade ou ainda tem tempo para girar. Os atalhos e a leitura do resultado funcionam em todas as opções.
+
+setting-pa3ds-mantine_surf-feedback-both = Fala e tons
+
+setting-pa3ds-mantine_surf-feedback-speech = Fala
+
+setting-pa3ds-mantine_surf-feedback-tones = Tons
+
+setting-pa3ds-mantine_surf-feedback-off = Desligado
+
+setting-pa3ds-extras-trainer_names = Nomes dos treinadores
+
+setting-pa3ds-extras-trainer_names-about = Anuncia a classe e o nome do treinador no mapa. Por padrão, o nome só aparece quando a batalha começa.
+
+setting-pa3ds-extras-puzzle_aid = Ajuda com quebra-cabeças
+
+setting-pa3ds-extras-puzzle_aid-about = Anuncia o próximo passo para encurralar Furfrou no jardim do Palácio Parfum em X e Y. No desafio de Sophocles em Ultra Sun e Ultra Moon, R indica quais botões pressionar.
+
+settings-page-mantine-surf = Mantine Surf
+
+pokemon-form = { $form } { $name }

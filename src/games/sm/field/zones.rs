@@ -34,11 +34,13 @@
 //!             drawn as (0x77, 0x04, 0x21 in the bedroom, as RAM has them), +0x38 u32 what it
 //!             runs when talked to, a case of the zone's script below 0x100 and a global
 //!             script's (`a/0/9/2`) from there, +0x70 and +0x74 offsets to more of its own
-//! 2  warps    0x58: +0x30 u32 the number of the warp it comes out at, +0x34 u16 its zone,
-//!             +0x36 u16 the zone it comes out in, +0x38 u32 its type (`WARP_*`), +0x3c f32 x,
-//!             y, z where a player coming in through it is put, +0x54 u32 its shape
+//! 2  warps    0x58: +0x20 u32 the version it is placed in, +0x24 u32 the flag that hides it or
+//!             the work that places it, +0x28 u32 that work's value (`WARP_VERSION`), +0x30 u32
+//!             the number of the warp it comes out at, +0x34 u16 its zone, +0x36 u16 the zone
+//!             it comes out in, +0x38 u32 its type (`WARP_*`), +0x3c f32 x, y, z where a player
+//!             coming in through it is put, +0x54 u32 its shape
 //! 3  things   0x3c, read by facing them: +0x24 u32 script, +0x28 u32 1 on 100 of them, the
-//!             95 Zygarde Cells among them (`ZYGARDE`), +0x30 u32 the case it runs, of the
+//!             95 Zygarde Cells among them (`COLLECTED`), +0x30 u32 the case it runs, of the
 //!             zone's script or a global one's (`NO_CASE`), +0x34 u32 its kind where the
 //!             script is 0 (`SIGNS`), +0x38 u32 its shape
 //! 4  models   0x38, what stands still and is drawn, the section tagged 'ES': +0x24 u32 the
@@ -70,11 +72,12 @@
 //!             26 in Ultra Sun, Hau'oli City's twice over at one place, where the tutorial's
 //!             opens it (a census of both, 2026-12-04)
 //! PR pushes   0x34, the pushing puzzles, by their tag: the section is Sun's fourteenth and not
-//!             Ultra Sun's. +0x00 u32 the model its boulders are drawn as (`BOULDERS`), then
+//!             Ultra Sun's (`Puzzle`). +0x00 u32 the model its boulders are drawn as, then
 //!             f32 x, y, z, the middle of its first square; +0x14 and +0x18 u32 its squares
 //!             across and down, +0x1c u32 a square's side, 300; +0x20 u32 its boulders and
-//!             +0x28 the offset of their list, +0x24 u32 its gaps and +0x2c the offset of
-//!             theirs, an entry three u32s, the square's column and row first (spike 339)
+//!             +0x28 the offset of their list, +0x24 u32 its holes and +0x2c the offset of
+//!             theirs, an entry three u32s, the square's column and row first (spike 339);
+//!             +0x30 the offset of its squares, a u32 each, row by row (spike 351)
 //! shape      u32 1, u32 kind: 0 a box, its centre and f32 width (x) and depth (z); 1 a
 //!             circle, its centre, a quaternion and f32 radius; 2 a line, two ends and f32 a
 //!             height
@@ -94,16 +97,17 @@
 //!   zone is a crossing, from the place before either end (`through`).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use crate::core::binary::{self, u16, u32};
+use crate::core::binary::{self, f32, u16, u32};
 use crate::core::rom::{Rom, lz11, pack, unpacked};
 use crate::games::common::garc::{garc_files, garc_spans};
-use crate::games::sm::field::parts::AreaParts;
+use crate::games::sm::field::parts::{self, AreaParts};
 use crate::games::sm::rom::script::{self, ZoneScript};
 use crate::games::sm::rom::text::SunText;
-use crate::games::sm::{MOON, ULTRA_MOON, layout_of};
+use crate::games::sm::{MOON, ULTRA_MOON, VERSIONS, layout_of};
 use crate::py::{self, Error, Kind, Result};
 
 pub const ZONE_TABLE: &str = "a/0/7/7";
@@ -167,18 +171,17 @@ pub const ACTION_SHAPE: i64 = 0x38;
 pub type LedgeLine = ((f64, f64, f64), (f64, f64, f64), (f64, f64));
 pub const PUSHES: &[u8] = b"PR";
 pub const PUSH_RECORD: i64 = 0x34;
+pub const PUSH_ACROSS: i64 = 0x14;
 pub const PUSH_SQUARE: i64 = 0x1C;
-pub const PUSH_GAPS: i64 = 0x24;
-pub const PUSH_GAP_LIST: i64 = 0x2C;
-pub const PUSH_ENTRY: i64 = 12;
-/// The model a pushing puzzle's boulder is drawn as, which Machamp Shove moves: facing one
-/// without the ride, "It's a big heavy-looking boulder. Maybe a powerful Pokémon could move it..."
-/// (spike 339). Six of Sun's nine puzzles and seven of Ultra Sun's twelve are of these; the rest
-/// are drawn as 0xcc and, in Ultra Sun, 0x16c and 0x16d, which are not listed: no save has reached
-/// one, so what they are is not known.
-///
-/// A `frozenset`, only tested.
-pub const BOULDERS: [i64; 1] = [0xCB];
+pub const PUSH_SQUARES: i64 = 0x30;
+/// The most squares across or down a puzzle is read with: the largest is 8 by 10.
+pub const PUSH_LARGEST: i64 = 64;
+pub const WALL_SQUARE: i64 = 1;
+pub const HOLE_SQUARE: i64 = 2;
+/// What a puzzle's squares are (`Puzzle.squares`): 0 free, these two, and where a boulder
+/// starts, the same squares its lists of boulders and holes give, in every puzzle of both games
+/// (spike 351).
+pub const START_SQUARE: i64 = 3;
 /// The models a rock on land is drawn as, a big one and a smaller, which Tauros Charge breaks.
 ///
 /// A `frozenset`, only tested.
@@ -202,6 +205,15 @@ pub const NUMBER: i64 = 0x2C;
 pub const PERSON_FLAG: i64 = 0x24;
 pub const PERSON_MODEL: i64 = 0x34;
 pub const PERSON_TALK: i64 = 0x38;
+pub const WARP_VERSION: i64 = 0x20;
+pub const WARP_HIDDEN: i64 = 0x24;
+/// When the game places the warp (Ultra Sun's `FUN_107f99ec`): in the version it names
+/// (`VERSIONS`), 0 for both; and by the story, its flag not set, or its event work, 0x4000 on, at the
+/// value after it. 25 of Sun's warps have one and 43 of Ultra Sun's. The altars' and the lakes' have
+/// both: Vast Poni Canyon's way to the Altar of the Sunne stands a unit from its way to the Altar of
+/// the Moone, one placed in the player's own world and the other in the one reached through the altar,
+/// flag 0x2dd set there and 0x2de where they began, 0x3e1 and 0x3e2 in Ultra Sun.
+pub const WARP_HELD: i64 = 0x28;
 /// The number of the warp it comes out at, in the zone it comes out in.
 pub const WARP_PAIR: i64 = 0x30;
 pub const WARP_ZONE: i64 = 0x34;
@@ -219,6 +231,7 @@ pub const WARP_FRONT: i64 = 0x3C;
 /// drawn over it: 1 for a door (0x2c for two), 0x22 for a hole, and 0x21 for a ladder's foot and
 /// its top, types 3 and 4 (spike 337).
 pub const WARP_ENTERED: i64 = 0x50;
+pub const THING_TURNED: i64 = 0x10;
 pub const THING_SCRIPT: i64 = 0x24;
 pub const THING_CODE: i64 = 0x30;
 pub const THING_KIND: i64 = 0x34;
@@ -231,8 +244,8 @@ pub const TRAINER_FLAGS: i64 = 1000;
 pub const ITEM_ITEM: i64 = 0x30;
 pub const ITEM_LIES: i64 = 0x38;
 pub const ITEM_SHAPE: i64 = 0x3C;
-pub const BOX: i64 = 0;
-pub const CIRCLE: i64 = 1;
+pub const CYLINDER: i64 = 0;
+pub const BOX: i64 = 1;
 pub const LINE: i64 = 2;
 
 /// A line walked across into the next area, paired with one of the same type there: Route 1 to
@@ -272,6 +285,13 @@ pub const PC: i64 = 5011;
 /// house, Lily's room and Ancient Poni Path. Every one reaches the same natives and no other
 /// thing does (a census of their cases, 2026-12-07). Python's is a `frozenset`, only tested.
 pub const BEDS: [i64; 3] = [0x16, 0x17, 0x18];
+/// The kind of the four doors of the Pokémon League's hall, the same four in Sun and Ultra Sun and
+/// nothing else, cases 1 to 4: round doors, each at the end of a bridge and under the emblem of the
+/// type met behind it. One whose Trainer is beaten says "The door has been barred..." (story text 700
+/// line 0). Its range is a cylinder 450 units round it, and it stands so far back that only the
+/// bridge's end is in that: the game draws its A there, nine cells off, where P found no way to the
+/// box a cell deep it took the range for (sun_elite4_hala).
+pub const CHAMBER_DOOR: i64 = 0x3E;
 /// The kind of the vending machines, 8 in Sun and the same 8 in Ultra Sun and nothing else, each
 /// running a case of its own of the global script, 50260 to 50267: in Hau'oli City's Marina, on
 /// Routes 2, 8 and 13, two in Heahea City and two in Malie City. Four were found vending machines
@@ -292,12 +312,14 @@ pub const SIGNS: [i64; 6] = [0x0E, 0x10, 0x11, 0x12, 0x14, 0x15];
 /// five more on their places, which P led to one after another with nothing said in play
 /// (2026-11-28). Not listed.
 pub const NO_CASE: i64 = 0;
-/// The cases of global script file 33 (`a/0/9/2`) that Zygarde's Cores and Cells run: 5700 to
-/// 5704 one a Core, in five places, and 5705 all 95 Cells, as many as Sun has. The game shows none
-/// until the player has the Zygarde Cube, far into the story, and Route 1's were listed as objects
-/// in play: the things are not listed, but each one's model is while the game shows it
-/// (`VersionLayout.zygarde`). In Ultra Sun 94 things run 5705, and none 5700 to 5704.
-pub const ZYGARDE: std::ops::Range<i64> = 5700..5706;
+/// The cases of global script file 33 (`a/0/9/2`) that what the player collects runs: in Sun 5700
+/// to 5704 one a Zygarde Core, in five places, and 5705 all 95 Cells, as many as Sun has. The game
+/// shows none until the player has the Zygarde Cube, far into the story, and Route 1's were listed
+/// as objects in play: the things are not listed, but each one's model is while the game shows it
+/// (`VersionLayout.collected`). Ultra Sun's 100 Totem Stickers are told apart by their flags: 92
+/// run 5705, two of them placed twice, five 5706, fished up, and three 5707, one beneath another
+/// on a wall of Po Town. None there runs 5700 to 5704, and none in Sun 5706 or 5707.
+pub const COLLECTED: std::ops::Range<i64> = 5700..5708;
 /// The kinds of the things that, pressed A at, move the player past what they stand in, whose
 /// case's function hands on the place it puts the player (`script.ZoneScript.moves_to`). 0x2a is
 /// the Trainers' School's fence, at (21, 14) in both games, and 0x29 Hau'oli City's, eight pairs in
@@ -392,7 +414,8 @@ pub struct Record {
     pub z: f64,
     pub shape: Option<Shape>,
     /// The zone whose part holds it: for a warp its own +0x34, for the rest the zone of the
-    /// part's warps, or None in a part without any.
+    /// part's warps, or in a part without any the zone its area's shapes leave it (`homed`), else
+    /// None.
     pub zone: Option<i64>,
     /// For a warp, the zone it comes out in.
     pub leads_to: Option<i64>,
@@ -419,18 +442,113 @@ pub struct Record {
     pub opens: Option<(i64, i64)>,
     /// For a warp, the number of the warp of `leads_to` it comes out at (`WARP_PAIR`).
     pub pair: i64,
+    /// For a warp, the one version the game places it in, or 0 (`WARP_VERSION`).
+    pub version: i64,
+    /// For a warp placed only while the story allows it, the flag or event work it waits on and
+    /// the value that holds then, 0 for a flag: not set (`WARP_HIDDEN`).
+    pub when: Option<(i64, i64)>,
+    /// For a thing, how high the ground it is faced from is: a Totem Sticker's own model is up a
+    /// wall, 80 over the street in Hau'oli City.
+    pub height: Option<f64>,
     /// For a warp, where the game puts a player coming in through it, the world's x, y and z
     /// (`WARP_FRONT`).
     pub put: Option<(f64, f64, f64)>,
     /// For a warp A takes the player through (`WARP_ENTERED`), a door, a hole or the way up or
     /// down a floor, the place before it the game stands a player come out of it (`WARP_FRONT`):
-    /// A takes them through from there, faced. None for a warp walked across.
+    /// A takes them through from there, faced. None for a warp walked across. For one of the
+    /// League's four doors (`CHAMBER_DOOR`), where its range ends straight before it.
     pub front: Option<(f64, f64)>,
     /// For a story step, the event work it waits on and the value that work holds while the step
     /// is armed (`STEP_WORK`, `STEP_VALUE`), as gen 6's triggers are armed (`gen6.field.works`):
     /// Route 1's step outside its Pokémon Center started Lillie's scene at work 0x4131's 0x16, and
     /// the next, at 0x17, was armed once it ended (findings, the story's steps).
     pub armed: Option<(i64, i64)>,
+}
+
+/// A square of a puzzle, its column and row.
+pub type Square = (i64, i64);
+
+/// A pushing puzzle: squares its boulders are pushed over with Machamp Shove, a square at a
+/// time, and holes they drop into. Facing a boulder without the ride, "It's a big heavy-looking
+/// boulder. Maybe a powerful Pokémon could move it..." (spike 339). Nine in Sun and twelve in
+/// Ultra Sun: Ten Carat Hill's and five more of Sun's with boulders drawn as 0xcb, the Ruins of
+/// Hope's and two more as 0xcc, and one area's of Ultra Sun as 0x16c and 0x16d.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Puzzle {
+    /// The model its boulders are drawn as.
+    pub code: i64,
+    pub x: f64,
+    pub y: f64,
+    /// The middle of its first square, the northwest one.
+    pub z: f64,
+    /// A square's, in world units.
+    pub side: i64,
+    /// What each square is as a new game has it, row by row from the north (`WALL_SQUARE`).
+    pub squares: Vec<Vec<i64>>,
+}
+
+impl Puzzle {
+    /// What a square is, or None for one that is not the puzzle's.
+    pub fn kind(&self, square: Square) -> Option<i64> {
+        let (column, row) = (square.0.try_into().ok(), square.1.try_into().ok());
+        let (column, row): (usize, usize) = (column?, row?);
+        self.squares.get(row)?.get(column).copied()
+    }
+
+    /// The world's x and z of a square's middle.
+    pub fn middle(&self, square: Square) -> (f64, f64) {
+        (
+            self.x + (square.0 * self.side) as f64,
+            self.z + (square.1 * self.side) as f64,
+        )
+    }
+
+    /// The square a place is in, or None for one off the puzzle.
+    pub fn square(&self, x: f64, z: f64) -> Result<Option<Square>> {
+        if !(x.is_finite() && z.is_finite()) {
+            return Ok(None);
+        }
+        let side = self.side as f64;
+        let square = (
+            py::floor((x - self.x) / side + 0.5)?,
+            py::floor((z - self.z) / side + 0.5)?,
+        );
+        Ok(self.kind(square).map(|_kind| square))
+    }
+
+    /// The cells of the world, `cell` units a side, whose middles a square holds: as many
+    /// across as fit it, whatever the puzzle's place.
+    pub fn cells(&self, square: Square, cell: f64) -> Result<Vec<Square>> {
+        let ((x, z), side) = (self.middle(square), self.side as f64);
+        let across = py::round(side / cell)?;
+        let west = py::floor((x - side / 2.0) / cell + 0.5)?;
+        let north = py::floor((z - side / 2.0) / cell + 0.5)?;
+        Ok((0..across)
+            .flat_map(|j| (0..across).map(move |i| (west + i, north + j)))
+            .collect())
+    }
+
+    pub fn squares_of(&self, kind: i64) -> Vec<Square> {
+        self.squares_where(|one| one == kind)
+    }
+
+    /// Every square a boulder can be pushed into.
+    pub fn floor(&self) -> Vec<Square> {
+        self.squares_where(|one| one != WALL_SQUARE)
+    }
+
+    /// The comprehension `squares_of` and `floor` both are in Python.
+    fn squares_where(&self, wanted: impl Fn(i64) -> bool) -> Vec<Square> {
+        let mut out = Vec::new();
+        for (row, kinds) in (0..).zip(&self.squares) {
+            for (column, &one) in (0..).zip(kinds) {
+                if wanted(one) {
+                    out.push((column, row));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// One area's records, a list a zone of the area, in the area's order.
@@ -447,9 +565,9 @@ pub struct Area {
     /// The rocks a ride breaks: each `BREAK` action whose model is one of `ROCKS`, on land, or
     /// `WATER_ROCKS`, in the water.
     pub rocks: Vec<Vec<Record>>,
-    /// The gaps of the area's pushing puzzles of `BOULDERS`, each the middle of its square
-    /// (`_gaps`).
-    pub gaps: Vec<Record>,
+    /// The area's pushing puzzles (`_puzzles`), each in an `Arc` as Python's `Pushing` tells one
+    /// from another by which object it is.
+    pub puzzles: Vec<Arc<Puzzle>>,
     /// The fishing spots (`FISHING`).
     pub fishing: Vec<Vec<Record>>,
     /// What stands still and is drawn (`MODELS`), each by the model it is drawn as.
@@ -497,13 +615,17 @@ impl SunZones {
         // Each area's first file alone, a few KB: the whole archive is 332 MB, and reading it
         // all held 660 MB at every start.
         let files = AreaFiles::of(rom)?;
+        let version = VERSIONS
+            .iter()
+            .find(|&&(title, _version)| title == rom.title_id)
+            .map_or(0, |&(_title, version)| version);
         let mut areas: IndexMap<i64, Area> = IndexMap::new();
         for number in 0..files.areas() {
             let data = files.read(number, 0)?;
             let Some(data) = data.filter(|data| py::slice(data, 0, 2) == ED) else {
                 break;
             };
-            match area(&data) {
+            match area_of(&data, version) {
                 Ok(found) => {
                     areas.insert(number, found);
                 }
@@ -536,12 +658,23 @@ impl SunZones {
                 format!("{} holds no event data", files.archive),
             ));
         }
+        let shaped = parts::shapes(rom)?;
+        let areas = areas
+            .into_iter()
+            .map(|(number, area)| {
+                let zones: Vec<i64> = shaped
+                    .get(&number)
+                    .map(|zones| zones.keys().copied().collect())
+                    .unwrap_or_default();
+                (number, homed(area, &zones))
+            })
+            .collect();
         Ok(SunZones {
             rows,
             text: text.clone(),
             areas,
             plaza: layout_of(rom.title_id).plaza.iter().copied().collect(),
-            parts: crate::games::sm::field::parts::load(rom)?,
+            parts: parts::of(&shaped),
         })
     }
 
@@ -614,8 +747,21 @@ impl SunZones {
 
     /// The record of `section` (`WARPS`, `THINGS`, `PEOPLE`, `ITEMS`, `TRAINERS`, `MODELS`,
     /// `FISHING` or `SPOTS`) this area places at (x, z), or None: a person who has walked is
-    /// not.
+    /// not. Python's `placed` left out (`record_placed`).
     pub fn record(&self, area: i64, section: i64, x: f64, z: f64) -> Result<Option<Record>> {
+        self.record_placed(area, section, x, z, &|_record| Ok(true))
+    }
+
+    /// `record`, `placed` whether the story has a record placed now (`Record.when`), two of them
+    /// standing at one place.
+    pub fn record_placed(
+        &self,
+        area: i64,
+        section: i64,
+        x: f64,
+        z: f64,
+        placed: &dyn Fn(&Record) -> Result<bool>,
+    ) -> Result<Option<Record>> {
         let lists: &[Vec<Record>] = match self.areas.get(&area) {
             None => &[],
             Some(found) => match section {
@@ -632,7 +778,7 @@ impl SunZones {
         };
         for records in lists {
             for record in records {
-                if (record.x - x).abs() < SAME && (record.z - z).abs() < SAME {
+                if (record.x - x).abs() < SAME && (record.z - z).abs() < SAME && placed(record)? {
                     return Ok(Some(record.clone()));
                 }
             }
@@ -660,10 +806,19 @@ impl SunZones {
 /// What a record reader is handed: the part, the record's offset and the part's zone.
 type Reader = fn(&[u8], i64, Option<i64>) -> Result<Record>;
 
+/// Python's `version` defaults to 0.
+#[cfg(test)]
 pub(crate) fn area(data: &[u8]) -> Result<Area> {
+    area_of(data, 0)
+}
+
+/// An area's records out of its events, less the warps of the other version than `version`.
+pub(crate) fn area_of(data: &[u8], version: i64) -> Result<Area> {
     let mut warps: Vec<Vec<Record>> = Vec::new();
     for part in parts(data, WARPS)? {
-        warps.push(records(&part, WARP_RECORD, warp, None)?);
+        let mut found = records(&part, WARP_RECORD, warp, None)?;
+        found.retain(|record| version == 0 || [0, version].contains(&record.version));
+        warps.push(found);
     }
     let warps = through(warps);
     let homes: Vec<Option<i64>> = warps
@@ -718,25 +873,23 @@ pub(crate) fn area(data: &[u8]) -> Result<Area> {
         trainers: section(TRAINERS, TRAINER_RECORD, trainer)?,
         spots: section(SPOTS, SPOT_RECORD, spot)?,
         rocks,
-        gaps: gaps(data)?,
+        puzzles: puzzles(data)?,
         fishing: section(FISHING, FISHING_RECORD, spot)?,
         models: drawn,
         steps: section(STEPS, STEP_RECORD, step)?,
     })
 }
 
-/// Where each pushing puzzle of `BOULDERS` has a gap, the second list of its record: the
-/// game stands a solid box there, across the way its boulder is pushed along. Ten Carat Hill's
-/// puzzle is two squares, its boulder in the east one and its gap in the west, the box across
-/// the corridor to the cave's west (sun/big_boulder, spike 339). What opens a gap is not
-/// measured: no save has Machamp Shove.
-fn gaps(data: &[u8]) -> Result<Vec<Record>> {
+/// The area's pushing puzzles. Ten Carat Hill's is two squares, its boulder in the east one and
+/// its hole in the west, across the corridor to the cave's west (sun/big_boulder, spike 339); the
+/// Ruins of Hope's is three across and nine down (sun/machamp_shove, spike 351).
+fn puzzles(data: &[u8]) -> Result<Vec<Arc<Puzzle>>> {
     let sections = pack(data, ED)?;
     let body: &[u8] = sections
         .iter()
         .find(|section| py::slice(section, 0, 2) == PUSHES)
         .map_or(b"", Vec::as_slice);
-    let mut found: Vec<Record> = Vec::new();
+    let mut found: Vec<Arc<Puzzle>> = Vec::new();
     let parts = if body.is_empty() {
         Vec::new()
     } else {
@@ -746,23 +899,30 @@ fn gaps(data: &[u8]) -> Result<Vec<Record>> {
         let count = if part.len() >= 4 { u32(&part, 0)? } else { 0 };
         let mut at = 4;
         while at < 4 + count * PUSH_RECORD {
-            if !BOULDERS.contains(&u32(&part, at)?) {
-                at += PUSH_RECORD;
-                continue;
-            }
-            let ((x, z), side) = (place(&part, at)?, u32(&part, at + PUSH_SQUARE)?);
-            let entries = u32(&part, at + PUSH_GAP_LIST)?;
-            let end = entries + u32(&part, at + PUSH_GAPS)? * PUSH_ENTRY;
-            let mut entry = entries;
-            while entry < end {
-                found.push(Record {
-                    x: x + (u32(&part, entry)? * side) as f64,
-                    z: z + (u32(&part, entry + 4)? * side) as f64,
-                    shape: None,
-                    code: u32(&part, at)?,
-                    ..Default::default()
-                });
-                entry += PUSH_ENTRY;
+            let head = binary::take::<16>(&part, at)?;
+            let (across, down) = (
+                u32(&part, at + PUSH_ACROSS)?,
+                u32(&part, at + PUSH_ACROSS + 4)?,
+            );
+            let (side, squares) = (
+                u32(&part, at + PUSH_SQUARE)?,
+                u32(&part, at + PUSH_SQUARES)?,
+            );
+            if side != 0 && across <= PUSH_LARGEST && down <= PUSH_LARGEST {
+                let mut rows: Vec<Vec<i64>> = Vec::new();
+                for row in 0..down {
+                    let first = squares + 4 * across * row;
+                    let row = (0..across).map(|column| u32(&part, first + 4 * column));
+                    rows.push(row.collect::<Result<_>>()?);
+                }
+                found.push(Arc::new(Puzzle {
+                    code: u32(&head, 0)?,
+                    x: float(&head, 1),
+                    y: float(&head, 2),
+                    z: float(&head, 3),
+                    side,
+                    squares: rows,
+                }));
             }
             at += PUSH_RECORD;
         }
@@ -847,6 +1007,55 @@ fn parts(data: &[u8], section: i64) -> Result<Vec<Vec<u8>>> {
     } else {
         pack(body, py::slice(body, 0, 2))
     }
+}
+
+impl Area {
+    /// `PARTED`: Area's lists a part each, the part's records all of one zone.
+    fn parted(&mut self) -> [&mut Vec<Vec<Record>>; 10] {
+        [
+            &mut self.warps,
+            &mut self.things,
+            &mut self.people,
+            &mut self.items,
+            &mut self.trainers,
+            &mut self.spots,
+            &mut self.rocks,
+            &mut self.fishing,
+            &mut self.models,
+            &mut self.steps,
+        ]
+    }
+}
+
+/// `area` with the zone of the one part no warp of its own names, where its zone shapes have
+/// one zone no other part is (`parts.shapes`). A part's zone is its first warp's, and a part with
+/// no warp was of no zone: Hano Beach's swimmers, the second part of the Hano Grand Resort's
+/// area, had neither their names nor "Only this one" to rename one alone; and an area with no
+/// warp at all, Ultra Space's, none for anyone in it. Every such part of both games is the one of
+/// its area, with one zone of the shapes to spare, and every zone a warp gives is in the shapes
+/// (2026-12-22: 71 in Ultra Sun, 22 in Sun).
+pub(crate) fn homed(mut area: Area, zones: &[i64]) -> Area {
+    let count = area.parted().iter().map(|parts| parts.len()).max();
+    let mut homes: Vec<Option<i64>> = area
+        .warps
+        .iter()
+        .map(|part| part.first().and_then(|warp| warp.zone))
+        .collect();
+    homes.resize(count.unwrap_or(0), None);
+    let mut spare = zones.iter().filter(|zone| !homes.contains(&Some(**zone)));
+    let (Some(&zone), None) = (spare.next(), spare.next()) else {
+        return area;
+    };
+    let mut without = (0..homes.len()).filter(|&at| homes[at].is_none());
+    let (Some(index), None) = (without.next(), without.next()) else {
+        return area;
+    };
+    for parts in area.parted() {
+        for record in parts.get_mut(index).into_iter().flatten() {
+            record.zone = Some(zone);
+        }
+    }
+    area
 }
 
 /// `area` with each crossing's places on both records of its pair (`Record.crosses`), out of
@@ -936,6 +1145,7 @@ fn warp(part: &[u8], at: i64, _zone: Option<i64>) -> Result<Record> {
     let (x, z) = place(part, at)?;
     let kind = u32(part, at + WARP_TYPE)?;
     let front = binary::take::<12>(part, at + WARP_FRONT)?;
+    let hidden = u32(part, at + WARP_HIDDEN)?;
     Ok(Record {
         x,
         z,
@@ -945,6 +1155,11 @@ fn warp(part: &[u8], at: i64, _zone: Option<i64>) -> Result<Record> {
         kind,
         number: u32(part, at + NUMBER)?,
         pair: u32(part, at + WARP_PAIR)?,
+        version: u32(part, at + WARP_VERSION)?,
+        when: match hidden {
+            0 => None,
+            _ => Some((hidden, u32(part, at + WARP_HELD)?)),
+        },
         put: Some((float(&front, 0), float(&front, 1), float(&front, 2))),
         front: (u32(part, at + WARP_ENTERED)? != 0).then(|| (float(&front, 0), float(&front, 2))),
         ..Default::default()
@@ -953,15 +1168,25 @@ fn warp(part: &[u8], at: i64, _zone: Option<i64>) -> Result<Record> {
 
 fn thing(part: &[u8], at: i64, zone: Option<i64>) -> Result<Record> {
     let (x, z) = place(part, at)?;
+    let (kind, at_shape) = (u32(part, at + THING_KIND)?, u32(part, at + THING_SHAPE)?);
+    let mut front = None;
+    if kind == CHAMBER_DOOR {
+        let raw = binary::take::<16>(part, at + THING_TURNED)?;
+        let (y, w) = (float(&raw, 1), float(&raw, 3));
+        let (turn, reach) = (2.0 * y.atan2(w), radius(part, at_shape)?);
+        front = Some((x + reach * turn.sin(), z + reach * turn.cos()));
+    }
     Ok(Record {
         x,
         z,
-        shape: shape(part, u32(part, at + THING_SHAPE)?)?,
+        shape: shape(part, at_shape)?,
         zone,
         script: u32(part, at + THING_SCRIPT)?,
-        kind: u32(part, at + THING_KIND)?,
+        kind,
         code: u32(part, at + THING_CODE)?,
         number: u32(part, at + NUMBER)?,
+        front,
+        height: Some(f32(part, at + 8)?),
         ..Default::default()
     })
 }
@@ -1022,10 +1247,21 @@ fn action(part: &[u8], at: i64, zone: Option<i64>) -> Result<Record> {
 
 fn step(part: &[u8], at: i64, zone: Option<i64>) -> Result<Record> {
     let (x, z) = place(part, at)?;
+    let at_shape = u32(part, at + STEP_SHAPE)?;
+    let mut shape = shape(part, at_shape)?;
+    if shape.is_some() && u32(part, at_shape + 4)? == CYLINDER {
+        let reach = radius(part, at_shape)?;
+        shape = Some(Shape {
+            west: x - reach,
+            north: z - reach,
+            east: x + reach,
+            south: z + reach,
+        });
+    }
     Ok(Record {
         x,
         z,
-        shape: shape(part, u32(part, at + STEP_SHAPE)?)?,
+        shape,
         zone,
         number: u32(part, at + NUMBER)?,
         armed: Some((u32(part, at + STEP_WORK)?, u32(part, at + STEP_VALUE)?)),
@@ -1068,13 +1304,22 @@ fn greatest(a: f64, b: f64) -> f64 {
     if b > a { b } else { a }
 }
 
+/// How far round its middle a `CYLINDER` reaches: its first number, its height the next.
+fn radius(part: &[u8], at: i64) -> Result<f64> {
+    Ok(float(&binary::take::<4>(part, at + 0x14)?, 0))
+}
+
 /// Where a shape reaches, or None for a kind not seen.
+/// ponytail: a cylinder is taken as its radius wide and its height deep, and a box as half its
+/// width each way, unturned. A thing is listed by that and a way to it ended beside it, near
+/// enough for every thing but the League's doors; read whole, a way would end beside a range,
+/// past where A works. Right for a step, walked onto (`_step`).
 fn shape(part: &[u8], at: i64) -> Result<Option<Shape>> {
     if at + 8 > part.len() as i64 {
         return Ok(None);
     }
     let kind = u32(part, at + 4)?;
-    if kind == BOX {
+    if kind == CYLINDER {
         let raw = binary::take::<20>(part, at + 8)?;
         let (x, z, width, depth) = (
             float(&raw, 0),
@@ -1089,7 +1334,7 @@ fn shape(part: &[u8], at: i64) -> Result<Option<Shape>> {
             south: z + depth / 2.0,
         }));
     }
-    if kind == CIRCLE {
+    if kind == BOX {
         let raw = binary::take::<12>(part, at + 8)?;
         let (x, z) = (float(&raw, 0), float(&raw, 2));
         let radius = float(&binary::take::<4>(part, at + 0x24)?, 0);

@@ -258,7 +258,7 @@ missing-1 = { ITEM(9999) } is nowhere.
     reader.poll(&mut say)?;
     assert_eq!(*said.borrow(), ["Maxie walks to the lava."]);
     now.set(30.0);
-    reader.demo(None, None, &mut say)?;
+    reader.demo(None, &mut say)?;
     assert_eq!(last(), "The Orb glows.");
     now.set(39.0);
     reader.poll(&mut say)?;
@@ -858,7 +858,7 @@ id = "line-2"
     assert_eq!(said.borrow().last().unwrap(), "The title screen.");
     reader.heard(0, "Come see me in my Pokémon Lab!", None, &mut say)?;
     reader.started("app::field_demo::Proc", None, &mut say)?;
-    reader.demo(None, None, &mut say)?;
+    reader.demo(None, &mut say)?;
     assert_eq!(
         said.borrow()[said.borrow().len() - 2..],
         ["He waves.", "The ground shakes."]
@@ -929,19 +929,32 @@ fn test_a_beat_is_timed_by_the_games_frames_where_they_can_be_read() -> Result<(
 /// the call opens 2 s into its demo, the chase is described from Sun's own file as it
 /// starts, a beat as each second comes, and the arrival after it once the field has come,
 /// in Route 1's zone 0x0. What follows a line of the call or the field is left out with
-/// no ROM to read the line from; a trainer's or a Pokémon's name is the ROM's too, and Wicke's
-/// and Lillie's, lines of its text, given here.
+/// no ROM to read the line from; a trainer's or a Pokémon's name is the ROM's too, and the
+/// flutes' and those of the people who never battle, lines of its text, given here.
 #[test]
 fn test_a_scene_of_suns_is_said_over_the_demo_it_plays_as() -> Result<()> {
     let (log, logged) = logging();
     use_words(ENGLISH, &field::names())?;
     let words = Rc::new(Described::new(
         Rc::new(|archive: &str, file: i64, number: i64| {
-            Ok(match (archive, file, number) {
-                ("text", 58, 22) => Some(line(&[Part::Text("Wicke")])),
-                ("text", 58, 6) => Some(line(&[Part::Text("Lillie")])),
-                _ => None,
-            })
+            let name = match (archive, file, number) {
+                ("text", 58, 0..47) => "Someone",
+                ("text", 28, 64) => "THE END",
+                ("text", 106, 28) => "Team Skull",
+                ("text", 106, 73) => "Aether Foundation",
+                ("text", 36, 4) => "Poké Ball",
+                ("text", 28, 88) => "Trial Complete!",
+                ("text", 36, 857) => "Sun Flute",
+                ("text", 36, 858) => "Moon Flute",
+                ("text", 67, 92) => "Ruins of Life",
+                ("text", 67, 140) => "Ruins of Abundance",
+                ("story", 35, 15) => "Save Nebby!",
+                ("story", 283, 9) => "N-Nebby...",
+                ("story", 45, 15) => "Save Nebby!",
+                ("story", 319, 16) => "N-Nebby...",
+                _ => return Ok(None),
+            };
+            Ok(Some(line(&[Part::Text(name)])))
         }),
         Rc::new(|kind: &str, _: i64| match kind {
             "trainer" => Some("Hau".to_string()),
@@ -969,13 +982,13 @@ fn test_a_scene_of_suns_is_said_over_the_demo_it_plays_as() -> Result<()> {
     let clock = now.clone();
     let mut reader = Scenes::new(scenes, said_of(&words), Rc::new(move || Ok(clock.get())));
     let mut say = |text: &str| said.borrow_mut().push(text.to_string());
-    reader.demo(Some(55), None, &mut say)?;
-    reader.demo(None, None, &mut say)?;
+    reader.demo(Some(55), &mut say)?;
+    reader.demo(None, &mut say)?;
     assert!(said.borrow().is_empty());
     now.set(102.0);
     reader.poll(&mut say)?;
     assert!(said.borrow().len() == 1 && said.borrow()[0].starts_with("A video call opens"));
-    reader.demo(Some(6), None, &mut say)?;
+    reader.demo(Some(6), &mut say)?;
     now.set(103.0);
     reader.poll(&mut say)?;
     assert_eq!(said.borrow().len(), 1);
@@ -999,10 +1012,93 @@ fn test_a_scene_of_suns_is_said_over_the_demo_it_plays_as() -> Result<()> {
     Ok(())
 }
 
-/// The field numbers its demos apart from the app's, 7 the Spearow on Mahalo Trail's bridge
-/// (sun_tapu-scene.ctm): demo 7 of the field's is described, and an app's demo 7 is not it.
+/// Nebby's, in English, German and French, whose lines put it first and in the middle.
 #[test]
-fn test_a_field_demo_of_suns_is_told_apart_from_the_apps_by_its_app() -> Result<()> {
+fn test_a_name_only_inside_longer_lines_is_what_two_of_them_share() -> Result<()> {
+    use_words(ENGLISH, &field::names())?;
+    for (one, two, name) in [
+        ("Save Nebby!", "N-Nebby...", "Nebby"),
+        ("Wölkchen ist in Gefahr!", "Wölkchen...?", "Wölkchen"),
+        ("Sauve Doudou, vite !", "... Doudou ?", "Doudou"),
+    ] {
+        let described = Described::new(
+            Rc::new(move |archive: &str, file: i64, number: i64| {
+                Ok(match (archive, file, number) {
+                    ("story", 35, 15) => Some(line(&[Part::Text(one)])),
+                    ("story", 283, 9) => Some(line(&[Part::Text(two)])),
+                    _ => None,
+                })
+            }),
+            Rc::new(|_: &str, _: i64| None),
+            None,
+        )?;
+        assert!(
+            described
+                .said("altar-10")
+                .unwrap_or_default()
+                .contains(&format!("floats {name}, still"))
+        );
+    }
+    assert!(!nothing_described()?.known("altar-10"));
+    Ok(())
+}
+
+/// Sun and Moon play some demos of their own, Moon's chase 5 for Sun's 6, which went
+/// undescribed while both were looked for under Sun's number (spike 354). A second scene over a
+/// demo would never be said, the first in the file taking it, nor one naming what Sun's words
+/// have no name for: they know a Pokémon and a trainer, and an item is a line of its text.
+#[test]
+fn test_each_version_has_one_scene_a_demo_and_moon_its_own_chase() -> Result<()> {
+    use_words(ENGLISH, &field::names())?;
+    let everything = Described::new(
+        Rc::new(|_: &str, _: i64, _: i64| Ok(Some(line(&[Part::Text("a name")])))),
+        Rc::new(|kind: &str, _: i64| match kind {
+            "trainer" => Some("Hau".to_string()),
+            "pokemon" => Some("Hypno".to_string()),
+            _ => None,
+        }),
+        None,
+    )?;
+    let (log, logged) = logging();
+    let demos = |title: i64| -> Result<Vec<i64>> {
+        Ok(load(
+            shipped(&field::names()),
+            &|_: &str, _: i64, _: i64| Ok(Some(line(&[Part::Text("said")]))),
+            &|message: &str| everything.known(message),
+            &log,
+            Some(title),
+        )?
+        .iter()
+        .filter_map(|scene| scene.demo)
+        .collect())
+    };
+    let (sun, mut moon) = (demos(0x0004000000164800)?, demos(0x0004000000175E00)?);
+    assert!(logged.borrow().is_empty());
+    assert_eq!(sun.len(), sun.iter().collect::<HashSet<_>>().len());
+    assert_eq!(moon.len(), moon.iter().collect::<HashSet<_>>().len());
+    let twins = IndexMap::from([
+        (6, 5),
+        (12, 13),
+        (17, 16),
+        (19, 18),
+        (23, 24),
+        (26, 25),
+        (27, 28),
+    ]);
+    moon.sort();
+    let mut expected: Vec<i64> = sun
+        .iter()
+        .map(|number| *twins.get(number).unwrap_or(number))
+        .collect();
+    expected.sort();
+    assert_eq!(moon, expected);
+    Ok(())
+}
+
+/// The field's demos and the app's are one archive's, by one numbering, 7 the Spearow on
+/// Mahalo Trail's bridge (sun_tapu-scene.ctm).
+#[test]
+fn test_a_field_demo_of_suns_is_found_by_its_number() -> Result<()> {
     use_words(ENGLISH, &field::names())?;
     let words = nothing_described()?;
     let said: RefCell<Vec<String>> = RefCell::new(Vec::new());
@@ -1017,12 +1113,8 @@ fn test_a_field_demo_of_suns_is_told_apart_from_the_apps_by_its_app() -> Result<
     )?;
     let mut reader = Scenes::new(scenes, said_of(&words), Rc::new(move || Ok(clock.get())));
     let mut say = |text: &str| said.borrow_mut().push(text.to_string());
-    reader.demo(Some(7), None, &mut say)?;
-    now.set(5.0);
-    reader.poll(&mut say)?;
-    assert!(said.borrow().is_empty());
-    reader.demo(Some(7), Some("Field::Demo::FieldDemoProc"), &mut say)?;
-    now.set(6.0);
+    reader.demo(Some(7), &mut say)?;
+    now.set(1.0);
     reader.poll(&mut say)?;
     assert!(
         said.borrow().len() == 1
@@ -1075,34 +1167,52 @@ fn test_what_kukuis_call_shows_follows_his_line_of_suns_system_text() -> Result<
     Ok(())
 }
 
-/// Kiawe's trial (sun_kiawe's_trial): each round's first dance ends under "Watch carefully
-/// and memorize this dance.", the same words in story files 149, 150 and 152, so each round's
-/// beats follow it only after the round's own first line. "Show me again!" says it again in the
-/// same round. The dancers are what the player's game calls species 105, and the Ultra games'
-/// trial is another, hearing none of Sun's.
+/// Kiawe's trial (sun_kiawe's_trial, us_kiawe's_trial): each round's first dance ends under
+/// "Watch carefully and memorize this dance.", the same words in every round's story file, so
+/// each round's beats follow it only after the round's own first line. "Show me again!" says it
+/// again in the same round. The dancers are what the player's game calls species 105. The Ultra
+/// games' trial has files and a zone of its own, its first round Sun's and the others not.
 #[test]
 fn test_kiawes_dances_are_told_apart_by_each_rounds_first_line() -> Result<()> {
     use_words(ENGLISH, &field::names())?;
-    let words = Rc::new(Described::new(
-        Rc::new(|_: &str, _: i64, _: i64| Ok(None)),
-        Rc::new(|kind: &str, number: i64| {
-            (kind == "pokemon" && number == 105).then(|| "Marowak".to_string())
-        }),
-        None,
-    )?);
     let shown = "Watch carefully and memorize this dance.";
-    let lined = |archive: &str, file: i64, number: i64| {
-        let said = match (archive, file, number) {
-            ("story", 149, 0) => "Begin!",
-            ("story", 150, 0) => "Onward to the second dance!",
-            ("story", 152, 0) => "Onward...to the final dance!",
-            ("story", 149 | 150 | 152, 1) => shown,
-            ("story", 149 | 150 | 152, 2) => "What was different from the previous dance?",
-            _ => return Ok(None),
+    let asked = "What was different from the previous dance?";
+    let openings = [
+        "Begin!",
+        "Onward to the second dance!",
+        "Onward...to the final dance!",
+    ];
+    for (title, zone, files, second) in [
+        (
+            0x0004000000164800,
+            0x57,
+            [149, 150, 152],
+            "The three Marowak dance, twirling and swinging their burning bones, and after",
+        ),
+        (
+            0x00040000001B5000,
+            0x65,
+            [176, 177, 179],
+            "The three Marowak dance, twirling and swinging their burning bones, one",
+        ),
+    ] {
+        let lined = move |archive: &str, file: i64, number: i64| {
+            let round = files.iter().position(|&held| held == file);
+            let said = match (archive, round, number) {
+                ("story", Some(round), 0) => openings[round],
+                ("story", Some(_), 1) => shown,
+                ("story", Some(_), 2) => asked,
+                _ => return Ok(None),
+            };
+            Ok(Some(line(&[Part::Text(said)])))
         };
-        Ok(Some(line(&[Part::Text(said)])))
-    };
-    for (title, heard) in [(0x0004000000164800, true), (0x00040000001B5000, false)] {
+        let words = Rc::new(Described::new(
+            Rc::new(lined),
+            Rc::new(|kind: &str, number: i64| {
+                (kind == "pokemon" && number == 105).then(|| "Marowak".to_string())
+            }),
+            None,
+        )?);
         let scenes = load(
             shipped(&field::names()),
             &lined,
@@ -1112,20 +1222,31 @@ fn test_kiawes_dances_are_told_apart_by_each_rounds_first_line() -> Result<()> {
         )?;
         let said: RefCell<Vec<String>> = RefCell::new(Vec::new());
         let mut reader = Scenes::new(scenes, said_of(&words), Rc::new(|| Ok(0.0)));
-        let mut say = |text: &str| said.borrow_mut().push(text.chars().take(30).collect());
-        for text in ["Begin!", shown, shown, "Onward to the second dance!", shown] {
-            reader.heard(0, text, Some(0x57), &mut say)?;
+        let mut say = |text: &str| said.borrow_mut().push(text.to_string());
+        for text in [
+            openings[0],
+            shown,
+            shown,
+            asked,
+            openings[1],
+            shown,
+            openings[2],
+            shown,
+        ] {
+            reader.heard(0, text, Some(zone), &mut say)?;
         }
-        let wanted: &[&str] = if heard {
-            &[
-                "Three Marowak stand in a row, ",
-                "Three Marowak stand in a row, ",
-                "The three Marowak dance, twirl",
-            ]
-        } else {
-            &[]
-        };
-        assert_eq!(*said.borrow(), wanted);
+        let wants = [
+            "Three Marowak stand in a row, ",
+            "Three Marowak stand in a row, ",
+            "They dance again, holding up",
+            second,
+            "The three Marowak dance, and after",
+        ];
+        let said = said.borrow();
+        assert_eq!(said.len(), wants.len(), "{said:?}");
+        for (beat, want) in said.iter().zip(wants) {
+            assert!(beat.starts_with(want), "{said:?}");
+        }
     }
     Ok(())
 }

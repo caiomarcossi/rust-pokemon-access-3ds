@@ -21,6 +21,7 @@
 //!   first is said.
 //! - ADR-0042: of ways as cheap, the one crossing fewest zones comes first (`fewest`).
 
+use std::any::Any;
 use std::cell::{Cell as Slot, RefCell};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -315,9 +316,20 @@ fn slant(step: Cell) -> Option<&'static str> {
 /// has turned, the floor they walk on.
 pub type State = Vec<i64>;
 
-/// A `Move` of Sun's lattice as a step holds it, `(key, leg, along, afoot)`: the lattice is a
-/// game's, which this module does not import (ADR-0006's order).
-pub type Moved = (i64, i64, f64, bool);
+/// A `Move` of Sun's lattice as a step holds it, `(key, leg, along, afoot, push)`: the lattice is
+/// a game's, which this module does not import (ADR-0006's order).
+pub type Moved = (i64, i64, f64, bool, bool);
+
+/// A game's own object as a step holds it, which this module does not know (ADR-0006's order): two
+/// are equal only where they are one object.
+#[derive(Debug, Clone)]
+pub struct Kept(pub Arc<dyn Any + Send + Sync>);
+
+impl PartialEq for Kept {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 /// One cell of a way, with the state the player is in there (`State`).
 #[derive(Debug, Clone, PartialEq)]
@@ -328,6 +340,10 @@ pub struct Step {
     /// a state of ints cannot hold: there `state` is one entry, as Python's `(move,)` is, and
     /// the move is here. None for every way a search over cells finds.
     pub moved: Option<Moved>,
+    /// Python's `Standing` in `state`, where the big boulders stand there (`boulder.Pushing`):
+    /// `state` has how many pushes the way has made by then in its place, and this is which
+    /// (`Standing::of`).
+    pub standing: Option<Kept>,
 }
 
 /// Where a search stands: a cell, the way the player came into it ("" at the start), and their
@@ -1072,7 +1088,7 @@ fn fewest<'a>(
 /// `slants` allows. Handed to `each` one at a time, as Python's generator yields them, so a move is taken
 /// before the next is tried.
 #[allow(clippy::too_many_arguments)]
-fn moves(
+pub fn moves(
     cell: Cell,
     can_walk: &dyn Fn(Cell) -> Result<bool>,
     r#box: &Box,
@@ -1552,6 +1568,7 @@ fn back(came: &HashMap<Node, Node>, node: &Node) -> Vec<Step> {
         cell: node.0,
         state: node.2.clone(),
         moved: None,
+        standing: None,
     }];
     while let Some(was) = came.get(node) {
         // A jump comes two cells from the last, in a line: the ledge between goes in too, in the
@@ -1563,6 +1580,7 @@ fn back(came: &HashMap<Node, Node>, node: &Node) -> Vec<Step> {
                 cell: (py::floordiv(x + x0, 2), py::floordiv(z + z0, 2)),
                 state: node.2.clone(),
                 moved: None,
+                standing: None,
             });
         }
         node = was;
@@ -1570,6 +1588,7 @@ fn back(came: &HashMap<Node, Node>, node: &Node) -> Vec<Step> {
             cell: node.0,
             state: node.2.clone(),
             moved: None,
+            standing: None,
         });
     }
     steps.reverse();

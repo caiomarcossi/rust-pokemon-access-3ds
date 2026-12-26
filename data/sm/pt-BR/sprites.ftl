@@ -135,8 +135,8 @@ model-0xe = rocha resistente
 model-0xcb = pedregulho pesado
 model-0x22 = Núcleo de Zygarde
 model-0x23 = Célula de Zygarde
-model-0x27 = Célula de Zygarde
-model-0x10027 = Célula de Zygarde
+model-0x27 = Totem Sticker
+model-0x10027 = Totem Sticker
 place-0x35-furniture-1376270 = cerca
 place-0x3e-furniture-1376270 = cerca
 place-0x18-furniture-3932189 = túnel
@@ -149,3 +149,47 @@ place-0xc0-furniture-2490434 = esteira
 place-0xc0-furniture-917560 = carrinho de compras
 place-0xc0-furniture-3473440 = bonecos
 place-0xc0-furniture-2228249 = fechadura
+
+furniture-0x154a = sala de montagem
+
+furniture-0x154b = sala de montagem
+
+furniture-0x154c = sala de montagem
+
+furniture-0x154d = sala de montagem
+
+furniture-0x154e = sala de montagem
+
+furniture-0xc6ad = Estátua
+
+furniture-0xc6c1 = Estátua
+
+furniture-0xc6d5 = Estátua
+
+furniture-0xc789 = Estátua
+
+furniture-0x972e = botão de rotação noroeste
+
+furniture-0x972f = botão de rotação nordeste
+
+furniture-0x9730 = botão de rotação sudoeste
+
+furniture-0x9731 = botão de rotação sudeste
+
+model-0xcc = grande rocha pesada
+
+model-0x20 = brilho
+
+place-0xdb-furniture-131106 = Porta da câmara de combate
+
+place-0xdb-furniture-1703936 = Porta da câmara Rock
+
+place-0xdb-furniture-4456448 = Porta para a câmara fantasma
+
+place-0xdb-furniture-6094882 = Porta da câmara voadora
+
+place-0xe0-furniture-2752539 = Trono
+
+place-0x100-furniture-2752539 = Trono
+
+place-0xf5-furniture-917510 = Pinger

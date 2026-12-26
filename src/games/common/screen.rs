@@ -25,7 +25,7 @@
 //! - ADR-0037: stars counted, Potential's and a result's, one drawn as a shadow not earned and
 //!   unsaid.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -253,6 +253,9 @@ type Frame = (i64, f64, f64, f64, f64);
 /// `Result` for that.
 pub type Pictures = Rc<dyn Fn(i64) -> Result<Option<String>>>;
 
+/// `pictured: Callable[[str], bool]`: whether a picture of this pane's name is asked what it draws.
+pub type Pictured = Rc<dyn Fn(&str) -> bool>;
+
 /// `dict[key]`, raising `KeyError` where the key is not there.
 #[track_caller]
 fn get(map: &IndexMap<i64, i64>, key: i64) -> Result<i64> {
@@ -271,6 +274,9 @@ pub struct ScreenTextReader {
     /// Python's `reworded` keyword (`set_reworded`).
     reworded: Option<Reworded>,
     pictures: Option<Pictures>,
+    pictured: Pictured,
+    /// Python's `alone` keyword (`set_alone`).
+    alone: HashSet<String>,
     /// A label's words -> what a mark in its group says, or "" (`GameText.labels`).
     labels: IndexMap<String, String>,
     /// Words a screen draws as no label (`GameText.plain`).
@@ -314,6 +320,8 @@ pub struct ScreenTextReader {
     away: HashSet<i64>,
     /// TextBox -> its words, for TextBoxes drawn outside their screen at the last poll.
     outside: IndexMap<i64, String>,
+    /// Those of them past its top or bottom edge.
+    beyond: HashSet<i64>,
     /// TextBox -> its words, for TextBoxes that moved onto their screen and are not reported
     /// yet: words are reported a poll after they arrive, when they are no longer outside.
     scrolled: IndexMap<i64, String>,
@@ -338,14 +346,7 @@ impl ScreenTextReader {
         )
     }
 
-    /// `windows` are the game's message window classes, whose lines this leaves out.
-    /// `level_mark` is the game's own words for the level mark Sun draws as a glyph
-    /// (`LEVEL_GLYPH`), which are said in its place. `pictures` says what the game calls what a
-    /// picture draws now, by its image (`gen6.rom.textures`), or None. `labels` are the words the
-    /// game's text draws as labels, each with what a mark in its group says, and `plain` its
-    /// titles and buttons (`GameText.labels`, `GameText.plain`). `reworded` gives words on the
-    /// screen what pictures beside them show, where a screen's reader has any to give: the
-    /// Pokémon-Amie Switch screen's rows of hearts, puffs and notes (`set_reworded`).
+    /// `ScreenTextReader(...)`, `pictured` left to its default: every picture is asked.
     #[allow(clippy::too_many_arguments)]
     pub fn with(
         memory: Arc<dyn Memory>,
@@ -357,10 +358,46 @@ impl ScreenTextReader {
         labels: IndexMap<String, String>,
         plain: HashSet<String>,
     ) -> Self {
+        ScreenTextReader::with_pictured(
+            memory,
+            names,
+            layouts,
+            windows,
+            level_mark,
+            pictures,
+            Rc::new(|_name: &str| true),
+            labels,
+            plain,
+        )
+    }
+
+    /// `windows` are the game's message window classes, whose lines this leaves out.
+    /// `level_mark` is the game's own words for the level mark Sun draws as a glyph
+    /// (`LEVEL_GLYPH`), which are said in its place. `pictures` says what the game calls what a
+    /// picture draws now, by its image (`gen6.rom.textures`), or None; `alone` are the panes'
+    /// names of pictures said in a layout with no words on screen too (`set_alone`). `labels` are
+    /// the words the game's text draws as labels, each with what a mark in its group says, and
+    /// `plain` its titles and buttons (`GameText.labels`, `GameText.plain`). `reworded` gives words on the
+    /// screen what pictures beside them show, where a screen's reader has any to give: the
+    /// Pokémon-Amie Switch screen's rows of hearts, puffs and notes (`set_reworded`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_pictured(
+        memory: Arc<dyn Memory>,
+        names: Arc<ClassNames>,
+        layouts: Rc<Layouts>,
+        windows: Vec<String>,
+        level_mark: Option<String>,
+        pictures: Option<Pictures>,
+        pictured: Pictured,
+        labels: IndexMap<String, String>,
+        plain: HashSet<String>,
+    ) -> Self {
         ScreenTextReader {
             level_mark,
             reworded: None,
             pictures,
+            pictured,
+            alone: HashSet::new(),
             labels,
             plain,
             memory,
@@ -384,6 +421,7 @@ impl ScreenTextReader {
             hidden: HashSet::new(),
             away: HashSet::new(),
             outside: IndexMap::new(),
+            beyond: HashSet::new(),
             scrolled: IndexMap::new(),
             frames: IndexMap::new(),
         }
@@ -393,6 +431,11 @@ impl ScreenTextReader {
     /// lambda reaches its subscreens, made after its screen reader.
     pub fn set_reworded(&mut self, reworded: Reworded) {
         self.reworded = Some(reworded);
+    }
+
+    /// Python's `alone` keyword, which only Sun gives.
+    pub fn set_alone(&mut self, alone: HashSet<String>) {
+        self.alone = alone;
     }
 
     /// Every piece on screen at the last poll, reported or not, the top screen first: what touch
@@ -443,33 +486,46 @@ impl ScreenTextReader {
         self.away.clear();
         self.frames.clear();
         let outside = std::mem::take(&mut self.outside);
+        let beyond = std::mem::take(&mut self.beyond);
         let mut found: IndexMap<i64, ScreenText> = IndexMap::new();
         let mut designed: IndexMap<i64, ScreenText> = IndexMap::new();
         // A layout's own tree finds its TextBoxes as soon as its work is known, where a sweep of
         // the linear heap took seconds: AreaNav's "Littleroot Town" (spike 49).
-        let every: BTreeSet<i64> = self
+        let boxes: BTreeSet<i64> = self
             .boxes
             .iter()
             .copied()
             .chain(self.layouts.panes(lyt::TEXTBOX_CLASS))
+            .filter(|r#box| !exclude.contains(r#box))
             .collect();
-        for r#box in every {
-            if !exclude.contains(&r#box) {
-                let (piece, written) = self.shown(r#box)?;
-                if let Some(piece) = piece {
-                    if written {
-                        found.insert(r#box, piece);
-                    } else {
-                        designed.insert(r#box, piece);
-                    }
+        self.layouts.read_ahead(boxes.iter().copied(), true)?;
+        for r#box in boxes {
+            let (piece, written) = self.shown(r#box)?;
+            if let Some(piece) = piece {
+                if written {
+                    found.insert(r#box, piece);
+                } else {
+                    designed.insert(r#box, piece);
                 }
             }
         }
         for (r#box, piece) in separators(&designed, &found) {
             found.insert(r#box, piece);
         }
-        // `{p.root for p in (*found.values(), *designed.values())}`, a set iterated in its order.
-        let roots: Vec<i64> = PySet::of(found.values().chain(designed.values()).map(|p| p.root))
+        let alone = if self.alone.is_empty() {
+            PySet::new()
+        } else {
+            PySet::of(self.layouts.roots().into_iter().filter(|&root| {
+                let names = self.layouts.pane_names(root);
+                names.iter().any(|name| self.alone.contains(name))
+            }))
+        };
+        // `alone | {p.root for p in (*found.values(), *designed.values())}`, a set iterated in its
+        // order.
+        let roots: Vec<i64> = alone
+            .union(&PySet::of(
+                found.values().chain(designed.values()).map(|p| p.root),
+            ))
             .iter()
             .collect();
         // `{p.parent for p in found.values()}`, a set only tested.
@@ -492,6 +548,12 @@ impl ScreenTextReader {
         found = by_their_labels(&found, &self.labels);
         found = places_last(&found);
         found = counts_under_their_words(&found);
+        // What a row off its screen reads is kept as drawn: a mark put after an icon's name made
+        // the X menu's page turned to say "FESTIVAL PLAZA requests pending" by itself.
+        let drawn: HashMap<i64, String> = found
+            .iter()
+            .map(|(&r#box, piece)| (r#box, piece.text.clone()))
+            .collect();
         if let Some(reworded) = &self.reworded {
             found = reworded(found)?;
         }
@@ -567,7 +629,7 @@ impl ScreenTextReader {
         scrolled.extend(outside);
         self.scrolled = scrolled
             .into_iter()
-            .filter(|(r#box, text)| found.get(r#box).is_some_and(|piece| &piece.text == text))
+            .filter(|(r#box, text)| drawn.get(r#box) == Some(text))
             .collect();
 
         let mut out: Vec<ScreenText> = Vec::new();
@@ -575,12 +637,28 @@ impl ScreenTextReader {
             .iter()
             .map(|(&r#box, piece)| (r#box, (piece.text.clone(), piece.left, piece.row)))
             .collect();
+        // A row scrolled up or down onto its screen waits for the last of its words: the credits'
+        // "LEAD :", smaller than the name beside it, comes over the edge up to a poll after it, and
+        // was said between that name and the next (sun_champion's_chamber). Not one slid in from
+        // the side, whose words come one after another: a page of Mantine Surf's lessons waited
+        // until it was turned, unsaid (us_mantine_surf).
+        let arriving: Vec<&ScreenText> = self
+            .scrolled
+            .keys()
+            .filter(|&r#box| hold && beyond.contains(r#box) && !self.seen.contains_key(r#box))
+            .map(|r#box| &found[r#box])
+            .collect();
         let ready: IndexMap<i64, &ScreenText> = found
             .iter()
             .filter(|(r#box, piece)| {
                 self.said.get(*r#box) != Some(&piece.text)
                     && (!hold
                         || self.seen.get(*r#box).map_or("", |seen| seen.0.as_str()) == piece.text)
+                    && !(self.scrolled.contains_key(*r#box)
+                        && arriving.iter().any(|other| {
+                            other.root == piece.root
+                                && (other.row - piece.row).abs() < piece.glyph / 2.0
+                        }))
             })
             .map(|(&r#box, piece)| (r#box, piece))
             .collect();
@@ -688,15 +766,17 @@ impl ScreenTextReader {
             }
             return Ok((None, false));
         };
-        let mut text = self.text(&head)?;
+        let mut text = self.text(&head, false)?;
         if let Some(last) = self.last.get(&r#box)
             && torn(&last.text, &text)
         {
             // Its length is read with its head and its words a few reads later, and a read
             // between them caught a row being rewritten as its list scrolled, the last row's
             // length over the next row's words: "Aurora Vei" where "Acrobatics" had been (sun_pc).
-            // Read again at once, the two reads back to back, it reads whole.
-            let again = self.text(&self.memory.read(r#box, head.len() as i64)?)?;
+            // Read again at once, the two reads back to back, it reads whole; past what the phase
+            // holds, whose batch has both as they were, "Norm" for "Slow" as the options' text
+            // speed left "Normal" (us_options).
+            let again = self.text(&self.memory.fresh(r#box, head.len() as i64)?, true)?;
             if !again.is_empty() {
                 text = again;
             }
@@ -728,6 +808,9 @@ impl ScreenTextReader {
         let root = self.layouts.pane(placement.root)?;
         if off_screen(&piece, f32(&root, shape.x)?, f32(&root, shape.y)?) {
             self.outside.insert(r#box, text);
+            if (piece.row - f32(&root, shape.y)?).abs() > SCREEN_HALF_HEIGHT {
+                self.beyond.insert(r#box);
+            }
             return Ok((None, false));
         }
         if piece.parent == piece.root && piece.glyph > 0.0 {
@@ -737,9 +820,9 @@ impl ScreenTextReader {
     }
 
     /// Picture -> what the game calls what it draws, as a piece where the picture is, for the
-    /// pictures shown in layouts with words on screen: the Pokédex entry's type, drawn as an icon
-    /// beside the word TYPE (spike 147), "Male TYPE Fire". `holders` are the panes words hang
-    /// from (`_side_by_side`).
+    /// pictures shown in `roots`, the layouts with words on screen and those with pictures said
+    /// alone: the Pokédex entry's type, drawn as an icon beside the word TYPE (spike 147), "Male
+    /// TYPE Fire". `holders` are the panes words hang from (`_side_by_side`).
     fn named_pictures(
         &mut self,
         roots: &[i64],
@@ -752,9 +835,18 @@ impl ScreenTextReader {
         let mut out: IndexMap<i64, ScreenText> = IndexMap::new();
         for &root in roots {
             let root_head = self.layouts.pane(root)?;
+            let pane_names = self.layouts.named(root);
             for (pane, kind) in self.layouts.tree(root) {
-                let placement = self.layouts.placement(pane)?;
-                let Some(placement) = placement.filter(|_| kind == lyt::PICTURE_CLASS) else {
+                if kind != lyt::PICTURE_CLASS
+                    || !(self.pictured)(
+                        pane_names
+                            .get(&pane)
+                            .ok_or_else(|| Error::key(pane.to_string()))?,
+                    )
+                {
+                    continue;
+                }
+                let Some(placement) = self.layouts.placement(pane)? else {
                     continue;
                 };
                 let mut head = self.layouts.pane(pane)?;
@@ -951,9 +1043,10 @@ impl ScreenTextReader {
         text_of(&self.layouts, self.memory.as_ref(), r#box)
     }
 
-    /// The TextBox's words, control codes dropped and whitespace collapsed.
-    fn text(&self, head: &[u8]) -> Result<String> {
-        text(&self.layouts, self.memory.as_ref(), head)
+    /// The TextBox's words, control codes dropped and whitespace collapsed; `again` reads them
+    /// anew (`memory.fresh`).
+    fn text(&self, head: &[u8], again: bool) -> Result<String> {
+        text(&self.layouts, self.memory.as_ref(), head, again)
     }
 }
 
@@ -962,21 +1055,26 @@ impl ScreenTextReader {
 pub fn text_of(layouts: &Layouts, memory: &dyn Memory, r#box: i64) -> Result<String> {
     let head = layouts.textbox(r#box)?;
     if u32(&head, layouts.shape.tag_processor)? != 0 {
-        text(layouts, memory, &head)
+        text(layouts, memory, &head, false)
     } else {
         Ok(String::new())
     }
 }
 
 /// `ScreenTextReader._text`.
-fn text(layouts: &Layouts, memory: &dyn Memory, head: &[u8]) -> Result<String> {
+fn text(layouts: &Layouts, memory: &dyn Memory, head: &[u8], again: bool) -> Result<String> {
     let shape = layouts.shape;
     let (capacity, length) = (u16(head, shape.capacity)?, u16(head, shape.length)?);
     if !(0 < length && length <= capacity.min(MAX_TEXT)) {
         return Ok(String::new());
     }
+    let (at, size) = (u32(head, shape.text)?, length * 2);
     let spoken = (|| {
-        let raw = memory.read(u32(head, shape.text)?, length * 2)?;
+        let raw = if again {
+            memory.fresh(at, size)?
+        } else {
+            memory.read(at, size)?
+        };
         pages(&raw)
     })();
     let spoken = match spoken {
@@ -1071,9 +1169,32 @@ fn separators(
 /// row, read as `words`. Ultra Sun hangs the number from the glyph's own TextBox instead, drawn
 /// where the glyph is (spike 317), and Sun's PC Box from a group of its own, drawn just right of
 /// it, "l9" (spike 318).
+///
+/// Sun's Hall of Fame writes the words themselves, in a TextBox of their own eight units below
+/// the number they touch, and they were said before the name: "Lv.", then "dart 58"
+/// (sun_champion's_chamber). They are read in the number's group, on its row.
 fn level_marks(found: &IndexMap<i64, ScreenText>, words: &str) -> IndexMap<i64, ScreenText> {
     let mut out = found.clone();
     for (&r#box, piece) in found {
+        if piece.text == words {
+            let number = found.values().find(|other| {
+                py::isdigit(&other.text)
+                    && other.root == piece.root
+                    && touching(piece, other)
+                    && (other.row - piece.row).abs() >= piece.glyph / 2.0
+            });
+            if let Some(number) = number {
+                out.insert(
+                    r#box,
+                    ScreenText {
+                        row: number.row,
+                        parent: number.parent,
+                        panel: number.panel,
+                        ..piece.clone()
+                    },
+                );
+            }
+        }
         if piece.text == LEVEL_GLYPH
             && found.values().any(|other| {
                 py::isdigit(&other.text)

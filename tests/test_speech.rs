@@ -122,6 +122,53 @@ fn test_the_game_fonts_gender_glyphs_become_the_signs_a_screen_reader_says() {
     );
 }
 
+/// Pikachu and Blacephalon, Simplified and Traditional, as the Ultra games' species
+/// lists write them.
+#[test]
+fn test_a_chinese_pokemons_name_is_said_in_the_characters_it_draws() {
+    let backend = Rc::new(Recorder::default());
+    let speech = Speech::plain(backend.clone());
+    speech.say(
+        "\u{e82d}\u{e80f}\u{e82e} \u{eb3c}\u{eb1e}\u{eb3d}",
+        Category::Battle,
+    );
+    speech.say(
+        "\u{ee20}\u{e8a1}\u{e807}\u{e9b2} \u{ee24}\u{ebb0}\u{eb16}\u{ee25}",
+        Category::Battle,
+    );
+    let said: Vec<String> = spoken(&backend).into_iter().map(|(said, _)| said).collect();
+    assert_eq!(said, ["皮卡丘 皮卡丘", "砰头小丑 砰頭小丑"]);
+}
+
+#[test]
+fn test_fullwidth_digits_are_said_as_plain_ones() {
+    let backend = Rc::new(Recorder::default());
+    Speech::plain(backend.clone()).say("Puka Lv.5 22/\u{ff12}\u{ff12}", Category::Screen);
+    assert_eq!(spoken(&backend), [("Puka Lv.5 22/22".to_string(), false)]);
+}
+
+/// A screen reader skips "★": the Festival Plaza's facilities were heard unrated.
+#[test]
+fn test_stars_are_said_in_words() {
+    let backend = Rc::new(Recorder::default());
+    for line in [
+        "Ball Shop ★★★, General Store ★",
+        "★ Test Results ★",
+        "got 12 ★s in total",
+    ] {
+        Speech::plain(backend.clone()).say(line, Category::Screen);
+    }
+    let said: Vec<String> = spoken(&backend).into_iter().map(|(said, _)| said).collect();
+    assert_eq!(
+        said,
+        [
+            "Ball Shop 3 stars, General Store star",
+            "star Test Results star",
+            "got 12 stars in total"
+        ]
+    );
+}
+
 /// Ultra Sun's adventure rules, said with a gap where each button was (us_opening).
 #[test]
 fn test_the_game_fonts_button_glyphs_become_the_letters_on_the_buttons() {

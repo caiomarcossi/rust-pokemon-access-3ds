@@ -18,6 +18,10 @@ use crate::core::rpc::Rpc;
 use crate::core::rtti::ClassNames;
 use crate::core::speech::Speech;
 use crate::core::words::{self, Words};
+use crate::games::common::credits::{Credits, Source};
+use crate::games::common::feedback::{
+    self, DROP_SOUND, FeedbackSounds, PICK_SOUND, Plays, WRONG_SOUND,
+};
 use crate::games::common::scenes;
 use crate::games::common::session::{Profile, Session, Setup};
 use crate::games::sm::field::camera_regions::{CameraSource, Cameras};
@@ -25,14 +29,26 @@ use crate::games::sm::field::reader as field;
 use crate::games::sm::field::walls::SunWalls;
 use crate::games::sm::field::zones::SunZones;
 use crate::games::sm::profile::{Options, REQUIRED, SunProfile, heap_classes};
+use crate::games::sm::rom::clothes::Clothes;
 use crate::games::sm::rom::gametext::SunGameText;
-use crate::games::sm::rom::text::SunText;
+use crate::games::sm::rom::text::{SunText, TEXT_ARCHIVES};
+use crate::games::sm::rotom::SOUND as ROTOM_SOUND;
 use crate::games::sm::screens::summary;
 use crate::games::sm::{SunMoon, apps, heaps, savedata};
 use crate::py::{PySet, Result};
 
 /// The RomFS file where the executable names what it exports (`pa3ds.core.cro`).
 pub const CRS: &str = "static.crs";
+/// The sound archive, in Sun and Ultra Sun alike (spike 341).
+pub const SOUNDS: &str = "data/sound/niji_sound.bcsar";
+/// The feedback sounds by the names Sun's sequences have for them (`core.bcsar`): 256, 257, 259 and
+/// 344 in Sun, 304, 305, 307 and 392 in Ultra Sun.
+pub const FEEDBACK: [(&str, &str); 4] = [
+    (PICK_SOUND, "SE_CATCH"),
+    (DROP_SOUND, "SE_RELEASE"),
+    (WRONG_SOUND, "SEQ_SE_BEEP"),
+    (ROTOM_SOUND, ROTOM_SOUND),
+];
 
 /// Sun, read to the byte, never a page around what is asked for: in Sun the byte after an
 /// object may be the GPU's, and reading that took Azahars before 2127.0 down (`games.sm.heaps`).
@@ -92,10 +108,21 @@ pub fn start(
         None => None,
         Some(zones) => setup
             .words(
-                |image, language| SunGameText::load(image, language, zones),
+                |image, language| {
+                    SunGameText::load(image, language, zones, setup.tables.extras.trainer_names)
+                },
                 "people, signs, things and doors go unnamed",
             )?
             .map(Arc::new),
+    };
+    let clothes = match &text {
+        None => None,
+        Some(text) => setup
+            .words(
+                |image, _language| Clothes::load(image, text),
+                "the Festival Plaza's people are not told apart",
+            )?
+            .map(Rc::new),
     };
     let walls = setup
         .words(
@@ -162,18 +189,24 @@ pub fn start(
     // and to their small blocks, read to the byte: its 170 heads, a read each, in one pipelined
     // burst (spike 123). Made ahead of `walk`, which forgets in it; nothing is read in making it.
     let watched = Arc::new(ExactCache::new(rpc.clone()));
-    let watch = Rc::new(RefCell::new(Heaps::with(
-        watched.clone() as Arc<dyn Memory>,
-        heaps::HEAD,
-        heaps::SPAN,
-        Some(heaps::COUNT),
-        Some(heaps::SMALL),
-        heaps::unread(exact.clone()),
-        Some({
-            let watched = watched.clone();
-            Rc::new(move |reads: &[(i64, i64)]| watched.read_each(reads))
+    let watch = Rc::new(RefCell::new(
+        Heaps::with(
+            watched.clone() as Arc<dyn Memory>,
+            heaps::HEAD,
+            heaps::SPAN,
+            Some(heaps::COUNT),
+            Some(heaps::SMALL),
+            heaps::unread(exact.clone()),
+            Some({
+                let watched = watched.clone();
+                Rc::new(move |reads: &[(i64, i64)]| watched.read_each(reads))
+            }),
+        )
+        .reading_ahead({
+            let rpc = rpc.clone();
+            Rc::new(move |reads: &[(i64, i64)]| rpc.read_each(reads))
         }),
-    )));
+    ));
 
     let walk: Walk = {
         let (live, watch, roots) = (live.clone(), watch.clone(), roots.clone());
@@ -255,6 +288,7 @@ pub fn start(
             game_text,
             layout: Some(game.layout),
             hidden_items: Some(setup.tables.extras.hidden_items.clone()),
+            puzzle_aid: setup.tables.extras.puzzle_aid,
             tones: setup.tones.clone(),
             types,
             game_manager: exports.get(savedata::INSTANCE).copied(),
@@ -264,10 +298,35 @@ pub fn start(
                 let save = save.clone();
                 Rc::new(move |number| save.work(number))
             }),
+            clothes,
             ways: setup.ways.clone(),
             played: setup.played,
             contexts: Some(setup.contexts.clone()),
             poke_finder: Some(setup.tables.finder.clone()),
+            mantine_surf: Some(setup.tables.mantine_surf.clone()),
+            touch: Some(setup.tables.touch.clone()),
+            touch_screen: setup.touch_screen.clone(),
+            census: setup.census,
+            amie: Some(setup.tables.amie.clone()),
+            drawn: Some({
+                let rpc = rpc.clone();
+                Rc::new(move |reads: &[(i64, i64)]| rpc.read_each(reads))
+            }),
+            sounds: Some(Rc::new(FeedbackSounds::new(
+                setup.log.clone(),
+                feedback::load(&setup, Some(SOUNDS), &FEEDBACK)?
+                    .map(|clips| clips as Rc<dyn Plays>),
+            ))),
+            credits: Some(Credits::of(
+                Source {
+                    app: apps::CREDITS,
+                    archives: IndexMap::from(TEXT_ARCHIVES),
+                    names: game.credits,
+                    song: None,
+                },
+                &game.name,
+                &setup,
+            )),
         },
     ));
 
@@ -302,6 +361,6 @@ pub fn start(
         walk: Some(walk),
         language: Rc::new(move || save.language()),
         bases: Vec::new(),
-        pages: None,
+        pages: Some(exact),
     })
 }

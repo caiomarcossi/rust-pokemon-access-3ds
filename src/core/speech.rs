@@ -24,6 +24,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::core::chinese;
+use crate::core::words::own;
 use crate::py::{self, Error, Kind, Result};
 
 /// What a piece of speech is. Decides whether it interrupts.
@@ -102,7 +104,9 @@ pub const HEARD_ANYWHERE: [Category; 3] = [Category::System, Category::Warning, 
 /// are the font's A, B, X and Y in that order. U+E005 is R: the Poké Finder's tutorial says "Tap on
 /// Rotom or press U+E005", and R opens it, and its manual "press U+E005 or the A Button"
 /// (sun_pokefinder_tutorial). Sun's and Ultra Sun's English text use no other of the font's
-/// buttons.
+/// buttons. And the fullwidth digits as plain ones: Sun writes a Pokémon's maximum HP in them
+/// (us_battle_bag), which a screen reader or a braille display may render otherwise than "22/22".
+/// And the characters gen 7 writes Chinese Pokémon names in (`chinese`).
 pub fn symbol(c: char) -> char {
     match c {
         '\u{e000}' => 'A',
@@ -112,8 +116,38 @@ pub fn symbol(c: char) -> char {
         '\u{e005}' => 'R',
         '\u{e08e}' => '♂',
         '\u{e08f}' => '♀',
-        c => c,
+        '\u{ff10}'..='\u{ff19}' => char::from(b'0' + (c as u32 - 0xff10) as u8),
+        c => chinese::character(c).unwrap_or(c),
     }
+}
+
+/// The stars game text draws, said in words: a screen reader at its usual punctuation skips "★",
+/// and the Festival Plaza's facilities are rated in them, "Ball Shop ★★★" (Ultra Sun's system text
+/// 50), heard as "Ball Shop" whatever their rating. A run is counted, one alone is the word, as in
+/// "got 12 ★s" and "★ Test Results ★".
+pub const STAR: char = '★';
+
+/// `STARS.sub(_stars, text)`.
+fn stars(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        if c != STAR {
+            out.push(c);
+            continue;
+        }
+        let mut count = 1i64;
+        while rest.next_if_eq(&STAR).is_some() {
+            count += 1;
+        }
+        if count == 1 {
+            out.push_str(&own("star", &[]));
+        } else {
+            out.push(' ');
+            out.push_str(&own("dexnav-stars", &[("count", &count)]));
+        }
+    }
+    out
 }
 
 /// Where speech goes: the part of a Prism backend pa3ds uses.
@@ -176,7 +210,7 @@ impl Speech {
     /// Whitespace is collapsed first: a line break in game text is where a box ran out of
     /// width, and a screen reader pauses on it as though a sentence ended.
     pub fn say(&self, text: &str, category: Category) -> bool {
-        let translated: String = text.chars().map(symbol).collect();
+        let translated: String = stars(text).chars().map(symbol).collect();
         let spoken = py::split(&translated).join(" ");
         if spoken.is_empty() {
             return false;

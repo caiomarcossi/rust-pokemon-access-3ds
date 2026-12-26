@@ -9,6 +9,7 @@ use super::fake_emulator::FakeEmulator;
 use crate::core::SyncCell;
 use crate::core::memory::{Cache, ExactCache, Memory, PageCache, RpcMemory, phase};
 use crate::core::rpc::{MAX_READ, Process, Rpc, UdpRpc};
+use crate::games::sm::heaps::InMemory;
 use crate::py::{Error, Kind, Result};
 
 const M: usize = MAX_READ as usize;
@@ -54,7 +55,7 @@ fn test_a_read_of_exactly_whole_packets_needs_no_remainder() {
         .read(0x08001000, 2 * MAX_READ)
         .unwrap();
     assert_eq!(data, [vec![7; M], vec![8; M]].concat());
-    assert_eq!(emu.reads(), 2);
+    assert_eq!(emu.reads(), 1, "the two are asked for in one packet");
 }
 
 /// Every read was a packet of its own: the dialogue reader made 12.7 a poll (spike 62).
@@ -227,6 +228,75 @@ fn test_an_exact_phase_fetches_the_reads_it_made_last_time_and_no_byte_more() {
     assert_eq!(cache.read(0x08001010, 4).unwrap(), [0xAA; 4]);
 }
 
+/// The port's own: the reads are fetched in a Python set's order, whose last at an address is held.
+/// In the order they were made, the 4 bytes were held and the 16 read alone at every poll.
+#[test]
+fn an_exact_phase_holds_the_size_a_python_set_gives_last() {
+    let emu = FakeEmulator::new(HashMap::from([(0x08001000, counting())]));
+    let cache = ExactCache::new(connect(&emu));
+    let look = || {
+        cache.read(0x08001010, 16)?;
+        cache.read(0x08001010, 4)
+    };
+    phase(&cache, "heaps", || look().map(drop)).unwrap();
+    phase(&cache, "heaps", || {
+        let before = emu.reads();
+        look()?;
+        assert_eq!(emu.reads(), before);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Sun's reader errors left no snapshot until it had pages to give (ADR-0019).
+#[test]
+fn test_an_exact_cache_names_the_pages_under_its_reads_for_a_failures_snapshot() {
+    let emu = FakeEmulator::new(HashMap::from([(0x08001000, vec![0; M])]));
+    let cache = ExactCache::new(connect(&emu));
+    assert!(cache.recent().is_empty());
+    phase(&cache, "screen", || {
+        cache.read(0x08001010, 4)?;
+        cache.read(0x08001000 + 3 * MAX_READ - 2, 4)?; // across a page's end
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        cache.recent(),
+        [
+            0x08001000,
+            0x08001000 + 2 * MAX_READ,
+            0x08001000 + 3 * MAX_READ
+        ]
+    );
+}
+
+/// Words that look torn are read again in the phase that tore them: answered from its batch,
+/// the options' "Normal" read "Norm" both times (us_options).
+#[test]
+fn test_a_read_made_again_goes_past_what_the_phase_holds() {
+    fn goes_past<C: Cache + 'static>(name: &str, made: impl Fn(Arc<dyn Rpc>) -> C) {
+        let emu = FakeEmulator::new(filled(&[(0x08001000, 0)]));
+        let cache = Arc::new(made(connect(&emu)));
+        let panes = InMemory::new(cache.clone());
+        phase(&*cache, "screen", || {
+            assert_eq!(panes.read(0x08001010, 2)?, [0; 2], "{name}");
+            Ok(())
+        })
+        .unwrap();
+        phase(&*cache, "screen", || {
+            emu.set_page(0x08001000, vec![0xAA; M]);
+            assert_eq!(panes.read(0x08001010, 2)?, [0; 2], "{name}");
+            assert_eq!(panes.fresh(0x08001010, 2)?, [0xAA; 2], "{name}");
+            assert_eq!(panes.fresh(0, 2)?, [0; 2], "{name}");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    goes_past("PageCache", PageCache::new);
+    goes_past("ExactCache", ExactCache::new);
+}
+
 #[test]
 fn test_reads_in_a_burst_come_back_by_address_from_either_cache() {
     let emu = FakeEmulator::new(filled(&[(0x08001000, 0x11), (0x08002000, 0x22)]));
@@ -297,10 +367,6 @@ impl Rpc for Stalling {
 
     fn reply_seconds(&self) -> f64 {
         unreachable!("the Python's Stalling has no `reply_seconds`")
-    }
-
-    fn reads_beside_gpu(&self) -> bool {
-        unreachable!("the Python's Stalling has no `reads_beside_gpu`")
     }
 
     fn unsure(&self) -> bool {

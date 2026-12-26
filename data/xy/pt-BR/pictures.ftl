@@ -37,3 +37,7 @@ texture-kwg_button03 = TROCAR
 texture-push_start = Pressione Iniciar
 texture-presented_by = Apresentado por
 texture-gf_logo = GAME FREAK
+
+texture-congra_font02 = Parabéns por conquistar o título da Liga Pokémon!
+
+texture-the_end_txt = FIM

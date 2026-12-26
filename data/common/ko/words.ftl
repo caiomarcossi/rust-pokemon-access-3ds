@@ -162,7 +162,6 @@ touch-nothing = 터치할 것 없음
 touch-no-drag = 드래그할 것 없음
 touch-continue = 계속
 touch-off = 터치 꺼짐
-touch-not-listening = Azahar가 pa3ds의 터치를 받지 않음
 touch-holding = { $target } 잡고 있음
 touch-dropped = { $target }에 놓음
 
@@ -176,6 +175,14 @@ dowsing-red = 빨강
 dowsing-nothing = 반응 없음
 decorating-placeable = 놓을 수 있음
 decorating-not-placeable = 놓을 수 없음
+page-placed = { $sign }, { $side ->
+        [left] 왼쪽
+        [middle] 가운데
+       *[right] 오른쪽
+    } { $row ->
+        [top] 위
+       *[bottom] 아래
+    }
 
 ## The Pokédex's habitat map
 
@@ -273,6 +280,7 @@ berry-picker-lineup = { $first }, { $second }, { $third }
 berry-picker-not-up = { $pokemon } 나와 있지 않음
 berry-picker-no-berry = 나무열매 { $number } 없음
 berry-picker-no-pokemon = 포켓몬 { $number } 없음
+berry-picker-chances = 남은 기회 { $count }번
 head-it-ball = { $pokemon }
 head-it-ball-nobody = 털실 뭉치
 head-it-no-pokemon = 포켓몬 { $number } 없음
@@ -328,8 +336,15 @@ setting-pa3ds-ui-trainer_party-about = 트레이너와의 배틀이 시작될 �
 setting-pa3ds-ui-trainer_party-text = 말하기
 setting-pa3ds-ui-trainer_party-beeps = 한 마리마다 삐 소리
 setting-pa3ds-ui-trainer_party-off = 둘 다 안 함
+setting-pa3ds-ui-credits_names = 엔딩 크레딧의 이름
+setting-pa3ds-ui-credits_names-about = 게임의 엔딩 크레딧에 지나가는 스태프의 이름을 말합니다. 말하지 않은 것은 사용자의 게임에서 읽어 pa3ds의 user 폴더 안 credits 폴더의 파일에 적어 두므로 언제든 읽을 수 있습니다.
+setting-pa3ds-ui-credits_song = X·Y 엔딩 크레딧의 노래 가사
+setting-pa3ds-ui-credits_song-about = X·Y는 엔딩 크레딧의 노래 가사를 사용자의 언어와 그 아래 프랑스어로 보여 주고, 마지막 몇 줄은 일곱 개 언어로 한꺼번에 보여 줍니다. 사용자의 언어로 말하거나("own"), 모든 언어로 말하거나("all"), 말하지 않습니다("off").
+setting-pa3ds-ui-credits_song-own = 사용자의 언어로
+setting-pa3ds-ui-credits_song-all = 모든 언어로
+setting-pa3ds-ui-credits_song-off = 말하지 않음
 setting-pa3ds-ui-language = 언어
-setting-pa3ds-ui-language-about = pa3ds가 자체 문구를 말할 언어로, 데이터 폴더의 이름으로 씁니다: en, fr, de, es, it, ja, ko, zh-CN, zh-TW. 비워 두면 pa3ds가 세이브에서 읽은 게임의 언어를 따릅니다. 그것이 틀린 경우에 설정하세요. 예를 들어 다른 언어 위에 팬 번역을 입힌 경우입니다. pa3ds가 세이브를 읽을 수 없는 썬·문에서는 이 설정이 게임의 언어이기도 합니다.
+setting-pa3ds-ui-language-about = pa3ds가 자체 문구를 말할 언어로, 데이터 폴더의 이름으로 씁니다: en, fr, de, es, it, ja, ko, zh-CN, zh-TW. 비워 두면 pa3ds가 세이브에서 읽은 게임의 언어를 따릅니다. 그것이 틀린 경우에 설정하세요. 예를 들어 다른 언어 위에 팬 번역을 입힌 경우입니다.
 setting-pa3ds-audio-tones = 신호음 상대 음량
 setting-pa3ds-audio-tones-about = 지도의 커서나 터치 모드가 움직일 때 나는 짧은 신호음의 크기입니다. 신호음은 커서가 위에 있을수록 높고, 오른쪽에 있을수록 오른쪽에서 들려 커서의 위치를 알려 줍니다. 1은 게임과 같은 크기, 0.5는 절반, 1.5는 더 크게, 0은 소리 없음. 설정 창에서는 퍼센트로, 100이 게임과 같은 크기입니다.
 setting-pa3ds-audio-footsteps = 발소리 상대 음량
@@ -359,11 +374,11 @@ setting-pa3ds-touch-wrap-about = 터치 모드에서 마지막 버튼에서 첫 
 setting-pa3ds-touch-next_row = 다음 줄로 넘어가기
 setting-pa3ds-touch-next_row-about = 터치 모드에서 J와 L이 줄 끝에 이르면 위나 아래 줄로 넘어갑니다. false이면 그 줄 안에 머무르므로, L을 몇 번 누르면 언제나 줄의 오른쪽 끝에서 멈춥니다.
 setting-pa3ds-touch-drag = 드래그 방법
-setting-pa3ds-touch-drag-about = Shift, 또는 keys.toml에서 드래그에 할당한 키를 누른 채로 드래그하고 키를 떼면 터치를 놓거나("hold"), 키를 한 번 눌러 집고 다시 눌러 놓습니다("toggle"). 드래그는 포켓파를레에서만 합니다.
+setting-pa3ds-touch-drag-about = Shift, 또는 keys.toml에서 드래그에 할당한 키를 누른 채로 드래그하고 키를 떼면 터치를 놓거나("hold"), 키를 한 번 눌러 집고 다시 눌러 놓습니다("toggle"). 드래그는 포켓파를레와 포켓리프레에서만 합니다.
 setting-pa3ds-touch-drag-hold = Shift 누른 채로
 setting-pa3ds-touch-drag-toggle = 한 번 눌러 집고, 다시 눌러 놓기
 setting-pa3ds-amie-descriptions = 포켓몬이 하는 일 설명하기
-setting-pa3ds-amie-descriptions-about = 포켓파를레에서 포켓몬이 하는 일을 시작할 때와 멈출 때 알립니다. 주위를 둘러보기, 손 보기, 먹기, 하이파이브하려고 손 들기 등입니다. 각 동작도 그 포켓몬만의 문장으로 알립니다. 쓰다듬어서 나온 하트와 하이파이브 성공도 알립니다.
+setting-pa3ds-amie-descriptions-about = 포켓파를레와 포켓리프레에서 포켓몬이 하는 일을 시작할 때와 멈출 때 알립니다. 주위를 둘러보기, 손 보기, 먹기, 하이파이브하려고 손 들기 등입니다. 각 동작도 그 포켓몬만의 문장으로 알립니다. 쓰다듬어서 나온 하트와 하이파이브 성공도 알립니다.
 setting-pa3ds-amie-fidgets = 포켓몬의 소소한 몸짓 설명하기
 setting-pa3ds-amie-fidgets-about = 포켓파를레 설명이 켜져 있을 때 포켓몬이 몇 초마다 스스로 하는 작은 몸짓도 알립니다. 끄면 당신에게 보이는 반응만 알립니다.
 setting-pa3ds-amie-berry_first = 너츠를 따자에서 나무열매 먼저 말하기
@@ -411,6 +426,12 @@ setting-pa3ds-finder-directions = 포켓파인더 방향
 setting-pa3ds-finder-directions-about = 포켓파인더가 보는 방향과 포켓몬 쪽 방향을 각도("degrees") 또는 방위("compass")로 알려 줍니다.
 setting-pa3ds-finder-directions-degrees = 각도
 setting-pa3ds-finder-directions-compass = 방위
+setting-pa3ds-mantine_surf-feedback = 만타인서핑이 알아서 알려 주는 것
+setting-pa3ds-mantine_surf-feedback-about = 울트라썬·울트라문의 만타인서핑에서 키를 누르지 않아도 들리는 것: 오른쪽으로 밀 때, 되돌아갈 때, 회전할 때, 착수할 때, 점수, 속도, 파도의 높이와 앞을 가로막는 것("speech"), 만타인이 파도를 오르고 점프하면 높아지고 슬라이드 패드를 밀면 빨라질 때나 아직 회전할 시간이 있는 동안 빠르게 울리는 소리와 꼭대기, 바닥, 회전이 끝날 때의 휘파람 소리("tones"), 둘 다("both"), 또는 없음("off"). 어느 쪽이든 키는 대답하고 결과는 읽어 줍니다.
+setting-pa3ds-mantine_surf-feedback-both = 음성과 신호음
+setting-pa3ds-mantine_surf-feedback-speech = 음성
+setting-pa3ds-mantine_surf-feedback-tones = 신호음
+setting-pa3ds-mantine_surf-feedback-off = 끔
 setting-pa3ds-extras-base_stats = 슈퍼 트레이닝 능력을 숫자로
 setting-pa3ds-extras-base_stats-about = 슈퍼 트레이닝 페이지에서 R을 누르면 그래프로 그려진 각 능력의 포인트를 대략적인 비율 대신 읽어 줍니다.
 setting-pa3ds-extras-hidden_items = 숨겨진 도구
@@ -418,6 +439,10 @@ setting-pa3ds-extras-hidden_items-about = 아직 찾지 않은 숨겨진 도구�
 setting-pa3ds-extras-hidden_items-off = 끄기
 setting-pa3ds-extras-hidden_items-underwater = 바닷속
 setting-pa3ds-extras-hidden_items-all = 모든 곳
+setting-pa3ds-extras-trainer_names = 트레이너의 이름
+setting-pa3ds-extras-trainer_names-about = 지도의 트레이너를 생김새에 따른 트레이너 종류 대신 직업과 이름으로 부른다. 게임은 트레이너의 이름을 그 배틀이 시작될 때에만 보여 준다.
+setting-pa3ds-extras-puzzle_aid = 퍼즐 도움
+setting-pa3ds-extras-puzzle_aid-about = 게임이 플레이어에게 맡기는 퍼즐의 푸는 방법을 말한다. X·Y의 파르팽 궁전 정원에서 트리미앙을 쫓을 때의 다음 단계를 지도 목록에 넣고, 울트라썬·울트라문의 마마네의 시련에서 누를 버튼을 회전 패널 키(R)로 말한다.
 settings-title = 모드 설정
 settings-page-general = 일반
 settings-page-speech = 음성
@@ -427,6 +452,7 @@ settings-page-touch = 터치 모드
 settings-page-amie = 포켓파를레
 settings-page-training = 슈퍼 트레이닝
 settings-page-finder = 포켓파인더
+settings-page-mantine-surf = 만타인서핑
 settings-page-extras = 추가 기능
 settings-browse = 찾아보기(&B)...
 settings-language-game = 게임 자체의 언어
@@ -524,6 +550,7 @@ kind-crumbled-cliff = 무너진 절벽
 ## Battle
 
 battle-battler = { $name } 레벨 { $level } { $hp }
+pokemon-form = { $form } { $name }
 battle-share = { $percent }%
 battle-party = 포켓몬 { $count }마리
 

@@ -15,9 +15,10 @@ use indexmap::IndexMap;
 
 use crate::core::folders::data_path;
 use crate::core::pathfind;
+use crate::games::common::credits::Source;
 use crate::games::common::field::ground::{CUT, ROCK_SMASH, STRENGTH};
 use crate::games::gen6::anchors::Chain;
-use crate::games::gen6::apps::FIELD;
+use crate::games::gen6::apps::{FIELD, KUJIRA_CREDITS};
 use crate::games::gen6::field::footsteps::{RUN, Steps, WALK};
 use crate::games::gen6::field::landform::{
     ArrowTiles, Climbing, Conveyors, Grinding, Ice, Landform, Pastures, Rides, Strands,
@@ -60,6 +61,20 @@ pub fn text_archives() -> &'static IndexMap<&'static str, &'static str> {
             ("ko", "a/0/7/9"),
         ])
     })
+}
+
+/// `CREDITS`: the credits' names, and their song's 20 lines and title: every line they wrote in
+/// y_credits is one of the two files'. The first 16 come in the game's language with the French
+/// under it, the last four in all seven at once, the Japanese in kana.
+pub fn credits() -> Source {
+    let mut archives = text_archives().clone();
+    archives.insert("ja-kanji", "a/0/7/3");
+    Source {
+        app: KUJIRA_CREDITS,
+        archives,
+        names: 38,
+        song: Some(37),
+    }
 }
 
 /// The story text archive a language, the zones' scripts' messages (`a/0/8/1` the Japanese in
@@ -149,6 +164,9 @@ pub const MODELS: (i64, i64) = (0xAB, 0xF2);
 
 /// The Poké Puffs' names, line for line ORAS's file 81 (`oras.PUFF_NAMES`; spike 228).
 pub const PUFF_NAMES: i64 = 67;
+/// Saving's own text, line for line ORAS's file 65 (`oras.SAVE_QUESTION`), its question asking
+/// after "your adventure so far".
+pub const SAVE_QUESTION: (i64, i64) = (52, 15);
 /// Pokémon-Amie's wallpapers and interior items, line for line ORAS's file 110
 /// (`oras.GOODS_NAMES`), the English with a plural's ending after each (`garc.singular`).
 pub const GOODS_NAMES: i64 = 92;
@@ -299,6 +317,9 @@ pub const MOVE_CATEGORIES: (i64, i64) = (127, 17);
 /// Ruby's file found in X's text and Y's, in every language alike (2026-11-18); unread until then,
 /// X said no type, category or language tab. X's text has no status conditions' words.
 pub const LANGUAGE_NAMES: (i64, i64) = (85, 6);
+/// The forms' names, "Mega Venusaur" at 723, as Omega Ruby's file of them (`oras.FORM_NAMES`), and
+/// the Pokémon's stats, 800 files of 0x40 bytes, in X and Y alike (2026-12-22).
+pub const FORM_NAMES: (i64, &str) = (5, "a/2/1/8");
 /// A PSS profile's History, as Omega Ruby's (`oras.HISTORY_ICONS`), the PSS's text file 57.
 pub fn history_icons() -> (i64, IndexMap<String, i64>) {
     (
@@ -330,6 +351,7 @@ pub fn rom() -> &'static RomLayout {
         moves: Some(13),
         map_chunks: Some("a/0/4/1".to_string()),
         species: Some(80),
+        forms: Some((FORM_NAMES.0, FORM_NAMES.1.to_string())),
         pokemon_models: Some(("a/0/2/1".to_string(), MODELS.1)),
         battle_models: Some("a/0/0/7".to_string()),
         puffs: Some(PUFF_NAMES),
@@ -338,6 +360,7 @@ pub fn rom() -> &'static RomLayout {
         training_gains: Some((42, 59)),
         goods: Some(GOODS_NAMES),
         items: Some(ITEM_NAMES),
+        save_question: Some(SAVE_QUESTION),
         pockets: Some((POCKET_NAMES, 0)),
         plain: vec![(BAG_PLAIN.0, BAG_PLAIN.1.to_vec())],
         search_labels: vec![(ZUKAN_SEARCH.0, ZUKAN_SEARCH.1.to_vec())],
@@ -1109,6 +1132,7 @@ pub fn game() -> &'static Game {
         own: Xy::of,
         zone_record: 0xE4,
         anchors: anchors(),
+        credits: Some(credits()),
         ..Game::new("X and Y", [X, Y], DATA, rom().clone(), DRAWN)
     })
 }

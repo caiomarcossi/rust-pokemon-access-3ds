@@ -9,11 +9,13 @@ use std::sync::Arc;
 use indexmap::{IndexMap, IndexSet};
 
 use super::fake_emulator::FakeEmulator;
+use super::fake_layouts::FakeLayouts;
 use super::fake_memory::{CODE, FakeClasses, FakeMemory};
 use super::fake_speech::Recorder;
+use super::test_sm_summary::Panes;
 use crate::core::SyncRefCell;
 use crate::core::discovery::Found;
-use crate::core::heaps::Block;
+use crate::core::heaps::{AHEAD, Block};
 use crate::core::memory::{Memory, RpcMemory};
 use crate::core::rpc::{MAX_READ, Process, Rpc, UdpRpc};
 use crate::core::rtti::ClassNames;
@@ -24,19 +26,23 @@ use crate::games::common::cursors::shared::cursors_off;
 use crate::games::common::cursors::shared::{CursorItem, CursorPoll};
 use crate::games::common::msgwin as common_msgwin;
 use crate::games::common::screen::{ScreenPoll, ScreenText};
-use crate::games::common::screen_order::{by_rows, in_rows, join};
+use crate::games::common::screen_order::{by_rows, columns, in_rows, join, panels_of};
 use crate::games::common::session::Profile;
 use crate::games::sm::field::reader as field;
 use crate::games::sm::heaps::{self, Heaps};
-use crate::games::sm::lyt::words_apart;
-use crate::games::sm::profile::SunProfile;
+use crate::games::sm::lyt::{self, words_apart};
+use crate::games::sm::profile::{Options, SunProfile};
 use crate::games::sm::rom::text::SunText;
 use crate::games::sm::screens::battle::stat_rows;
 use crate::games::sm::screens::langselect::{self, LangSelectReader, Shown};
 use crate::games::sm::screens::lists::counted_rows;
+use crate::games::sm::screens::moved::Word;
 use crate::games::sm::screens::party::{PLATE_LEVEL, levels_after_names};
 use crate::games::sm::screens::shop::{self, ShopReader};
-use crate::games::sm::screens::summary::{chart_stats, labelled_rows, types_after_moves};
+use crate::games::sm::screens::summary::{
+    chart_stats, labelled_rows, labelled_rows_among, types_after_moves,
+};
+use crate::games::sm::screens::{bag, chosen};
 use crate::games::sm::talk::Speakers;
 use crate::games::sm::{SUN_LAYOUT, ULTRA_LAYOUT, VersionLayout, apps, msgwin, talk};
 use crate::py::Result;
@@ -159,10 +165,6 @@ impl Rpc for Reads {
         self.rpc.reply_seconds()
     }
 
-    fn reads_beside_gpu(&self) -> bool {
-        self.rpc.reads_beside_gpu()
-    }
-
     fn unsure(&self) -> bool {
         self.rpc.unsure()
     }
@@ -176,19 +178,19 @@ impl Rpc for Reads {
     }
 }
 
+/// A block a round took 7 s in the PC Box (spike 361). A walk goes on through what it read until
+/// it leaves it, and keeps each small block's body, not a large one's.
 #[test]
-fn test_a_walk_reads_each_small_block_with_the_header_after_it() {
-    // Reading each header and then each body was two reads a block, 27,000 every 2 s on Route 1,
-    // and about 1.1 s of each 2 s (sun_4.ctm, 2026-09-26). A body is read with the header that
-    // follows it, and nothing is read that is not a small block or a header.
+fn test_a_walk_reads_on_past_each_block_it_comes_to() {
     let memory = FakeMemory::new();
     let ctr = FakeClasses::new(memory.clone()).add(heaps::CLASS);
     let first = block(&memory, 0x30001000, 0x30, 0x30001040);
     let second = block(&memory, 0x30001040, 0x500, 0x30001550);
-    block(&memory, 0x30001550, 0x81280, 0x30082800); // the GPU's
-    let last = block(&memory, 0x30082800, 0x20, 0);
+    block(&memory, 0x30001550, 0x81280, 0x300827F0);
+    let last = block(&memory, 0x300827F0, 0x20, 0); // over the end of its page
     memory.write(first.0, b"first");
     memory.write(second.0 + 0x4F0, b"second's end");
+    memory.write(last.0 + 4, b"last");
     heap(&memory, ctr, 0x30000000, 5, 0x30001000, 0, 0);
     let emu = FakeEmulator::new(served(&memory));
     let reads = Reads::new(connect(&emu));
@@ -198,6 +200,7 @@ fn test_a_walk_reads_each_small_block_with_the_header_after_it() {
     assert_eq!(walked.spans, [first, second, last]);
     assert!(walked.bodies[&first.0].starts_with(b"first"));
     assert_eq!(walked.bodies[&second.0][0x4F0..0x4FC], b"second's end"[..]);
+    assert_eq!(walked.bodies[&last.0][4..8], b"last"[..]);
     let sizes: IndexMap<i64, usize> = walked
         .bodies
         .iter()
@@ -207,27 +210,36 @@ fn test_a_walk_reads_each_small_block_with_the_header_after_it() {
         sizes,
         IndexMap::from([(first.0, 0x30), (second.0, 0x500), (last.0, 0x20)])
     );
-    let blocks = [
-        (first.0 - 0x10, first.1 + 0x10),
-        (second.0, second.1 + 0x10),
-        (0x30001550, 0x30001560),
-        (last.0 - 0x10, last.1),
-    ];
-    let walk_reads: Vec<Span> = reads
+    let mut walk_reads: Vec<Span> = reads
         .asked
         .borrow()
         .iter()
         .copied()
         .filter(|read| read.0 >= 0x30001000)
         .collect();
-    assert!(walk_reads.iter().all(|&(at, size)| {
-        blocks
-            .iter()
-            .any(|&(low, high)| low <= at && at + size <= high)
-    }));
-    // a header, its body with the next header in two, the GPU's header with the body before it,
-    // the last header, and the last body
-    assert_eq!(walk_reads.len(), 6);
+    walk_reads.sort();
+    let pages: Vec<Span> = [0x30001000, 0x30082400]
+        .into_iter()
+        .flat_map(|start| (0..AHEAD).map(move |page| (start + page * 0x400, 0x400)))
+        .collect();
+    assert_eq!(walk_reads, pages);
+}
+
+#[test]
+fn test_a_block_that_runs_past_what_was_read_is_read_from_its_start() {
+    let memory = FakeMemory::new();
+    let ctr = FakeClasses::new(memory.clone()).add(heaps::CLASS);
+    let ahead = AHEAD * 0x400;
+    let first = block(&memory, 0x30001000, 0x20, 0x30001000 + ahead - 0x20);
+    let second = block(&memory, 0x30001000 + ahead - 0x20, 0x1000, 0);
+    memory.write(second.1 - 4, b"end!");
+    heap(&memory, ctr, 0x30000000, 5, 0x30001000, 0, 0);
+    let emu = FakeEmulator::new(served(&memory));
+    let walked = Heaps::new(connect(&emu), names(&memory))
+        .walk(None, heaps::CHUNK)
+        .unwrap();
+    assert_eq!(walked.spans, [first, second]);
+    assert!(walked.bodies[&second.0].ends_with(b"end!"));
 }
 
 #[test]
@@ -254,8 +266,8 @@ fn test_the_field_s_own_blocks_are_not_walked_but_the_heaps_inside_it_are() {
 fn test_a_walk_polls_as_it_goes() {
     let memory = FakeMemory::new();
     let ctr = FakeClasses::new(memory.clone()).add(heaps::CLASS);
-    for at in (0x30001000..0x30001400).step_by(0x40) {
-        let following = if at < 0x300013C0 { at + 0x40 } else { 0 };
+    for at in (0x30001000..0x30101000).step_by(0x10000) {
+        let following = if at != 0x300F1000 { at + 0x10000 } else { 0 };
         block(&memory, at, 0x30, following);
     }
     heap(&memory, ctr, 0x30000000, 5, 0x30001000, 0, 0);
@@ -263,10 +275,10 @@ fn test_a_walk_polls_as_it_goes() {
     let emu = FakeEmulator::new(served(&memory));
     let rpc = connect(&emu);
     let walked = Heaps::new(rpc, names(&memory))
-        .walk(Some(&|| polls.borrow_mut().push(1)), 4)
+        .walk(Some(&|| polls.borrow_mut().push(1)), 4 * AHEAD)
         .unwrap();
     assert_eq!(walked.spans.len(), 16);
-    assert_eq!(polls.borrow().len(), 4);
+    assert_eq!(polls.borrow().len(), 3);
 }
 
 /// Naming Rowlet, a walk met a block freed after the one before it was read, and lost the X
@@ -456,6 +468,55 @@ fn test_a_window_its_util_holds_is_read_before_any_sweep_finds_it() {
         scene.said(&[(0, "Ahhh!")], &[TALK, UTIL], &[]),
         ["Mom: Ahhh! Can't you just feel that warmth?"]
     );
+}
+
+/// The Bag's list was known a follow of the chains before the layout its cursor is in, and was
+/// read whole as it opened, every item with its level.
+///
+/// Python stands in for the chains and counts their follows; here a GameManager drew the two
+/// works, and the one not built is built later, which only another follow would find.
+#[test]
+fn test_a_layout_the_bag_draws_and_not_known_is_looked_for_at_once() {
+    let memory = FakeMemory::new();
+    let fake = FakeLayouts::with_shape(&memory, &FakeClasses::new(memory.clone()), lyt::SHAPE);
+    let (work, _group) = fake.screen(0x30010000);
+    let unbuilt = 0x30020000;
+    let (instance, manager, drawn, list) = (0x0067206C, 0x34000000, 0x34008000, 0x34009000);
+    let lytwks = [0x34006000, 0x34007000];
+    memory.u32(instance, &[manager]);
+    memory.u32(manager + SUN_LAYOUT.drawn, &[drawn]);
+    memory.u32(drawn + 8, &[0, 0, 1, 0, list]);
+    memory.u32(list, &lytwks);
+    for (lytwk, work) in lytwks.into_iter().zip([work, unbuilt]) {
+        memory.u32(lytwk + chosen::LYTWK_WORK, &[work]);
+    }
+    let reads: Arc<dyn Memory> = memory.clone();
+    let profile = SunProfile::with(
+        reads.clone(),
+        Arc::new(ClassNames::new(reads, CODE)),
+        Rc::new(Speech::plain(Recorder::new())),
+        Rc::new(|_line: &str| {}),
+        Options {
+            game_manager: Some(instance),
+            ..Options::default()
+        },
+    );
+    // No other screen's is: each has its words come in an order of its own.
+    profile.poll_screen().unwrap();
+    assert!(!profile.layouts.works().contains_key(&work));
+    *profile.app.borrow_mut() = Some(bag::PROCESS.to_string());
+    profile.poll_screen().unwrap();
+    assert!(profile.layouts.works().contains_key(&work));
+    // One still not known is not looked for again at every poll.
+    fake.screen(unbuilt);
+    profile.poll_screen().unwrap();
+    assert!(!profile.layouts.works().contains_key(&unbuilt));
+    // It is once it has gone and come back.
+    memory.u32(list, &[lytwks[0], 0]);
+    profile.poll_screen().unwrap();
+    memory.u32(list, &lytwks);
+    profile.poll_screen().unwrap();
+    assert!(profile.layouts.works().contains_key(&unbuilt));
 }
 
 /// A script event, its block's header `OBJECT` and a header before it.
@@ -667,6 +728,14 @@ fn test_the_language_choice_is_this_reader_s_screen_before_it_shows_which_screen
     assert!(!choosing.reader.showing());
 }
 
+/// Compared file by file: 43 holds "Back", the step is between 52 and 53, and 76 names the
+/// Pelago's Raft Hut.
+#[test]
+fn test_ultra_sun_s_text_files_are_four_on_and_from_53_five() {
+    let found = [25, 26, 43, 52, 53, 76, 121].map(|file| ULTRA_LAYOUT.system(file));
+    assert_eq!(found, [25, 30, 47, 56, 58, 81, 126]);
+}
+
 #[test]
 fn test_ultra_sun_s_language_choice_keeps_its_language_four_bytes_on() {
     let mut choosing = Choosing::laid_out(ULTRA_LAYOUT);
@@ -812,34 +881,140 @@ fn test_no_cursor_is_said_over_words_another_reader_says() {
     assert_eq!(off.under, [vec![fight]]);
 }
 
-/// Every row's words hang from one pane: taken by the pane, every item read $100, the last
-/// row's (spike 318, Route 1's Mart, Poké Ball $200 and Paralyze Heal $300 on screen).
-#[test]
-fn test_a_mart_s_item_is_priced_by_the_row_its_price_shares_on_screen() {
-    let at = |text: &str, row: f64| -> ScreenText {
-        ScreenText {
-            row,
-            parent: 0x31A1AA14,
-            ..ScreenText::new(0, text, false)
-        }
-    };
-    let names = [
-        at("Poké Ball", 90.0),
-        at("Paralyze Heal", 30.0),
-        at("Awakening", 10.0),
-        at("Quit", -10.0),
-    ];
-    let prices = [at("$200", 90.5), at("$300", 30.5), at("$100", 10.5)];
-    // Quit has no price of its own, and is not given the row above's (us_pokemart).
-    assert_eq!(
-        shop::priced(&names, &prices),
-        IndexMap::from([
-            ("Poké Ball".to_string(), "$200".to_string()),
-            ("Paralyze Heal".to_string(), "$300".to_string()),
-            ("Awakening".to_string(), "$100".to_string()),
-        ])
+/// A Mart's `ShopDraw` and `ShopFrame` over a table of these items, each its number and price,
+/// the cursor on the first, and a reader of the item names that has found them.
+fn mart(items: &[i64], first: i64, names: &[&str]) -> (Arc<FakeMemory>, i64, ShopReader) {
+    let memory = FakeMemory::new();
+    let classes = FakeClasses::new(memory.clone());
+    let (frame, table) = (DRAW + 0x400, DRAW + 0x800);
+    memory.u32(DRAW, &[classes.add(shop::CLASS)]);
+    memory.u32(frame, &[classes.add(shop::FRAME)]);
+    memory.u32(
+        frame + shop::FRAME_ITEMS,
+        &[table, (items.len() as i64 + 1) / 3],
     );
-    assert!(shop::priced(&names, &[]).is_empty());
+    memory.u32(table, items);
+    memory.u16(DRAW + 0xC4, first);
+    let text = SunText::new(IndexMap::from([(
+        shop::ITEM_NAMES,
+        names.iter().map(|name| name.to_string()).collect(),
+    )]));
+    let mut reader = ShopReader::new(
+        memory.clone(),
+        Arc::new(ClassNames::new(memory.clone(), CODE)),
+        Some(Rc::new(text)),
+        ULTRA_LAYOUT.shop_item,
+    );
+    reader.track([DRAW, frame], false);
+    (memory, frame, reader)
+}
+
+/// The list scrolling to Ice Heal, its name was drawn beside Escape Rope's price, and "Ice Heal
+/// $1,000" was said (us_pokemart): the frame says the price, the rows its words. Quit has none.
+#[test]
+fn test_a_mart_s_item_waits_for_its_own_price_and_not_the_one_beside_it() {
+    let (memory, frame, mut reader) = mart(
+        &[4, 100, 0, 5, 1000],
+        4,
+        &["", "", "", "", "Ice Heal", "Escape Rope"],
+    );
+    let drawn = |reader: &mut ShopReader, words: &[&str]| {
+        let pieces: Vec<ScreenText> = (0..)
+            .zip(words)
+            .map(|(at, word)| ScreenText::new(at, *word, false))
+            .collect();
+        reader
+            .read_rows(&pieces, |r#box| {
+                Ok(if words[r#box as usize].starts_with('$') {
+                    shop::PRICE_PANE.to_vec()
+                } else {
+                    shop::LIST_PANE.to_vec()
+                })
+            })
+            .unwrap();
+    };
+    let said = |reader: &mut ShopReader| {
+        reader
+            .said(|r#box| Ok(["Ice Heal", "Quit"][r#box as usize].to_string()))
+            .unwrap()
+    };
+    let focus = |label: &str, opened: bool| {
+        Some(Focus {
+            source: DRAW,
+            label: label.to_string(),
+            index: 0,
+            count: 0,
+            opened,
+        })
+    };
+    drawn(&mut reader, &["Ice Heal", "$1,000"]);
+    assert_eq!(said(&mut reader), None);
+    drawn(&mut reader, &["Ice Heal", "$100", "$1,000"]);
+    assert_eq!(said(&mut reader), focus("Ice Heal $100", true));
+    assert_eq!(said(&mut reader), None);
+    drawn(&mut reader, &["Ice Heal", "$100"]);
+    // A price that never comes holds its item no longer than a few reads.
+    memory.u16(DRAW + 0xC4, 5);
+    memory.u16(frame + shop::FRAME_ROW, 1);
+    for _ in 0..shop::PRICE_READS {
+        assert_eq!(said(&mut reader), None);
+        drawn(&mut reader, &["Ice Heal", "$100"]);
+    }
+    assert_eq!(said(&mut reader), focus("Escape Rope", false));
+}
+
+/// Said as screen text, "In Bag: 9" cut "Potion $200" off under `interrupt`; as the item's
+/// details it lost its label, hung from a pane of its own (us_pokemart).
+#[test]
+fn test_a_mart_s_item_is_a_cursor_s_and_its_count_is_said_with_its_label() {
+    let (_memory, frame, mut reader) = mart(&[1, 200], 1, &["", "Potion"]);
+    let panes = Panes::new(&[
+        (9, (0, "RootPane")),
+        (8, (9, "")),
+        (1, (8, "Text_ItemName")),
+        (2, (8, "Text_ItemPrice")),
+        (30, (9, "")),
+        (31, (30, "TextAlpha_00")),
+        (41, (30, "TextAlpha_01")),
+        (3, (31, "")),
+        (4, (41, "")),
+    ]);
+    let mut found: IndexMap<i64, ScreenText> = [
+        (1, "Potion", false, 8),
+        (2, "$200", false, 8),
+        (3, "In Bag:", false, 31),
+        (4, "9", true, 41),
+    ]
+    .into_iter()
+    .map(|(r#box, text, changed, parent)| {
+        let piece = ScreenText {
+            changed,
+            root: panes.at[&9],
+            ..panes.piece(r#box, text, parent, false)
+        };
+        (piece.r#box, piece)
+    })
+    .collect();
+    let layouts = &panes.fake.layouts;
+    let on_screen: Vec<ScreenText> = found.values().cloned().collect();
+    reader
+        .read_rows(&on_screen, |r#box| layouts.name(r#box))
+        .unwrap();
+    let item = reader.item(|_box| Ok(String::new())).unwrap().unwrap();
+    let said: Vec<&str> = item.pieces.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(said, ["Potion $200"]);
+    assert_eq!(
+        reader.words().unwrap(),
+        IndexMap::from([(frame, Word::Mart(0, 0))])
+    );
+    let grouped = shop::in_bag(layouts, found.clone()).unwrap();
+    for r#box in [3, 4] {
+        let piece = &grouped[&panes.at[&r#box]];
+        assert_eq!(piece.group(), (panes.at[&9], panes.at[&30]));
+    }
+    // On Quit the number goes, and the label alone is no detail of it.
+    found.shift_remove(&panes.at[&4]);
+    assert_eq!(shop::in_bag(layouts, found.clone()).unwrap(), found);
 }
 
 fn drawn(r#box: i64, text: &str, left: f64, row: f64, parent: i64) -> ScreenText {
@@ -1071,6 +1246,75 @@ fn test_the_pc_box_summary_reads_each_value_after_its_label() {
     );
 }
 
+/// Sun's summary as sun_summary_screen_glitch drew Tapu Lele's: the labels built first and, as
+/// the screen opened, written a poll ahead of the values; Exp. Points' and To Next Lv.'s each a
+/// row under its label, a row of no label's. It read every label and then every value.
+#[test]
+fn test_sun_s_summary_reads_each_value_after_its_label() {
+    let (root, page) = (0x3037ED1C, 0x3037EDF0);
+    let at = |r#box: i64, text: &str, left: f64, right: f64, row: f64, parent: i64, picture| {
+        ScreenText {
+            left,
+            right,
+            row,
+            glyph: if picture { 20.0 } else { 15.0 },
+            root,
+            parent,
+            panel: page,
+            picture,
+            ..ScreenText::new(r#box, text, false)
+        }
+    };
+    let labels: Vec<ScreenText> = [
+        ("Pokédex No.", -113.5, 98.0),
+        ("Name", -166.0, 77.0),
+        ("Type", -166.0, 56.0),
+        ("OT", -181.0, 29.0),
+        ("ID No.", -151.0, 8.0),
+        ("Exp. Points", -113.5, -19.0),
+        ("To Next Lv.", -113.5, -59.0),
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|((text, right, row), r#box)| at(r#box, text, -196.0, right, row, page, false))
+    .collect();
+    let mut values: Vec<ScreenText> = [
+        ("286", -28.5, 98.0),
+        ("Tapu Lele", -73.5, 77.0),
+        ("Brendan", -51.0, 29.0),
+        ("016285", -51.0, 8.0),
+        ("322,990", -58.5, -40.0),
+        ("4,690", -43.5, -80.0),
+    ]
+    .into_iter()
+    .zip(11..)
+    .map(|((text, left, row), r#box)| at(r#box, text, left, -6.0, row, page, false))
+    .collect();
+    values.extend([
+        at(
+            21,
+            "HP 196/196, Attack 100",
+            70.5,
+            93.0,
+            63.0,
+            0x3038FF64,
+            false,
+        ),
+        at(22, "Psychic", -105.0, -53.0, 55.0, 0x30398B94, true),
+        at(23, "Fairy", -33.0, 17.0, 55.0, 0x30398F7C, true),
+    ]);
+    let shown = [labels.clone(), values.clone()].concat();
+    let want = "Pokédex No. 286 Name Tapu Lele Type Psychic Fairy OT Brendan ID No. 016285 \
+                Exp. Points 322,990 To Next Lv. 4,690 HP 196/196, Attack 100";
+    assert_eq!(join(&columns(&labelled_rows(&shown)), false), want);
+    let late = [labels, labelled_rows_among(&values, Some(&shown))].concat();
+    let read: Vec<String> = panels_of(&late, &shown, true)
+        .iter()
+        .map(|panel| join(panel, false))
+        .collect();
+    assert_eq!(read, [want]);
+}
+
 /// The summary's moves page as us_party drew it: Tackle's type icon is drawn under Tackle, on
 /// the row of Dart's name across the page, and was read after Dart, "Dart Normal L9".
 #[test]
@@ -1271,6 +1515,35 @@ fn test_another_app_is_said_to_start_when_the_manager_points_somewhere_new() {
     assert_eq!(running.poll().unwrap(), None);
     memory.u32(manager + apps::RUNNING, &[0x3417E790]);
     assert_eq!(running.poll().unwrap(), Some((0x3417E790, None)));
+}
+
+/// Two demos in a row after the battle in Ultra Space, 26 and 21, and the second went unseen:
+/// the manager pointed at 0x3417e798, at nothing for 0.14 s, and at 0x3417e798 again
+/// (sun_nebby_story_finale_2).
+#[test]
+fn test_a_demo_made_where_the_one_before_it_was_has_started() {
+    let memory = FakeMemory::new();
+    let classes = FakeClasses::new(memory.clone());
+    let (manager, process, record) = (0x30010000, 0x3417E714, 0x3417E798);
+    memory.u32(manager, &[classes.add(apps::MANAGER_CLASS)]);
+    memory.u32(process, &[classes.add(apps::FIELD_DEMO)]);
+    memory.u32(record + apps::RECORD_PROCESS, &[process]);
+    let mut running = apps::RunningApp::new(memory.clone(), names(&memory));
+    running.track([manager]).unwrap();
+    let mut seen: Vec<Option<i64>> = Vec::new();
+    for number in [26, 21] {
+        memory.u32(manager + apps::RUNNING, &[0]);
+        assert_eq!(running.poll().unwrap(), None);
+        memory.u32(process + apps::FIELD_DEMO_NUMBER, &[number]);
+        memory.u32(manager + apps::RUNNING, &[record]);
+        assert_eq!(
+            running.poll().unwrap(),
+            Some((record, Some(apps::FIELD_DEMO.to_string())))
+        );
+        assert_eq!(running.poll().unwrap(), None);
+        seen.push(running.demo_at(apps::FIELD_DEMO_NUMBER).unwrap());
+    }
+    assert_eq!(seen, [Some(26), Some(21)]);
 }
 
 /// The manager points at a record in heap 6, whose +0x0c is the process, whose vtable names it;

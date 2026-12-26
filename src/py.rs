@@ -44,6 +44,7 @@ pub enum Kind {
     RomError,
     /// `pa3ds.core.rpc.RpcError` and the classes under it.
     RpcError,
+    RpcOldError,
     RpcTimeoutError,
     RpcRefusedError,
     RpcLostError,
@@ -70,7 +71,7 @@ impl Kind {
             IndexError | KeyError => Some(LookupError),
             TimeoutError | ConnectionResetError => Some(OsError),
             RpcError | GdbError => Some(RuntimeError),
-            RpcTimeoutError => Some(RpcError),
+            RpcOldError | RpcTimeoutError => Some(RpcError),
             RpcRefusedError | RpcLostError => Some(RpcTimeoutError),
             GdbTimeoutError => Some(GdbError),
         }
@@ -100,6 +101,7 @@ impl Kind {
             TomlDecodeError => "TOMLDecodeError",
             RomError => "RomError",
             RpcError => "RpcError",
+            RpcOldError => "RpcOldError",
             RpcTimeoutError => "RpcTimeoutError",
             RpcRefusedError => "RpcRefusedError",
             RpcLostError => "RpcLostError",
@@ -378,6 +380,16 @@ pub fn hypot(x: f64, y: f64) -> f64 {
         .into_iter()
         .fold(0.0, |best: f64, v| if v > best { v } else { best });
     vector_norm(&mut [x, y], max, x.is_nan() || y.is_nan())
+}
+
+/// `math.dist(p, q)`, which is the norm of the differences, as `hypot` is of two.
+pub fn dist<const N: usize>(p: [f64; N], q: [f64; N]) -> f64 {
+    let mut apart: [f64; N] = std::array::from_fn(|i| (p[i] - q[i]).abs());
+    let max = apart
+        .into_iter()
+        .fold(0.0, |best: f64, v| if v > best { v } else { best });
+    let nan = apart.iter().any(|v| v.is_nan());
+    vector_norm(&mut apart, max, nan)
 }
 
 /// CPython's `vector_norm` (Modules/mathmodule.c): the norm of the vector, accurate to a

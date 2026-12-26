@@ -197,7 +197,7 @@ pub struct Options {
     /// What the game calls the place a zone is in, which a leg of P's way into another says.
     pub place: Option<Place>,
     /// None is never.
-    pub drags: Option<Rc<dyn Fn() -> bool>>,
+    pub drags: Option<Rc<dyn Fn() -> Result<bool>>>,
     /// Whether a drag is picked up by one press and let go by the next, rather than held
     /// (`[pa3ds.touch] drag` "toggle").
     pub toggle: bool,
@@ -267,10 +267,14 @@ impl Naming {
     ///
     /// The place is the game's own word, so a name the player gives an exit comes before it
     /// rather than instead of it (ADR-0023: nothing of ours replaces what the game says); a name
-    /// that already says the place is left as it is.
+    /// that already says the place is left as it is. What tells somebody from the others of the
+    /// same name is beside it too (`Interactable.about`).
     pub fn label(&self, item: &Interactable, zone: i64) -> Result<String> {
-        let called = self.name_of(item, zone)?;
-        Ok(leading(&called, self.destination(item, zone)?.as_deref()))
+        let mut name = self.name_of(item, zone)?;
+        if let Some((message, about)) = &item.about {
+            name = own(message, &[("person", &name), ("about", about)]);
+        }
+        Ok(leading(&name, self.destination(item, zone)?.as_deref()))
     }
 
     /// What the game calls the place this exit from `zone` leads to, or None: for anything that
@@ -328,7 +332,7 @@ pub struct Navigator {
     pub(crate) touch: Option<TouchMode>,
     /// Whether Shift alone, or a key bound to drag, drags in touch mode now: on a screen that
     /// drags (ADR-0009 as amended 2026-10-28).
-    drags: Rc<dyn Fn() -> bool>,
+    drags: Rc<dyn Fn() -> Result<bool>>,
     /// Whether a drag is picked up by one press and let go by the next, rather than held
     /// (`[pa3ds.touch] drag` "toggle").
     toggle: bool,
@@ -454,7 +458,7 @@ impl Navigator {
                 .chain(categories)
                 .collect(),
             touch,
-            drags: drags.unwrap_or_else(|| Rc::new(|| false)),
+            drags: drags.unwrap_or_else(|| Rc::new(|| Ok(false))),
             toggle,
             wording,
             speech,
@@ -552,7 +556,7 @@ impl Navigator {
             return Ok(());
         }
         if down && !holding && self.mode == TOUCH {
-            if (self.drags)() {
+            if (self.drags)()? {
                 let said = self.touch.as_mut().expect("checked above").press(DRAG)?;
                 self.say(&said);
             } else if bound {
@@ -1120,7 +1124,8 @@ impl Navigator {
     ///
     /// The place is the game's own word, so a name the player gives an exit comes before it
     /// rather than instead of it (ADR-0023: nothing of ours replaces what the game says); a name
-    /// that already says the place is left as it is.
+    /// that already says the place is left as it is. What tells somebody from the others of the
+    /// same name is beside it too (`Interactable.about`).
     pub fn label(&self, item: &Interactable, zone: i64) -> Result<String> {
         self.naming.label(item, zone)
     }

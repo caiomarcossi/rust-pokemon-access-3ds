@@ -8,14 +8,13 @@ use crate::core::{RLock, SyncRefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 
-use crate::core::rpc::{MAX_READ, Rpc};
-use crate::py::{Error, Kind, Result};
+use crate::core::rpc::{MAX_READ, Rpc, past_the_end};
+use crate::py::{Error, Kind, PySet, Result};
 
 /// A cached page: one RPC read, which is why it matches the read cap.
 pub const PAGE: i64 = MAX_READ;
-pub const ADDRESS_SPACE: i64 = 1 << 32;
 /// Where a process's memory begins, with its code: nothing is mapped below it, so a read there is
 /// a null pointer followed. Azahar logged each as `unmapped ReadBlock @ 0x00000000`, every 0.2 s
 /// through every session, as the dialogue reader's pages were fetched ahead (2026-09-29).
@@ -23,12 +22,27 @@ pub const LOWEST: i64 = 0x00100000;
 
 /// Whether a read is of memory no process has, which reads as zeros without being sent.
 pub fn nowhere(address: i64, size: i64) -> bool {
-    address < LOWEST || address + size > ADDRESS_SPACE
+    address < LOWEST || past_the_end(address, size)
 }
 
 /// Anything that reads bytes by address: `PageCache`, `RpcMemory`, a `Snapshot`, or a fake.
 pub trait Memory: Send + Sync {
     fn read(&self, address: i64, size: i64) -> Result<Vec<u8>>;
+
+    /// Read what is there now, past what the phase in progress holds (`PageCache`, `ExactCache`):
+    /// for a read made again because the first looks torn.
+    ///
+    /// Python's is a function of the module, which asks a memory for its own `fresh` and reads as
+    /// ever where it has none.
+    fn fresh(&self, address: i64, size: i64) -> Result<Vec<u8>> {
+        self.read(address, size)
+    }
+
+    /// `getattr(memory, "read_each", None)`, called: many reads at once where this memory sends
+    /// them so, or None where it has only `read`.
+    fn burst(&self, _reads: &[(i64, i64)]) -> Option<Result<IndexMap<i64, Vec<u8>>>> {
+        None
+    }
 }
 
 /// A cache a poll reads through in phases: [`PageCache`] or [`ExactCache`].
@@ -50,6 +64,11 @@ pub trait Cache: Memory {
     /// `PageCache.cached`, for a cache that has it (`has_cached`).
     fn cached(&self, _address: i64) -> Option<Vec<u8>> {
         None
+    }
+    /// The pages under every read the phases made the last time each ran, for the snapshot of a
+    /// reader's failure (`PageCache.recent`, `ExactCache.recent`).
+    fn recent(&self) -> Vec<i64> {
+        Vec::new()
     }
 }
 
@@ -173,17 +192,6 @@ impl PageCache {
         }
     }
 
-    /// Every page the phases read the last time each ran: what the readers were looking at.
-    ///
-    /// A snapshot of these is the cheapest honest picture of a moment the readers failed on
-    /// (ADR-0019), and it is already scrubbed — it holds the pages a reader touched and nothing
-    /// else.
-    pub fn recent(&self) -> Vec<i64> {
-        let state = self.state.borrow();
-        let all: BTreeSet<i64> = state.used.values().flatten().copied().collect();
-        all.into_iter().collect()
-    }
-
     /// Fetch these pages in one pipelined batch. `strict` raises for any left unanswered.
     fn fetch(&self, bases: &[i64], strict: bool) -> Result<()> {
         if bases.is_empty() {
@@ -265,9 +273,29 @@ impl Memory for PageCache {
         let start = (address - first) as usize;
         Ok(data[start..start + size as usize].to_vec())
     }
+
+    /// Read past the phase's pages (`Memory::fresh`).
+    fn fresh(&self, address: i64, size: i64) -> Result<Vec<u8>> {
+        RpcMemory::new(self.rpc.clone()).read(address, size)
+    }
+
+    fn burst(&self, reads: &[(i64, i64)]) -> Option<Result<IndexMap<i64, Vec<u8>>>> {
+        Some(self.read_each(reads))
+    }
 }
 
 impl Cache for PageCache {
+    /// Every page the phases read the last time each ran: what the readers were looking at.
+    ///
+    /// A snapshot of these is the cheapest honest picture of a moment the readers failed on
+    /// (ADR-0019), and it is already scrubbed — it holds the pages a reader touched and nothing
+    /// else.
+    fn recent(&self) -> Vec<i64> {
+        let state = self.state.borrow();
+        let all: BTreeSet<i64> = state.used.values().flatten().copied().collect();
+        all.into_iter().collect()
+    }
+
     fn begin(&self, name: &str) -> Result<()> {
         // Python's `with self._lock:` round the whole phase: taken here, let go at its `end`.
         self.lock.acquire();
@@ -369,9 +397,10 @@ pub struct ExactCache {
 struct ExactState {
     held: IndexMap<i64, Vec<u8>>,
     /// The reads the phase in progress has made, or None outside one.
-    reads: Option<IndexSet<(i64, i64)>>,
-    /// Phase name -> the reads it made the last time it ran.
-    used: IndexMap<String, IndexSet<(i64, i64)>>,
+    reads: Option<PySet<(i64, i64)>>,
+    /// Phase name -> the reads it made the last time it ran. In a set's own order, which says
+    /// which of two sizes read at one address is held for the phase, and which is read alone.
+    used: IndexMap<String, PySet<(i64, i64)>>,
 }
 
 impl ExactCache {
@@ -399,13 +428,37 @@ impl Memory for ExactCache {
             && size <= PAGE
             && let Some(reads) = self.state.borrow_mut().reads.as_mut()
         {
-            reads.insert((address, size));
+            reads.add((address, size));
         }
         Ok(data)
+    }
+
+    /// Read past what the phase holds (`Memory::fresh`).
+    fn fresh(&self, address: i64, size: i64) -> Result<Vec<u8>> {
+        self.exact.read(address, size)
+    }
+
+    fn burst(&self, reads: &[(i64, i64)]) -> Option<Result<IndexMap<i64, Vec<u8>>>> {
+        Some(self.read_each(reads))
     }
 }
 
 impl Cache for ExactCache {
+    /// The pages under every read the phases made the last time each ran (`PageCache.recent`),
+    /// for the snapshot of a reader's failure: read whole, which Azahar 2127.0 survives in Sun
+    /// (ADR-0035, amended 2026-11-29). Until 2026-12-22 Sun had none, and its failures left no
+    /// snapshot.
+    fn recent(&self) -> Vec<i64> {
+        let state = self.state.borrow();
+        let all: BTreeSet<i64> = state
+            .used
+            .values()
+            .flat_map(PySet::iter)
+            .flat_map(|(at, size)| (at - at % PAGE..at + size).step_by(PAGE as usize))
+            .collect();
+        all.into_iter().collect()
+    }
+
     fn begin(&self, name: &str) -> Result<()> {
         let reads = self
             .state
@@ -414,7 +467,7 @@ impl Cache for ExactCache {
             .get(name)
             .cloned()
             .unwrap_or_default();
-        let wanted: Vec<(i64, i64)> = reads.iter().copied().collect();
+        let wanted: Vec<(i64, i64)> = reads.iter().collect();
         let replies = if wanted.is_empty() {
             IndexMap::new()
         } else {
@@ -428,14 +481,14 @@ impl Cache for ExactCache {
                 _ => None,
             })
             .collect();
-        state.reads = Some(IndexSet::new());
+        state.reads = Some(PySet::new());
         Ok(())
     }
 
     fn end(&self, name: &str) {
         let mut state = self.state.borrow_mut();
         let reads = state.reads.take().unwrap_or_default();
-        state.used.insert(name.to_string(), reads);
+        state.used.insert(name.to_string(), reads.copy());
         state.held.clear();
     }
 

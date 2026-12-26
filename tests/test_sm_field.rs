@@ -33,6 +33,7 @@ use crate::games::sm::field::camera_regions::{CameraSource, Circle, FOLLOW, Regi
 use crate::games::sm::field::lattice;
 use crate::games::sm::field::parts::{self, AreaParts};
 use crate::games::sm::field::props;
+use crate::games::sm::field::pushing;
 use crate::games::sm::field::reader::{self as field, SunFieldReader, Walls};
 use crate::games::sm::field::walls::{AreaWalls, Block, Floors, Ridden, Side};
 use crate::games::sm::field::zones::{self, Area, Record, Shape, SunZones};
@@ -324,6 +325,7 @@ impl Bedroom {
             props::CYLINDER,
             camera::CLASS,
             field::TERRAIN,
+            field::DRESSED,
         ]
         .into_iter()
         .map(|name| (name, classes.add(name)))
@@ -696,10 +698,6 @@ impl Rpc for Singles {
         self.rpc.reply_seconds()
     }
 
-    fn reads_beside_gpu(&self) -> bool {
-        self.rpc.reads_beside_gpu()
-    }
-
     fn unsure(&self) -> bool {
         self.rpc.unsure()
     }
@@ -849,7 +847,7 @@ fn test_an_area_s_warps_and_things_are_read_from_its_event_data() {
     put(&mut thing, zones::THING_SCRIPT, &le32(0x378));
     let r#box = [
         le32(1),
-        le32(zones::BOX),
+        le32(zones::CYLINDER),
         f32s(&[2454.0, -5.0, 1977.0, 100.0, 150.0]),
     ]
     .concat();
@@ -1304,6 +1302,119 @@ fn test_a_zygarde_cell_is_an_item_while_the_game_shows_its_model() {
         .map(|item| (item.kind.clone(), item.cell))
         .collect();
     assert_eq!(items, [("Zygarde Cell".to_string(), (49, 62))]);
+}
+
+/// Ultra Sun's Totem Stickers: the five that are fished up hang over water, four with no
+/// ground beside them, and P to one said "no path". The thing that runs its case, under the
+/// model's number, has the ground it is faced from and how high that is, the model up a wall;
+/// and it is not listed beside its model as an object.
+#[test]
+fn test_a_sticker_fished_up_is_taken_from_where_its_thing_reaches() {
+    let bedroom = Bedroom::laid_out(ULTRA_LAYOUT);
+    let (ground, found) = shown_models(&bedroom, &[(49.5, 606, 0x27, 1)]);
+    let thing = Record {
+        zone: Some(BEDROOM),
+        code: 5706,
+        number: 606,
+        height: Some(0.0),
+        ..record(
+            49.5 * C,
+            64.5 * C,
+            Some(Shape {
+                west: 49.2 * C,
+                north: 64.2 * C,
+                east: 50.8 * C,
+                south: 64.8 * C,
+            }),
+        )
+    };
+    bedroom.memory.u32(AGAIN, &[bedroom.vtables[field::THING]]);
+    floats(
+        &bedroom.memory,
+        AGAIN + field::ACTOR_X,
+        &[thing.x, 0.0, thing.z],
+    );
+    let area = Area {
+        things: vec![vec![thing]],
+        ..ground.areas[&AREA].clone()
+    };
+    let ground = SunZones {
+        areas: IndexMap::from([(AREA, area)]),
+        ..ground
+    };
+    let mut heap = found.heap.clone();
+    heap.insert(AGAIN, field::THING.to_string());
+    let found = found_of(&found.pages, heap);
+    let models = IndexMap::from([(0x27, "Totem Sticker".to_string())]);
+    let r#where = bedroom
+        .listed_naming(Some(ground), Some(&found), "off", models)
+        .unwrap();
+    let items: Vec<_> = r#where
+        .of("items")
+        .iter()
+        .map(|item| {
+            (
+                item.kind.clone(),
+                item.cell,
+                item.height,
+                item.talked_from.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [(
+            "Totem Sticker".to_string(),
+            (49, 62),
+            Some(0.0),
+            vec![((49, 64), Some("north")), ((50, 64), Some("north"))],
+        )]
+    );
+    assert!(r#where.of("signs").iter().all(|item| item.cell != (49, 64)));
+}
+
+/// The Trainers' School's corners in the Ultra games, a sparkle on each, each on a thing that
+/// runs no case, which is not listed: the bulletin board's mystery has the player walk onto them
+/// in turn (us_trainer_school_mystery). One hidden is not listed, and one on a thing that runs a
+/// case is that thing, listed already.
+#[test]
+fn test_a_sparkle_on_a_thing_that_runs_nothing_is_listed_while_shown() {
+    let bedroom = Bedroom::laid_out(ULTRA_LAYOUT);
+    let (ground, found) = shown_models(
+        &bedroom,
+        &[
+            (49.5, 603, 0x20, 1),
+            (45.5, 604, 0x20, 0),
+            (41.5, 605, 0x20, 1),
+        ],
+    );
+    let things = [(49.5, 603, 0), (45.5, 604, 0), (41.5, 605, 50226)]
+        .map(|(x, number, code)| Record {
+            zone: Some(BEDROOM),
+            code,
+            number,
+            ..record(x * C, 62.5 * C, None)
+        })
+        .to_vec();
+    let area = Area {
+        things: vec![things],
+        ..ground.areas[&AREA].clone()
+    };
+    let ground = SunZones {
+        areas: IndexMap::from([(AREA, area)]),
+        ..ground
+    };
+    let models = IndexMap::from([(0x20, "sparkle".to_string())]);
+    let r#where = bedroom
+        .listed_naming(Some(ground), Some(&found), "off", models)
+        .unwrap();
+    let sparkles: Vec<_> = r#where
+        .of("signs")
+        .iter()
+        .filter(|item| item.kind == "sparkle")
+        .map(|item| item.cell)
+        .collect();
+    assert_eq!(sparkles, [(49, 62)]);
 }
 
 /// The bedroom's area with a static model at each of `models`' places, cell x and z 62.5,
@@ -1928,7 +2039,9 @@ fn test_a_tunnel_s_end_joins_where_it_stands_to_the_one_place_it_puts_the_player
 
 /// Po Town's gap at (21, 163) is two warps a cell apart, each putting the player before the
 /// other, and both were listed: one thing over both cells, pressed at from before either, and
-/// its floors joined at those places, not at the hedge between.
+/// its floors joined at those places, not at the hedge between. Vast Poni Canyon's ends lie
+/// (81, 59) and (91, 53), a ramp between them, and the ramp is not the gap's: taken for it, P
+/// walked round it (sun_vast_poni_canyon_ledge).
 #[test]
 fn test_a_gap_s_two_ends_are_listed_as_one_joined_at_the_places_before_them() {
     let south = Interactable {
@@ -1952,13 +2065,31 @@ fn test_a_gap_s_two_ends_are_listed_as_one_joined_at_the_places_before_them() {
     let [gap, kept] = &joined[..] else {
         panic!("two things, not {}", joined.len());
     };
-    assert_eq!((gap.cell, gap.size, gap.source), ((21, 163), (1, 2), 1));
+    assert_eq!((gap.cells(), gap.source), (vec![(21, 163), (21, 164)], 1));
     assert_eq!(gap.pressed_from, [(21, 162), (21, 165)]);
     assert_eq!(*kept, door);
     assert_eq!(
         field::past(&joined[..1], 0),
         [[(21, 162), (21, 165), (21, 165), (21, 162)]]
     );
+    let low = Interactable {
+        source: 1,
+        pressed_from: vec![(79, 60)],
+        crosses: vec![((92, 53), 555.0)],
+        ..Interactable::new("exits", "gap", (81, 59))
+    };
+    let high = Interactable {
+        source: 2,
+        pressed_from: vec![(92, 53)],
+        crosses: vec![((79, 60), 540.0)],
+        ..Interactable::new("exits", "gap", (91, 53))
+    };
+    let joined = field::ends(&[low, high]);
+    let [far] = &joined[..] else {
+        panic!("one thing, not {}", joined.len());
+    };
+    assert_eq!(far.cells(), [(81, 59), (91, 53)]);
+    assert_eq!(far.bearing((73, 53), None).unwrap(), "8 east 6 south");
 }
 
 /// Lusamine's room ends north in a panel on the floor, a story step on it moving the player
@@ -2055,6 +2186,142 @@ fn test_a_teleporter_s_panel_is_an_exit_while_its_step_is_armed_and_walked_round
     assert_eq!(exits(Some(3)), [door]);
 }
 
+/// What `pick` takes of the bedroom's listing with `steps` its area's, every work holding
+/// `held` and case 5450 of the shared scripts a fitting room's, with the ground laid for it.
+fn stepped<T>(steps: [Record; 2], held: i64, pick: impl Fn(&Field, &Ground) -> T) -> T {
+    let base = rom();
+    let mut areas = base.areas.clone();
+    areas[&AREA].steps = vec![steps.to_vec()];
+    let zones = Arc::new(SunZones { areas, ..base });
+    let bedroom = Bedroom::new();
+    let emu = FakeEmulator::new(served(&bedroom.memory));
+    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+    let reader = SunFieldReader::with_furniture(
+        memory.clone(),
+        names(&memory),
+        Some(zones),
+        Some(TestWalls::walls()),
+        None,
+        bedroom.layout,
+        "off",
+        IndexMap::from([(5450, "fitting room".to_string())]),
+        IndexMap::new(),
+        None,
+        None,
+        None,
+        None,
+        Some(Rc::new(move |_work| Ok(Some(held)))),
+        Rc::new(py::time::monotonic),
+    );
+    reader.track(&bedroom.found);
+    let r#where = reader.poll().unwrap().expect("the player placed");
+    let found = reader.interactables(&r#where).unwrap();
+    pick(&found, &reader.ground(&found).unwrap())
+}
+
+/// "You should stand over there", and nothing listed where: six minutes of looking for a
+/// stone platform in a pool (sun_nebby_story_finale). Its step is the one waiting on work 0x4198,
+/// listed while that holds 2, at its middle, so that a way there goes well over its edge; a step
+/// waiting on any other work is still in no list.
+#[test]
+fn test_the_altar_s_platform_is_a_sign_walked_onto_while_its_step_is_armed() {
+    let steps = [(57.0, field::PLATFORM_WORK), (62.0, 0x4199)].map(|(x, work)| Record {
+        armed: Some((work, 2)),
+        ..record(
+            x * C,
+            59.5 * C,
+            Some(Shape {
+                west: (x - 0.9) * C,
+                north: 58.6 * C,
+                east: (x + 0.9) * C,
+                south: 60.4 * C,
+            }),
+        )
+    });
+    let listed = |held: i64| {
+        stepped(steps.clone(), held, |found, ground| {
+            let signs = found.of("signs");
+            let platforms = signs.iter().filter(|item| item.kind == field::PLATFORM);
+            for cell in platforms.flat_map(|item| item.cells()) {
+                assert!(!ground.stepped.contains(&cell));
+            }
+            found
+                .interactables
+                .iter()
+                .filter(|item| [56, 57, 61, 62].contains(&item.cell.0))
+                .map(|item| (item.kind.clone(), item.cell, item.size))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(listed(2), [(field::PLATFORM.to_string(), (57, 59), (1, 1))]);
+    assert_eq!(listed(3), []);
+}
+
+/// An alcove whose step runs case 5450 of the game's shared scripts, in no list: a player had
+/// no way to find the fitting room. No work arms it; a step of another number is still in no
+/// list.
+#[test]
+fn test_a_boutique_s_fitting_room_is_a_sign_walked_onto() {
+    let steps = [(57.5, 5450), (62.5, 2)].map(|(x, number)| Record {
+        number,
+        armed: Some((0, 0)),
+        ..record(
+            x * C,
+            59.5 * C,
+            Some(Shape {
+                west: (x - 2.0) * C,
+                north: 57.5 * C,
+                east: (x + 2.0) * C,
+                south: 61.5 * C,
+            }),
+        )
+    });
+    let listed = stepped(steps, 1, |found, _ground| {
+        found
+            .of("signs")
+            .iter()
+            .filter(|item| [57, 62].contains(&item.cell.0))
+            .map(|item| (item.kind.clone(), item.cell, item.size))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(listed, [("fitting room".to_string(), (57, 59), (1, 1))]);
+}
+
+/// The platform behind each of the Elite Four, which takes the player back to the hall once
+/// they are beaten, was in no list (sun_elite4_hala). Its step is number 2 of its zone, waiting
+/// for work 0x4001 to hold 1; another step waiting on the same work is not one.
+#[test]
+fn test_the_league_s_platform_is_an_exit_walked_round_while_its_step_is_armed() {
+    let steps = [(57.5, 2), (62.5, 52800)].map(|(x, number)| Record {
+        number,
+        armed: Some((0x4001, 1)),
+        ..record(
+            x * C,
+            59.5 * C,
+            Some(Shape {
+                west: (x - 1.0) * C,
+                north: 58.5 * C,
+                east: (x + 1.0) * C,
+                south: 60.5 * C,
+            }),
+        )
+    });
+    let listed = |held: i64| {
+        stepped(steps.clone(), held, |found, ground| {
+            let exits = found.of("exits");
+            let platforms = exits.iter().filter(|item| item.kind == field::PLATFORM);
+            for cell in platforms.clone().flat_map(|item| item.cells()) {
+                assert!(ground.stepped.contains(&cell));
+            }
+            platforms
+                .map(|item| (item.kind.clone(), item.cell, item.size))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(listed(1), [(field::PLATFORM.to_string(), (56, 58), (3, 3))]);
+    assert_eq!(listed(0), []);
+}
+
 /// Two of Hau'oli City's gates say "Caution! Wet paint!" in place of moving the player while
 /// work 0x4143 holds under 5 (`zones.Record.opens`), and P led through one: its ground crosses
 /// it once the work holds 5, and where the work is not read, as before.
@@ -2115,6 +2382,60 @@ fn test_a_gate_whose_paint_is_still_wet_is_crossed_only_once_the_story_opens_it(
     assert_eq!(crossings(Some(4)), 0);
     assert_eq!(crossings(Some(5)), 1);
     assert_eq!(crossings(None), 1);
+}
+
+/// Vast Poni Canyon's way on leads to one altar in the player's own world and to the other in
+/// the world through it, two warps at one place, each hidden by a flag: pa3ds said the first
+/// in both. Where the flags are not read, the first is said as before.
+#[test]
+fn test_of_two_ways_at_one_place_the_one_the_story_has_there_is_listed() {
+    let base = rom();
+    let mut areas = base.areas.clone();
+    let door = areas[&AREA].warps[0][0].clone();
+    areas[&AREA].warps = vec![vec![
+        Record {
+            when: Some((0x2DD, 0)),
+            ..door.clone()
+        },
+        Record {
+            leads_to: Some(LIVING_ROOM),
+            when: Some((0x2DE, 0)),
+            ..door
+        },
+    ]];
+    let worlds = Arc::new(SunZones { areas, ..base });
+
+    let leads = |flags: [Option<i64>; 2]| -> Vec<Option<i64>> {
+        let bedroom = Bedroom::new();
+        let emu = FakeEmulator::new(served(&bedroom.memory));
+        let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+        let reader = SunFieldReader::with_furniture(
+            memory.clone(),
+            names(&memory),
+            Some(worlds.clone()),
+            None,
+            None,
+            bedroom.layout,
+            "off",
+            IndexMap::new(),
+            IndexMap::new(),
+            None,
+            None,
+            None,
+            None,
+            Some(Rc::new(move |number| Ok(flags[(number - 0x2DD) as usize]))),
+            Rc::new(py::time::monotonic),
+        );
+        reader.track(&bedroom.found);
+        let r#where = reader.poll().unwrap().expect("the player placed");
+        let listed = reader.interactables(&r#where).unwrap();
+        listed.of("exits").iter().map(|item| item.zone).collect()
+    };
+
+    assert_eq!(leads([Some(0), Some(1)]), [Some(OUTSIDE)]);
+    assert_eq!(leads([Some(1), Some(0)]), [Some(LIVING_ROOM)]);
+    assert_eq!(leads([Some(1), Some(1)]), []);
+    assert_eq!(leads([None, None]), [Some(OUTSIDE)]);
 }
 
 /// Mahalo Trail's two blocks were in variant 2 with the Plank Bridge broken, and P led across
@@ -2198,6 +2519,28 @@ fn test_a_model_loaded_but_not_drawn_is_not_listed() {
     let at = bedroom.listed(Some(rom()), None).unwrap();
     assert!(at.of("people").len() == 1 && !at.settling);
     bedroom.memory.u32(NODE + field::NODE_VISIBLE, &[0]);
+    let at = bedroom.listed(Some(rom()), None).unwrap();
+    assert!(at.of("people").is_empty());
+}
+
+/// The Festival Plaza's first guest was not listed: a model dressed as a player keeps its
+/// body's node not visible, and draws the clothes over it (sun_festival_plaza_tutorial).
+#[test]
+fn test_a_guest_is_drawn_by_their_clothes() {
+    let bedroom = Bedroom::new();
+    let memory = &bedroom.memory;
+    let (dressed, clothes) = (0x3096E000, 0x3096F000);
+    memory.u32(MEOWTH + field::MODEL_DRAWN, &[dressed]);
+    memory.u32(dressed, &[bedroom.vtables[field::DRESSED], NODE]);
+    memory.u32(
+        dressed + field::PART_NODE + 13 * field::PART_SIZE,
+        &[clothes],
+    );
+    memory.u32(NODE + field::NODE_VISIBLE, &[0]);
+    memory.u32(clothes + field::NODE_VISIBLE, &[1]);
+    let at = bedroom.listed(Some(rom()), None).unwrap();
+    assert_eq!(at.of("people").len(), 1);
+    memory.u32(clothes + field::NODE_VISIBLE, &[0]);
     let at = bedroom.listed(Some(rom()), None).unwrap();
     assert!(at.of("people").is_empty());
 }
@@ -3002,37 +3345,43 @@ fn test_on_mudsdale_p_rides_over_rough_ground_s_edge_and_gets_off_where_it_does_
 }
 
 /// Ten Carat Hill's boulder was listed as "person", and P to the paths west of it led off
-/// north and said "then can't continue" (sun/big_boulder, spike 339). The boulder is a model as a
-/// person is, drawn as the puzzle's own, with a solid box round it: an obstacle over the
-/// box's cells. Its gap is the puzzle's record with a solid box at its place, across the
-/// corridor: both are cleared by the ride that pushes the boulder.
+/// north and said "then can't continue" (sun/big_boulder, spike 339); the Ruins of Hope's were
+/// too, and their holes not at all (sun/machamp_shove, spike 351). The boulder is a model as a
+/// person is, drawn as the puzzle's own, and the hole is the puzzle's: each is an obstacle over
+/// its square until the boulder lies in the hole, under the floor, and both are floor.
 #[test]
-fn test_a_pushing_puzzle_s_boulder_is_an_obstacle_and_p_past_its_gap_says_the_ride() {
+fn test_a_pushing_puzzle_s_boulder_and_its_hole_are_obstacles_until_one_fills_the_other() {
     let bedroom = Bedroom::new();
     let held = rom();
-    let gap = Record {
-        code: 0xCB,
-        ..record(48.5 * C, 60.5 * C, None)
+    let puzzle = zones::Puzzle {
+        code: 0xCC,
+        x: 43.5 * C,
+        y: 0.0,
+        z: 60.5 * C,
+        side: py::round(3.0 * C).unwrap(),
+        squares: vec![vec![2, 3, 0]],
     };
     let mut areas = held.areas.clone();
     areas[&AREA] = Area {
-        gaps: vec![gap],
+        puzzles: vec![Arc::new(puzzle)],
         ..held.areas[&AREA].clone()
     };
-    let puzzle = Arc::new(SunZones { areas, ..held });
-    prop(
-        &bedroom,
-        BODY,
-        BODY_SHAPE,
-        BODIES,
-        (48.5, 60.5),
-        &[60.0, 150.0],
-    );
-    let found = with_heap(&bedroom, &[(BODY, props::PROP)]);
+    let with_it = Arc::new(SunZones { areas, ..held });
+    // Meowth drawn as the boulder.
+    bedroom.memory.u32(MEOWTH + field::MODEL_CODE, &[0xCC]);
+    bedroom
+        .memory
+        .u32(MEOWTH + field::MODEL_NUMBER, &[pushing::FIRST]);
+    let r#box = [
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 75.0, 75.0, 150.0,
+    ];
+    prop(&bedroom, BODY, BODY_SHAPE, BODIES, (46.5, 60.5), &r#box);
+    prop(&bedroom, PROP, BOX, BODIES, (43.5, 60.5), &r#box);
+    let found = with_heap(&bedroom, &[(BODY, props::PROP), (PROP, props::PROP)]);
     let side = 84;
     let mut cells = vec![0u8; side * side];
     for z in [59, 60, 61] {
-        cells[z * side + 44..z * side + 53].copy_from_slice(&[1u8; 9]);
+        cells[z * side + 39..z * side + 53].copy_from_slice(&[1u8; 14]);
     }
     let walls: Rc<dyn Walls> = Rc::new(TestWalls::new(AreaWalls::new(
         side as i64,
@@ -3040,81 +3389,98 @@ fn test_a_pushing_puzzle_s_boulder_is_an_obstacle_and_p_past_its_gap_says_the_ri
         None,
         Vec::new(),
     )));
-    let rides = SunGameText {
-        rides: ["Tauros Charge", "", "", "Machamp Shove"]
-            .map(String::from)
-            .to_vec(),
-        ..SunGameText::default()
+
+    let moved: RefCell<Vec<(i64, i64)>> = RefCell::new(Vec::new());
+
+    type Listed = (String, i64, Option<Vec<(&'static str, bool)>>);
+    let obstacles = || -> (Vec<Listed>, HashSet<(i64, i64)>) {
+        let emu = FakeEmulator::new(served(&bedroom.memory));
+        let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
+        let reader = SunFieldReader::with_furniture(
+            memory.clone(),
+            names(&memory),
+            Some(with_it.clone()),
+            Some(walls.clone()),
+            None,
+            SUN_LAYOUT,
+            "off",
+            IndexMap::new(),
+            IndexMap::from([(0xCC, "big heavy-looking boulder".to_string())]),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Rc::new(py::time::monotonic),
+        );
+        reader.track(&found);
+        let r#where = reader.poll().unwrap().expect("the player placed");
+        let listed = reader.interactables(&r#where).unwrap();
+        let ground = reader.ground(&listed).unwrap();
+        assert!(ground.cleared.values().all(|&r#move| r#move == STRENGTH));
+        assert!((ground.cleared.keys()).all(|cell| ground.standing.contains(cell)));
+        *moved.borrow_mut() = listed
+            .interactables
+            .iter()
+            .filter_map(|item| {
+                let start = item.start?;
+                Some((item.cell.0 - start.0, item.cell.1 - start.1))
+            })
+            .collect();
+        let listed = listed
+            .interactables
+            .iter()
+            .filter(|item| item.category == OBSTACLES)
+            .map(|item| (item.kind.clone(), item.cell.0, item.pushes.clone()))
+            .collect();
+        (listed, ground.cleared.keys().copied().collect())
     };
+
+    let shut: HashSet<(i64, i64)> = (42..48)
+        .flat_map(|x| [59, 60, 61].map(|z| (x, z)))
+        .collect();
+    let here: Vec<Listed> = vec![
+        ("hole".to_string(), 42, None),
+        (
+            "big heavy-looking boulder".to_string(),
+            45,
+            Some(vec![("west", true)]),
+        ),
+    ];
+    assert_eq!(obstacles(), (here.clone(), shut.clone()));
+    assert_eq!(*moved.borrow(), [(0, 0)]);
+    // Its model is loaded only near the player, and it stands there from the first: the hole known
+    // and the boulder not, P said "can't continue" from across the cave (sun_tauros_charge).
+    bedroom.memory.u32(MEOWTH + field::MODEL_SHOWN, &[0]);
+    assert_eq!(obstacles(), (here, shut));
+    bedroom.memory.u32(MEOWTH + field::MODEL_SHOWN, &[1]);
     let spoken = bedroom.keys(
-        &["l", "l", "p", "shift+p"],
-        Some(walls),
+        &["l", "p"],
+        Some(walls.clone()),
         Some(&found),
-        Some((*puzzle).clone()),
-        Some(rides),
+        Some((*with_it).clone()),
+        None,
     );
     assert_eq!(
-        spoken[spoken.len() - 3..],
+        spoken[spoken.len() - 2..],
         [
-            "person, 3 of 3, 4 west",
-            "1 west, then can't continue, requires Machamp Shove",
-            "1 west, Machamp Shove 2 west"
+            "object, 2 of 4, 3 west, moveable west into a hole",
+            "to push west: object, 3 west"
         ]
     );
-
-    // Meowth drawn as the boulder, the box round him his body.
-    bedroom.memory.u32(MEOWTH + field::MODEL_CODE, &[0xCB]);
-    prop(
-        &bedroom,
-        BODY,
-        BODY_SHAPE,
-        BODIES,
-        (46.5, 60.5),
-        &[40.0, 150.0],
+    // Pushed a square east of where the puzzle starts it.
+    floats(
+        &bedroom.memory,
+        MEOWTH + SUN_LAYOUT.model_place,
+        &[49.5 * C, 0.0, 60.5 * C],
     );
-    let emu = FakeEmulator::new(served(&bedroom.memory));
-    let memory: Arc<dyn Memory> = Arc::new(RpcMemory::new(connect(&emu)));
-    let reader = SunFieldReader::with_furniture(
-        memory.clone(),
-        names(&memory),
-        Some(puzzle),
-        Some(TestWalls::walls()),
-        None,
-        SUN_LAYOUT,
-        "off",
-        IndexMap::new(),
-        IndexMap::from([(0xCB, "big heavy-looking boulder".to_string())]),
-        None,
-        None,
-        None,
-        None,
-        None,
-        Rc::new(py::time::monotonic),
-    );
-    reader.track(&found);
-    let r#where = reader.poll().unwrap().expect("the player placed");
-    let listed = reader.interactables(&r#where).unwrap();
-    let body = vec![(45, 60), (46, 59), (46, 60), (46, 61), (47, 60)];
-    let kept: Vec<(String, String, Vec<(i64, i64)>)> = listed
-        .interactables
-        .iter()
-        .filter(|item| item.category == OBSTACLES || item.category == "people")
-        .map(|item| (item.category.clone(), item.kind.clone(), item.cells()))
-        .collect();
-    assert_eq!(
-        kept,
-        [(
-            OBSTACLES.to_string(),
-            "big heavy-looking boulder".to_string(),
-            body.clone()
-        )]
-    );
-    assert_eq!(
-        reader.ground(&listed).unwrap().cleared,
-        body.iter()
-            .map(|&cell| (cell, STRENGTH))
-            .collect::<IndexMap<_, _>>()
-    );
+    obstacles();
+    assert_eq!(*moved.borrow(), [(3, 0)]);
+    let dropped = [43.5 * C, -150.0, 60.5 * C];
+    floats(&bedroom.memory, MEOWTH + SUN_LAYOUT.model_place, &dropped);
+    floats(&bedroom.memory, BODY + props::PROP_X, &dropped);
+    bedroom.memory.u32(PROP + props::PROP_SCENE, &[0]);
+    assert_eq!(obstacles(), (Vec::new(), HashSet::new()));
 }
 
 /// Kukui walks off after his catching lesson as the screen fades, and his model stays drawn
@@ -3854,7 +4220,7 @@ fn test_a_beat_waiting_for_a_zone_comes_as_the_field_arrives_there() {
     let scenes = profile.scenes.as_ref().unwrap();
     scenes
         .borrow_mut()
-        .demo(Some(6), None, &mut |_: &str| {})
+        .demo(Some(6), &mut |_: &str| {})
         .unwrap();
     assert!(bedroom.recorder.spoken().is_empty());
     profile.poll_field().unwrap();

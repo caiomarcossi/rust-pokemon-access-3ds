@@ -14,6 +14,7 @@ use crate::games::common::field::chunk::CHUNK;
 use crate::games::common::field::ground::{CUT, SURF};
 use crate::games::common::garc::{garc_files, message_lines};
 use crate::games::common::species_tags::{self, tagged_species};
+use crate::games::common::text::pages;
 use crate::games::gen6::field::zonedata::WARP_DOOR;
 use crate::games::gen6::field::zonetable::{INFO_KIND, INFO_NAME, INFO_PARENT, INFO_SIZE};
 use crate::games::gen6::rom::archives::{self, BERRY_SPOT, GameText, PC_LINES};
@@ -202,11 +203,13 @@ struct Text {
     moves: Option<Vec<String>>,
     items: Option<Vec<String>>,
     species: Option<Vec<String>>,
+    save: Option<&'static str>,
 }
 
 /// A language's text archive; with `pc`, the PC's own file holding those lines where the game
 /// has them (`archives.PC_LINES`) and others of its own between; with `moves`, the move names;
-/// with `items`, the item names; with `species`, the Pokémon's.
+/// with `items`, the item names; with `species`, the Pokémon's; with `save`, the question asked
+/// before saving.
 fn text_archive(want: Text) -> Vec<u8> {
     let layout = want.layout.unwrap_or_else(oras::rom);
     let trainers = want.trainers.unwrap_or_else(|| strings(&TRAINER_NAMES));
@@ -228,6 +231,14 @@ fn text_archive(want: Text) -> Vec<u8> {
     }
     if let (Some(moves), Some(file)) = (&want.moves, layout.moves) {
         files[file as usize] = message_file(&text_lines(moves));
+    }
+    if let (Some(save), Some((file, line))) = (want.save, layout.save_question) {
+        while files.len() <= file as usize {
+            files.push(Vec::new());
+        }
+        let mut lines = vec!["-".to_string(); line as usize];
+        lines.push(save.to_string());
+        files[file as usize] = message_file(&text_lines(&lines));
     }
     if let Some(pc) = &want.pc {
         let mut lines: Vec<String> = (0..PC_LINES[PC_LINES.len() - 1] * 2)
@@ -684,6 +695,29 @@ fn test_a_sprite_trainers_stand_as_is_named_for_their_class() {
     assert_eq!(text.character(0xE9), None);
 }
 
+/// ADR-0017: each by their zone and their record's index, class and name (spike 367).
+#[test]
+fn test_a_trainers_record_says_who_they_are_where_the_extra_asks_for_it() {
+    let tmp_path = TmpDir::new();
+    let rom = open_rom(tmp_path.path(), &oras_files(None), OMEGA_RUBY);
+    let text = GameText::load(&rom, "en", oras::rom()).unwrap();
+    assert!(text.own_trainers.is_empty());
+    let own = GameText::load_with(&rom, "en", oras::rom(), &IndexMap::new(), true)
+        .unwrap()
+        .own_trainers;
+    assert_eq!(
+        [0, 1, 2, 3, 7].map(|record| own[&(OLDALE, record)].as_str()),
+        [
+            "Youngster Calvin",
+            "Youngster Billy",
+            "Twins Amy & Liv",
+            "Team Magma Grunt",
+            "Lass Tiana"
+        ]
+    );
+    assert_eq!(own.len(), TRAINERS_ON_THE_MAP.len());
+}
+
 /// Spike 193: the character 0x1000 + n is drawn with the field's model 0x1BE + n, whose file
 /// names the Pokémon it draws, packed or not: Machoke with the movers, Whismur beside Zinnia. A
 /// model naming two Pokémon is left out.
@@ -1112,6 +1146,40 @@ fn test_the_bike_is_called_what_the_roms_item_names_call_the_mach_bike() {
     assert_eq!(GameText::load(&rom, "en", oras::rom()).unwrap().bike, None);
 }
 
+/// Over two lines, as Japanese and Korean ask it, and said as one.
+#[test]
+fn test_the_save_question_is_read_as_its_page_is() {
+    let tmp_path = TmpDir::new();
+    let asked = "Voulez-vous\nsauvegarder\nla partie ?";
+    let french = text_archive(Text {
+        trainers: Some(strings(&[
+            "-", "Brice", "Brice", "Brice", "Flora", "Flora", "Flora",
+        ])),
+        save: Some(asked),
+        ..Text::default()
+    });
+    let rom = open_rom(
+        tmp_path.path(),
+        &with(oras_files(None), "a/0/7/4", french),
+        OMEGA_RUBY,
+    );
+    let raw: Vec<u8> = asked.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let shown = pages(&raw).unwrap()[0].text.clone();
+    assert_eq!(
+        GameText::load(&rom, "fr", oras::rom())
+            .unwrap()
+            .save_question,
+        Some(shown.clone())
+    );
+    assert_eq!(shown, "Voulez-vous sauvegarder la partie ?");
+    assert_eq!(
+        GameText::load(&rom, "en", oras::rom())
+            .unwrap()
+            .save_question,
+        None
+    );
+}
+
 #[test]
 fn test_a_chunk_files_cell_table_is_read_alone_from_the_map_chunks() {
     let tmp_path = TmpDir::new();
@@ -1389,40 +1457,14 @@ fn test_the_maps_touch_areas_are_named_by_the_areanav_row_pointing_at_them() {
     );
 }
 
-#[test]
-fn test_each_species_other_forms_are_named_in_turn_after_every_first_form() {
-    // Egg, Unown with three forms, Latios and Groudon with two; a line between, then the forms.
-    let names = strings(&[
-        "",
-        "One form",
-        "Latios",
-        "Groudon",
-        "",
-        "One form",
-        "One form",
-        "Mega Latios",
-        "Primal Reversion",
-    ]);
-    let counts = [1, 3, 2, 2];
-    assert_eq!(
-        archives::form_names(&names, &counts),
-        IndexMap::from([
-            ((2, 1), "Mega Latios".to_string()),
-            ((3, 1), "Primal Reversion".to_string())
-        ])
-    );
-    assert_eq!(
-        archives::form_names(&names[..names.len() - 1], &counts),
-        IndexMap::<(i64, i64), String>::new()
-    );
-}
-
+/// A first form the game names is not said: "Groudon", not "Groudon Groudon".
 #[test]
 fn test_a_form_is_named_as_the_game_names_it_with_its_species_where_it_does_not() {
     let text = GameText {
         species: strings(&["Egg", "Unown", "Latios", "Groudon"]),
         forms: IndexMap::from([
             ((2, 1), "Mega Latios".to_string()),
+            ((3, 0), "Groudon".to_string()),
             ((3, 1), "Primal Reversion".to_string()),
         ]),
         ..GameText::new(strings(&["Littleroot Town"]), strings(&TRAINERS))

@@ -20,7 +20,9 @@ use crate::app::{
 };
 use crate::core::SyncCell;
 use crate::core::config::{Tables, Ui};
+use crate::core::discovery::CODE_SPAN;
 use crate::core::memory::{self, Memory};
+use crate::core::modules;
 use crate::core::rpc::{DEFAULT_PORT, MAX_READ, Process, Rpc, UdpRpc};
 use crate::core::speech::{Backend, Category, Speech};
 use crate::core::{config, folders, keyfile, words};
@@ -325,10 +327,6 @@ impl Rpc for Answering {
 
     fn reply_seconds(&self) -> f64 {
         self.0.get()
-    }
-
-    fn reads_beside_gpu(&self) -> bool {
-        unimplemented!("only how long the replies took is asked")
     }
 
     fn unsure(&self) -> bool {
@@ -690,6 +688,10 @@ fn test_a_reader_that_raises_is_logged_and_said_once() {
     assert_eq!(backend.spoken(), ["Reader error"]);
     assert!(logged.borrow().join("\n").contains("ValueError: a reader"));
     assert!(logged.borrow().join("\n").contains("raised at"));
+    // Beside the snapshot, for a player who plays without a log.
+    let beside = tmp.path().join("20260923-000000_reader-error.txt");
+    let beside = std::fs::read_to_string(beside).unwrap();
+    assert!(beside.contains("ValueError: a reader"));
     // The same line failing the next poll, and every poll after: already said, and already logged.
     assert_eq!(faults.caught(&failure, 100.02), None);
     assert_eq!(faults.caught(&failure, 130.0), None);
@@ -739,6 +741,8 @@ fn test_each_bug_is_said_for_itself() {
 /// said; a run left going overnight on a broken screen must not fill the disk with them.
 #[test]
 fn test_a_snapshot_of_the_failure_is_written_and_then_capped() {
+    let tmp = TmpDir::new();
+    let folder = tmp.path().to_path_buf();
     let (log, logged) = logger();
     let taken = Rc::new(Cell::new(0));
     let counter = taken.clone();
@@ -747,10 +751,7 @@ fn test_a_snapshot_of_the_failure_is_written_and_then_capped() {
         log,
         Some(Box::new(move || {
             counter.set(counter.get() + 1);
-            Ok(Some(PathBuf::from(format!(
-                "capture-{}.idx",
-                counter.get()
-            ))))
+            Ok(Some(folder.join(format!("capture-{}.idx", counter.get()))))
         })),
         0.0,
         2,
@@ -765,11 +766,11 @@ fn test_a_snapshot_of_the_failure_is_written_and_then_capped() {
         .filter(|line| line.starts_with("snapshot"))
         .collect();
     assert_eq!(
-        snapshots,
-        [
-            "snapshot of the failure: capture-1.idx",
-            "snapshot of the failure: capture-2.idx"
-        ]
+        snapshots.into_iter().cloned().collect::<Vec<_>>(),
+        [1, 2].map(|n| {
+            let written = tmp.path().join(format!("capture-{n}.idx"));
+            format!("snapshot of the failure: {}", written.display())
+        })
     );
     assert!(
         logged
@@ -802,14 +803,18 @@ fn test_a_snapshot_that_cannot_be_taken_is_not_a_second_failure() {
     );
 }
 
-/// An executable naming the message window classes, as the emulator serves it.
 fn emulator_running_a_game() -> HashMap<i64, Vec<u8>> {
+    emulator_naming(&msgwin::CLASSES)
+}
+
+/// An executable naming the message window classes, as the emulator serves it.
+fn emulator_naming(named: &[&str]) -> HashMap<i64, Vec<u8>> {
     let memory = FakeMemory::new();
     // `regions` probes the first page of every 16 KiB, so a code image whose first page is blank
     // is a code image the runtime cannot find at all.
     memory.write(CODE.0, b"fake executable");
     let classes = FakeClasses::new(memory.clone());
-    for mangled in msgwin::CLASSES {
+    for mangled in named {
         classes.add(mangled);
     }
     let image = memory.read(CODE.0, 0x2000).unwrap();
@@ -825,10 +830,12 @@ fn emulator_running_a_game() -> HashMap<i64, Vec<u8>> {
 }
 
 /// A profile that is the catalog's in all but its dialogue poll, which `poll` stands in for:
-/// where the Python's tests patched `DialogueReader.poll`.
+/// where the Python's tests patched `DialogueReader.poll`; and in its look at the app running,
+/// where `app` is given: where they patched `SunProfile.poll_app`.
 struct Patched {
     real: Rc<dyn Profile>,
     poll: Box<dyn Fn(&dyn Profile) -> Result<bool>>,
+    app: Option<Box<dyn Fn() -> bool>>,
 }
 
 impl Profile for Patched {
@@ -836,7 +843,10 @@ impl Profile for Patched {
         self.real.track(found)
     }
     fn poll_app(&self) -> Result<bool> {
-        self.real.poll_app()
+        match &self.app {
+            Some(app) => Ok(app()),
+            None => self.real.poll_app(),
+        }
     }
     fn app_sweep_wanted(&self) -> bool {
         self.real.app_sweep_wanted()
@@ -889,9 +899,113 @@ fn patched(
         session.profile = Rc::new(Patched {
             real: session.profile.clone(),
             poll,
+            app: None,
         });
         Ok(session)
     }
+}
+
+/// The emulator, `learning` called at each look for the modules loaded, which asks for the header
+/// of the code span's first page alone before any other: where Python's test patched
+/// `Discovery.learn`.
+struct Learning {
+    rpc: Arc<dyn Rpc>,
+    learning: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Rpc for Learning {
+    fn port(&self) -> u16 {
+        self.rpc.port()
+    }
+    fn read(&self, address: i64, size: i64) -> Result<Vec<u8>> {
+        self.rpc.read(address, size)
+    }
+    fn read_each(&self, reads: &[(i64, i64)]) -> Result<IndexMap<i64, Vec<u8>>> {
+        if reads == [(CODE_SPAN.0 + modules::HEADER, 4)] {
+            (self.learning)();
+        }
+        self.rpc.read_each(reads)
+    }
+    fn reply_seconds(&self) -> f64 {
+        self.rpc.reply_seconds()
+    }
+    fn unsure(&self) -> bool {
+        self.rpc.unsure()
+    }
+    fn confirm(&self) -> Result<bool> {
+        self.rpc.confirm()
+    }
+    fn attach(&self) -> Result<Process> {
+        self.rpc.attach()
+    }
+}
+
+/// Box Search opened in the PC Box's walk was not known for an app for 10 s (us_pc). Known
+/// between the walk's chunks, its classes are learned once the walk is done.
+#[test]
+fn test_an_app_started_amid_a_walk_of_sun_s_heaps_is_known_before_it_is_done() {
+    let walking = Rc::new(Cell::new(false));
+    // What each look at the app found, and how many looks there had been at each learning.
+    let polled: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let learned: Arc<Mutex<Vec<usize>>> = Arc::default();
+
+    let start = {
+        let (walking, polled) = (walking.clone(), polled.clone());
+        move |game: Running,
+              rpc: Arc<dyn Rpc>,
+              speech: Rc<Speech>,
+              code: (i64, i64),
+              setup: Setup,
+              image: &[u8]| {
+            let mut session = catalog::start(game, rpc, speech, code, setup, image)?;
+            let (walked, seen, polled) = (walking.clone(), walking.clone(), polled.clone());
+            session.walk = Some(Rc::new(move |between: &dyn Fn()| {
+                walked.set(true);
+                between();
+                walked.set(false);
+                Ok(IndexMap::new())
+            }));
+            session.profile = Rc::new(Patched {
+                real: session.profile.clone(),
+                poll: Box::new(|real| real.poll_dialogue()),
+                app: Some(Box::new(move || {
+                    polled.lock().unwrap().push(seen.get());
+                    seen.get()
+                })),
+            });
+            Ok(session)
+        }
+    };
+    let emu = FakeEmulator::with(
+        emulator_naming(&sm::msgwin::CLASSES),
+        vec![(11, sm::SUN as u64, "kujira-1".to_string())],
+        0,
+        0,
+    );
+    let rpc = Arc::new(Learning {
+        rpc: connect(&emu),
+        learning: {
+            let (polled, learned) = (polled.clone(), learned.clone());
+            Box::new(move || {
+                let looks = polled.lock().unwrap().len();
+                learned.lock().unwrap().push(looks);
+            })
+        },
+    });
+    run_with(
+        rpc,
+        Rc::new(Speech::plain(Recorder::new())),
+        Settings {
+            tick: 0.0,
+            ..Settings::default()
+        },
+        &ticks_up_to(3),
+        quiet(),
+        &start,
+    )
+    .unwrap();
+    assert_eq!(polled.lock().unwrap()[..3], [false, true, false]);
+    assert_eq!(learned.lock().unwrap()[..2], [1, 3]);
 }
 
 fn ticks_up_to(count: i64) -> impl Fn() -> bool {
@@ -986,6 +1100,28 @@ fn lose_the_emulator(
             real.poll_dialogue()
         })
     })
+}
+
+/// Before 2126.2 nothing is read at all, and the player still hears which version pa3ds needs
+/// (ADR-0045).
+#[test]
+fn test_an_azahar_too_old_to_answer_is_checked_for_its_age() {
+    let checked = Rc::new(Cell::new(false));
+    let emu = FakeEmulator::with_version(HashMap::new(), game(), 0, 0, 1);
+    let attached = checked.clone();
+    run(
+        connect(&emu),
+        Rc::new(Speech::plain(Recorder::new())),
+        Settings {
+            wait: 0.0,
+            attached: Some(Rc::new(move || attached.set(true))),
+            ..Settings::default()
+        },
+        &|| checked.get(),
+        quiet(),
+    )
+    .unwrap();
+    assert!(checked.get());
 }
 
 /// 2026-09-25: a session left running retried its reads into the rig's new emulator before
@@ -1388,7 +1524,7 @@ fn test_each_engine_puts_its_own_game_together() {
     .unwrap();
     assert!(gen6.pages.is_some() && gen6.walk.is_none());
     assert!(gen6.classes.iter().any(|class| class == msgwin::CLASSES[0]));
-    assert!(sun.pages.is_none() && sun.walk.is_some());
+    assert!(sun.pages.is_some() && sun.walk.is_some());
     // A NO_PROCESS emulator is the one that has been asked for nothing yet.
     assert_eq!(emu.selected(), NO_PROCESS);
 }

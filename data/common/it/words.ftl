@@ -163,7 +163,6 @@ touch-nothing = niente da toccare
 touch-no-drag = niente da trascinare
 touch-continue = continua
 touch-off = il touch è disattivato
-touch-not-listening = Azahar non riceve tocchi da pa3ds
 touch-holding = tenendo { $target }
 touch-dropped = lasciato su { $target }
 
@@ -177,6 +176,14 @@ dowsing-red = rosso
 dowsing-nothing = niente
 decorating-placeable = posizionabile
 decorating-not-placeable = non posizionabile
+page-placed = { $sign }, { $row ->
+        [top] in alto
+       *[bottom] in basso
+    } { $side ->
+        [left] a sinistra
+        [middle] al centro
+       *[right] a destra
+    }
 
 ## The Pokédex's habitat map
 
@@ -277,6 +284,10 @@ berry-picker-lineup = { $first }, { $second } e { $third }
 berry-picker-not-up = { $pokemon } non è fuori
 berry-picker-no-berry = nessuna bacca { $number }
 berry-picker-no-pokemon = nessun Pokémon { $number }
+berry-picker-chances = { $count ->
+    [one] { $count } possibilità rimasta
+   *[other] { $count } possibilità rimaste
+}
 head-it-ball = { $pokemon }
 head-it-ball-nobody = gomitolo
 head-it-no-pokemon = nessun Pokémon { $number }
@@ -332,8 +343,15 @@ setting-pa3ds-ui-trainer_party-about = All'inizio di una lotta contro un allenat
 setting-pa3ds-ui-trainer_party-text = Dirlo
 setting-pa3ds-ui-trainer_party-beeps = Un bip per ciascuno
 setting-pa3ds-ui-trainer_party-off = Nessuna delle due
+setting-pa3ds-ui-credits_names = Nomi nei titoli di coda
+setting-pa3ds-ui-credits_names-about = Dice i nomi dello staff mentre scorrono nei titoli di coda di un gioco. Ciò che viene tralasciato è scritto, dal tuo stesso gioco, in un file nella cartella credits della cartella user di pa3ds, da leggere quando vuoi.
+setting-pa3ds-ui-credits_song = Parole della canzone nei titoli di coda di X e Y
+setting-pa3ds-ui-credits_song-about = X e Y scrivono sullo schermo le parole della canzone dei titoli di coda nella tua lingua con il francese sotto, e gli ultimi versi in sette lingue insieme. Dirle nella tua lingua ("own"), in tutte ("all") o per niente ("off").
+setting-pa3ds-ui-credits_song-own = Nella tua lingua
+setting-pa3ds-ui-credits_song-all = In tutte le lingue
+setting-pa3ds-ui-credits_song-off = Per niente
 setting-pa3ds-ui-language = Lingua
-setting-pa3ds-ui-language-about = La lingua in cui pa3ds dice le sue parole, come nome di una cartella dei suoi dati: en, fr, de, es, it, ja, ko, zh-CN o zh-TW. Se vuota, segue la lingua del gioco, che pa3ds legge dal salvataggio; impostala quando questa è sbagliata, come per una traduzione amatoriale sopra un'altra lingua, e in Sole e Luna, il cui salvataggio pa3ds non sa leggere, dove è anche la lingua del gioco.
+setting-pa3ds-ui-language-about = La lingua in cui pa3ds dice le sue parole, come nome di una cartella dei suoi dati: en, fr, de, es, it, ja, ko, zh-CN o zh-TW. Se vuota, segue la lingua del gioco, che pa3ds legge dal salvataggio; impostala quando questa è sbagliata, come per una traduzione amatoriale sopra un'altra lingua.
 setting-pa3ds-audio-tones = Volume relativo dei toni
 setting-pa3ds-audio-tones-about = Quanto è forte il breve tono che suona quando si sposta il cursore di una mappa o della modalità touch, più acuto quanto più è in alto e spostato a destra quanto più è a destra, per dire dove si trova il cursore: 1 forte quanto il gioco, 0.5 a metà volume, 1.5 più forte, 0 nessun tono; nella finestra delle impostazioni, in percentuale, 100 forte quanto il gioco.
 setting-pa3ds-audio-footsteps = Volume relativo dei passi
@@ -363,13 +381,13 @@ setting-pa3ds-touch-wrap-about = In modalità touch, passa dall'ultimo pulsante 
 setting-pa3ds-touch-next_row = Passa alla riga successiva
 setting-pa3ds-touch-next_row-about = In modalità touch, J e L passano alla riga sopra o sotto alla fine di una riga; false li tiene nella loro riga, così premendo L qualche volta si finisce sempre a destra.
 setting-pa3ds-touch-drag = Come trascinare
-setting-pa3ds-touch-drag-about = Trascina tenendo premuto Maiusc, o un tuo tasto assegnato al trascinamento in keys.toml, e lascia il tocco quando lo rilasci ("hold"), oppure premilo per prendere e premilo di nuovo per lasciare ("toggle"). Si trascina solo in Poké io&te.
+setting-pa3ds-touch-drag-about = Trascina tenendo premuto Maiusc, o un tuo tasto assegnato al trascinamento in keys.toml, e lascia il tocco quando lo rilasci ("hold"), oppure premilo per prendere e premilo di nuovo per lasciare ("toggle"). Si trascina solo in Poké io&te e in Poké Relax.
 setting-pa3ds-touch-drag-hold = Tieni premuto Maiusc
 setting-pa3ds-touch-drag-toggle = Premi per prendere, premi per lasciare
 setting-pa3ds-amie-descriptions = Descrivi ciò che fa il Pokémon
-setting-pa3ds-amie-descriptions-about = In Poké io&te, dice ciò che si vede fare al tuo Pokémon quando comincia e smette: guardarsi intorno, guardare la tua mano, mangiare, alzare la mano per battere cinque. Ognuna delle sue animazioni viene descritta mentre si svolge, con una frase propria di quel Pokémon. Dice anche i cuori che porta una carezza, e quando il batti cinque riesce.
+setting-pa3ds-amie-descriptions-about = In Poké io&te e in Poké Relax, dice ciò che si vede fare al tuo Pokémon quando comincia e smette: guardarsi intorno, guardare la tua mano, mangiare, alzare la mano per battere cinque. Ognuna delle sue animazioni viene descritta mentre si svolge, con una frase propria di quel Pokémon. Dice anche i cuori che porta una carezza, e quando il batti cinque riesce.
 setting-pa3ds-amie-fidgets = Descrivi i movimenti spontanei del Pokémon
-setting-pa3ds-amie-fidgets-about = Con le descrizioni di Poké io&te attive, dice anche i piccoli movimenti che il tuo Pokémon fa da solo ogni pochi secondi. Disattivato, si dice solo come reagisce a te.
+setting-pa3ds-amie-fidgets-about = Con le descrizioni attive, dice anche i piccoli movimenti che il tuo Pokémon fa da solo ogni pochi secondi. Disattivato, si dice solo come reagisce a te.
 setting-pa3ds-amie-berry_first = Cogli la Bacca dice prima la bacca
 setting-pa3ds-amie-berry_first-about = Dice ogni Pokémon che vuole una bacca nell'ordine in cui la dai, la bacca e poi il Pokémon, "Baccananas per Pikachu"; false dice prima il Pokémon, "Pikachu vuole Baccananas".
 setting-pa3ds-amie-one_at_a_time = Cogli la Bacca dice un Pokémon alla volta
@@ -415,6 +433,12 @@ setting-pa3ds-finder-directions = Direzioni del Pokévisore
 setting-pa3ds-finder-directions-about = Dove guarda il Pokévisore e dove si trova un Pokémon: in gradi («degrees») o nei punti cardinali («compass»).
 setting-pa3ds-finder-directions-degrees = Gradi
 setting-pa3ds-finder-directions-compass = Punti cardinali
+setting-pa3ds-mantine_surf-feedback = Cosa dice il Surf Mantine da solo
+setting-pa3ds-mantine_surf-feedback-about = Nel Surf Mantine dei giochi Ultra, cosa senti senza premere tasti: quando spingere a destra, tornare giù, ruotare e atterrare, i tuoi punti, la velocità, quanto sono alte le onde e cosa c’è sulla tua strada («speech»), un tono che sale quando Mantine risale l’onda e salta, ed emette bip rapidi mentre muovere il pad scorrevole ti fa accelerare o c’è ancora tempo per una rotazione, con un fischio sulla cresta, alla base e alla fine di ogni rotazione («tones»), entrambi («both») o niente («off»). I tasti rispondono e i risultati vengono detti in ogni caso.
+setting-pa3ds-mantine_surf-feedback-both = Voce e toni
+setting-pa3ds-mantine_surf-feedback-speech = Voce
+setting-pa3ds-mantine_surf-feedback-tones = Toni
+setting-pa3ds-mantine_surf-feedback-off = Disattivato
 setting-pa3ds-extras-base_stats = Statistiche del Superallenamento in numeri
 setting-pa3ds-extras-base_stats-about = R dice nella pagina del Superallenamento i punti di ogni statistica, che il gioco disegna come grafico, invece di una quota approssimativa.
 setting-pa3ds-extras-hidden_items = Strumenti nascosti
@@ -422,6 +446,10 @@ setting-pa3ds-extras-hidden_items-about = Elenca tra gli strumenti quelli nascos
 setting-pa3ds-extras-hidden_items-off = Disattivato
 setting-pa3ds-extras-hidden_items-underwater = Sott'acqua
 setting-pa3ds-extras-hidden_items-all = Ovunque
+setting-pa3ds-extras-trainer_names = Nomi propri degli Allenatori
+setting-pa3ds-extras-trainer_names-about = Chiamare un Allenatore sulla mappa con la sua classe e il suo nome, invece che con il tipo di Allenatore che sembra: il gioco mostra il nome di un Allenatore solo quando inizia la sua lotta.
+setting-pa3ds-extras-puzzle_aid = Aiuto con i rompicapi
+setting-pa3ds-extras-puzzle_aid-about = Dire come si risolve un rompicapo, cosa che il gioco lascia al giocatore: il passo successivo dell'inseguimento di Furfrou nel giardino della Reggia Aurea in X e Y, nell'elenco della mappa, e quali pulsanti premere nella prova di Chrys in Ultrasole e Ultraluna, con il tasto della pedana girevole (R).
 settings-title = Impostazioni della mod
 settings-page-general = Generale
 settings-page-speech = Voce
@@ -431,6 +459,7 @@ settings-page-touch = Modalità touch
 settings-page-amie = Poké io&&te
 settings-page-training = Superallenamento
 settings-page-finder = Pokévisore
+settings-page-mantine-surf = Surf Mantine
 settings-page-extras = Extra
 settings-browse = &Sfoglia...
 settings-language-game = La lingua del gioco
@@ -528,6 +557,7 @@ kind-crumbled-cliff = scogliera franata
 ## Battle
 
 battle-battler = { $name } Lv{ $level } { $hp }
+pokemon-form = { $form } { $name }
 battle-share = { $percent }%
 battle-party = { $count } Pokémon
 

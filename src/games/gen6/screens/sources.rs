@@ -45,6 +45,7 @@ use crate::games::common::layout_file::{FilesOnScreen, LayoutFiles};
 use crate::games::common::pokemon::Pokemon;
 use crate::games::common::screen::{ScreenPoll, ScreenText};
 use crate::games::common::screen_announce::Heard;
+use crate::games::common::slots;
 use crate::games::gen6::apps::RunningApp;
 use crate::games::gen6::game::CursorShapes;
 use crate::games::gen6::rom::archives::GameText;
@@ -147,16 +148,17 @@ pub trait OwnSources: OwnLists {
 
 /// Every screen's cursor source a gen 6 game has, asked in their order.
 ///
-/// The Python's `windows`, the menu cursors on screen, and `targets`, the battle's shiny
-/// Pokémon by position, are the profile's cursor reader's and battle reader's: handed to
-/// `moved` and `poll`, as those readers are the profile's.
+/// The Python's `windows`, the menu cursors on screen, `pictures`, the cursors drawn as a picture
+/// alone, a battle's, and `targets`, the battle's shiny Pokémon by position, are the profile's
+/// cursor reader's and battle reader's: handed to `moved` and `poll`, as those readers are the
+/// profile's.
 pub struct CursorSources {
     apps: Rc<RefCell<RunningApp>>,
     layouts: Rc<Layouts>,
     registered: Option<Rc<RefCell<Registered>>>,
     labels: HashSet<String>,
     own: Rc<dyn OwnSources>,
-    box_mode: Option<boxes::Mode>,
+    box_mode: Option<slots::Mode>,
     box_titles: Option<boxes::Titles>,
     bag: Option<Rc<RefCell<bag::Chosen>>>,
     bag_sort: bag_sort::BagSort,
@@ -168,6 +170,7 @@ pub struct CursorSources {
     rows: rows::Rows,
     /// Whether the last screen poll found a cursor on screen.
     cursor_shown: Rc<Cell<bool>>,
+    battle_cursor: rows::BattleCursor,
     mart: mart::Jumps,
     xy_list: pokedex::XyList,
     search_rows: scrolled::Scrolled,
@@ -220,9 +223,9 @@ impl CursorSources {
             })
         };
 
-        let box_mode = shapes
-            .r#box
-            .map(|r#box| boxes::Mode::new(memory.clone(), r#box.mode, box_process));
+        let box_mode = shapes.r#box.map(|r#box| {
+            slots::Mode::new(boxes::shown(memory.clone(), Some(r#box.mode), box_process))
+        });
         // The box turned to, said from the Box's byte before its title is written (spike 298).
         let box_titles = shapes
             .r#box
@@ -301,6 +304,8 @@ impl CursorSources {
             },
             shapes.rows,
         );
+        // A battle's one cursor, read every tick where it is drawn.
+        let battle_cursor = rows::BattleCursor::new(memory.clone(), running.clone(), layouts.shape);
         // A Poké Mart's list jumped a page is said where it lands, not where it passes.
         let mart = mart::Jumps::new(
             memory.clone(),
@@ -355,6 +360,7 @@ impl CursorSources {
             shiny,
             rows,
             cursor_shown,
+            battle_cursor,
             mart,
             // X's Pokédex list says an entry by its number alone; the top screen's panel names
             // it.
@@ -369,11 +375,20 @@ impl CursorSources {
     }
 
     /// Every tick: which sources' words have changed since the last, and how the screen poll
-    /// is to follow them. `windows` is the menu cursors on screen.
-    pub fn moved(&mut self, windows: &dyn Fn() -> Vec<i64>) -> Result<Chase> {
+    /// is to follow them. `windows` is the menu cursors on screen, and `pictures` the cursors
+    /// drawn as a picture alone, a battle's.
+    pub fn moved(
+        &mut self,
+        windows: &dyn Fn() -> Vec<i64>,
+        pictures: &dyn Fn() -> Vec<i64>,
+    ) -> Result<Chase> {
         let mut chase = Chase::NONE;
         // A menu's row moved: the screen is polled now, and each tick until its word is said.
-        if self.rows.moved()? || self.oras_list.moved()? || self.xy_regions.moved()? {
+        if self.rows.moved()?
+            || self.battle_cursor.moved(pictures)?
+            || self.oras_list.moved()?
+            || self.xy_regions.moved()?
+        {
             chase |= Chase::ROW;
         }
         if self.oras_opening.waiting() {

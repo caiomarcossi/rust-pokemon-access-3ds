@@ -10,7 +10,7 @@ use super::fake_rom::{
 };
 use crate::core::rom::Rom;
 use crate::games::sm::field::parts;
-use crate::games::sm::field::zones::{self, Area, Shape, SunZones};
+use crate::games::sm::field::zones::{self, Area, Record, Shape, SunZones};
 use crate::games::sm::rom::text::{SunText, TEXT_ARCHIVES};
 use crate::games::sm::{MOON, SUN, ULTRA_MOON};
 use crate::py;
@@ -120,11 +120,11 @@ pub(crate) fn record(
     data
 }
 
-fn r#box(x: f64, z: f64, width: f64, depth: f64) -> Vec<u8> {
+fn cylinder(x: f64, z: f64, radius: f64, height: f64) -> Vec<u8> {
     [
         u32le(1),
-        u32le(zones::BOX),
-        f32s(&[x, 0.0, z, width, depth]),
+        u32le(zones::CYLINDER),
+        f32s(&[x, 0.0, z, radius, height]),
     ]
     .concat()
 }
@@ -221,7 +221,7 @@ fn route_1() -> SunZones {
             vec![
                 part(vec![(
                     door,
-                    Some(r#box(29442.5, 21798.7, 70.0, 200.0)),
+                    Some(cylinder(29442.5, 21798.7, 70.0, 200.0)),
                     Some(zones::WARP_SHAPE),
                 )]),
                 part(vec![(edge, Some(to_town), Some(zones::WARP_SHAPE))]),
@@ -233,12 +233,12 @@ fn route_1() -> SunZones {
                 part(vec![
                     (
                         potion,
-                        Some(r#box(22357.5, 20872.5, 60.0, 150.0)),
+                        Some(cylinder(22357.5, 20872.5, 60.0, 150.0)),
                         Some(zones::ITEM_SHAPE),
                     ),
                     (
                         pearl,
-                        Some(r#box(29241.3, 23196.0, 60.0, 150.0)),
+                        Some(cylinder(29241.3, 23196.0, 60.0, 150.0)),
                         Some(zones::ITEM_SHAPE),
                     ),
                 ]),
@@ -261,7 +261,7 @@ fn route_1() -> SunZones {
                     Some(
                         [
                             u32le(1),
-                            u32le(zones::CIRCLE),
+                            u32le(zones::BOX),
                             f32s(&[24636.7, 0.0, 20255.7, 0.0, 0.0, 0.0, 1.0, 80.0]),
                         ]
                         .concat(),
@@ -344,12 +344,12 @@ fn test_a_warp_a_takes_the_player_through_keeps_the_place_before_it() {
         vec![part(vec![
             (
                 door,
-                Some(r#box(25760.57, 19297.38, 100.0, 200.0)),
+                Some(cylinder(25760.57, 19297.38, 100.0, 200.0)),
                 Some(zones::WARP_SHAPE),
             ),
             (
                 hole,
-                Some(r#box(1432.0, 3131.0, 70.0, 300.0)),
+                Some(cylinder(1432.0, 3131.0, 70.0, 300.0)),
                 Some(zones::WARP_SHAPE),
             ),
             (
@@ -369,6 +369,44 @@ fn test_a_warp_a_takes_the_player_through_keeps_the_place_before_it() {
     let (x, z) = through.front.expect("a place before the hole");
     assert!((x - 1524.0).abs() <= 1524.0 * 1e-6 && (z - 3208.0).abs() <= 3208.0 * 1e-6);
     assert_eq!(across.front, None);
+}
+
+/// Vast Poni Canyon's ways to the two altars, a unit apart: two for Sun, 30, and two for Moon,
+/// each hidden by a flag of its own.
+#[test]
+fn test_a_warp_is_its_own_version_s_and_says_what_the_story_waits_on() {
+    let ways = [
+        (0xF6, 30, 0x2DD),
+        (0xF8, 30, 0x2DE),
+        (0xF8, 31, 0x2DD),
+        (0xF6, 31, 0x2DE),
+    ];
+    let ways = (0..).zip(ways).map(|(at, (to, version, flag))| {
+        let z = 933.0 - at as f64;
+        let mut way = warp(2320.0, z, 0xF5, to, zones::WARP_OPENING);
+        let placed = zones::WARP_VERSION as usize;
+        way[placed..placed + 12].copy_from_slice(&[u32le(version), u32le(flag), u32le(0)].concat());
+        let shape = cylinder(2320.0, z, 70.0, 300.0);
+        (way, Some(shape), Some(zones::WARP_SHAPE))
+    });
+    let events = event_data(&IndexMap::from([(
+        zones::WARPS,
+        vec![part(ways.collect())],
+    )]));
+    let read = |version: i64| zones::area_of(&events, version).unwrap().warps[0].clone();
+    let sun: Vec<_> = read(30)
+        .iter()
+        .map(|way| (way.leads_to, way.when))
+        .collect();
+    assert_eq!(
+        sun,
+        [
+            (Some(0xF6), Some((0x2DD, 0))),
+            (Some(0xF8), Some((0x2DE, 0)))
+        ]
+    );
+    // A ROM of no version known keeps them all.
+    assert_eq!(read(0).len(), 4);
 }
 
 /// Wela Volcano Park's paths 305 and 306 join two of its parts, lying apart in one zone:
@@ -395,7 +433,7 @@ fn test_a_warp_walked_into_another_of_its_own_zone_crosses_to_where_that_one_put
         vec![part(vec![
             shaped(east, line(9660.0, 4923.0, 9660.0, 5152.0)),
             shaped(west, line(3713.0, 5439.0, 3713.0, 5676.0)),
-            shaped(out, r#box(8422.0, 11965.0, 266.0, 411.0)),
+            shaped(out, cylinder(8422.0, 11965.0, 266.0, 411.0)),
         ])],
     )]));
     let area = zones::area(&events).unwrap();
@@ -488,7 +526,7 @@ fn test_a_photo_spot_is_read_in_its_part_s_zone() {
             zones::WARPS,
             vec![part(vec![(
                 door,
-                Some(r#box(29442.5, 21798.7, 70.0, 200.0)),
+                Some(cylinder(29442.5, 21798.7, 70.0, 200.0)),
                 Some(zones::WARP_SHAPE),
             )])],
         ),
@@ -519,7 +557,7 @@ fn test_a_fishing_spot_is_read_in_its_part_s_zone() {
             zones::WARPS,
             vec![part(vec![(
                 door,
-                Some(r#box(10350.0, 2555.0, 70.0, 200.0)),
+                Some(cylinder(10350.0, 2555.0, 70.0, 200.0)),
                 Some(zones::WARP_SHAPE),
             )])],
         ),
@@ -569,7 +607,7 @@ fn test_an_area_keeps_every_model_and_finds_one_by_its_place() {
             zones::WARPS,
             vec![part(vec![(
                 door,
-                Some(r#box(10350.0, 2555.0, 70.0, 200.0)),
+                Some(cylinder(10350.0, 2555.0, 70.0, 200.0)),
                 Some(zones::WARP_SHAPE),
             )])],
         ),
@@ -600,9 +638,9 @@ fn test_an_area_keeps_every_model_and_finds_one_by_its_place() {
 }
 
 /// Lusamine's room's step on its teleporter's panel, as area 235 has it: work 0x4185 at 2,
-/// over a box 50 by 150 (`zones.Record.armed`).
+/// over a cylinder 50 round and 150 high (`zones.Record.armed`).
 #[test]
-fn test_a_story_step_keeps_its_box_and_the_work_and_value_that_arm_it() {
+fn test_a_story_step_keeps_its_range_and_the_work_and_value_that_arm_it() {
     let door = warp(900.0, 1290.0, 0x117, 0x116, zones::WARP_OUT);
     let step = record(
         zones::STEP_RECORD,
@@ -628,7 +666,7 @@ fn test_a_story_step_keeps_its_box_and_the_work_and_value_that_arm_it() {
             zones::STEPS,
             vec![part(vec![(
                 step,
-                Some(r#box(899.8, 288.8, 50.0, 150.0)),
+                Some(cylinder(899.8, 288.8, 50.0, 150.0)),
                 Some(zones::STEP_SHAPE),
             )])],
         ),
@@ -641,12 +679,12 @@ fn test_a_story_step_keeps_its_box_and_the_work_and_value_that_arm_it() {
         (found.number, found.zone, found.armed),
         (34803, Some(0x117), Some((0x4185, 2)))
     );
-    let shape = found.shape.as_ref().expect("a box");
+    let shape = found.shape.as_ref().expect("a range");
     for (value, expected) in [
-        (shape.west, 874.8),
-        (shape.north, 213.8),
-        (shape.east, 924.8),
-        (shape.south, 363.8),
+        (shape.west, 849.8),
+        (shape.north, 238.8),
+        (shape.east, 949.8),
+        (shape.south, 338.8),
     ] {
         assert!((value - expected).abs() <= 1e-6 * expected, "{shape:?}");
     }
@@ -686,7 +724,7 @@ fn test_a_rock_is_its_action_with_the_model_under_its_number() {
             zones::WARPS,
             vec![part(vec![(
                 door,
-                Some(r#box(1656.9, 3460.2, 70.0, 200.0)),
+                Some(cylinder(1656.9, 3460.2, 70.0, 200.0)),
                 Some(zones::WARP_SHAPE),
             )])],
         ),
@@ -734,71 +772,50 @@ fn test_a_rock_is_its_action_with_the_model_under_its_number() {
     );
 }
 
-/// Ten Carat Hill's puzzle as its events have it, with a second gap (spike 339): squares 300
-/// a side from the record's place, its boulder in the second across and its gaps in the first
-/// and two down from the boulder's. The section is found by its tag, Sun's fourteenth and not
-/// Ultra Sun's; a puzzle of a model no save has reached is not read.
+/// A puzzle as Ten Carat Hill's events have theirs (spike 339), three squares down: 300 a side
+/// from the record's place, a boulder in the second across and a hole in the first and at the
+/// foot. The section is found by its tag, Sun's fourteenth and not Ultra Sun's.
 #[test]
-fn test_a_pushing_puzzle_s_gaps_are_the_squares_of_its_second_list_found_by_its_tag() {
+fn test_a_pushing_puzzle_is_its_squares_from_its_record_s_place_found_by_its_tag() {
     let door = warp(1656.9, 3460.2, 0x19, 0x18, zones::WARP_OUT);
-
-    let puzzle = |model: i64, boulders: &[[i64; 3]], gaps: &[[i64; 3]]| -> Vec<u8> {
-        let lists = 4 + zones::PUSH_RECORD;
-        let (count, holes) = (boulders.len() as i64, gaps.len() as i64);
-        let mut out = u32le(1);
-        out.extend(u32le(model));
-        out.extend(f32s(&[2420.0, 0.0, 3900.0]));
-        for value in [
-            0,
-            2,
-            3,
-            300,
-            count,
-            holes,
-            lists,
-            lists + 12 * count,
-            lists + 12 * (count + holes),
-        ] {
-            out.extend(u32le(value));
-        }
-        for entry in boulders.iter().chain(gaps) {
-            for &value in entry {
-                out.extend(u32le(value));
-            }
-        }
-        out
+    let mut record = [u32le(1), u32le(0xCB), f32s(&[2420.0, 0.0, 3900.0])].concat();
+    let squares = 4 + zones::PUSH_RECORD;
+    for value in [0, 2, 3, 300, 1, 2, 0, 0, squares, 2, 3, 1, 0, 0, 2] {
+        record.extend(u32le(value));
+    }
+    let area = zones::area(&event_data_tagged(
+        &IndexMap::from([
+            (
+                zones::WARPS,
+                vec![part(vec![(
+                    door,
+                    Some(cylinder(1656.9, 3460.2, 70.0, 200.0)),
+                    Some(zones::WARP_SHAPE),
+                )])],
+            ),
+            (9, vec![record]),
+        ]),
+        &IndexMap::from([(9, zones::PUSHES)]),
+    ))
+    .unwrap();
+    let [puzzle] = area.puzzles.as_slice() else {
+        panic!("one puzzle: {:?}", area.puzzles);
     };
-
-    let gaps_of = |model: i64| -> Vec<(f64, f64, i64)> {
-        let area = zones::area(&event_data_tagged(
-            &IndexMap::from([
-                (
-                    zones::WARPS,
-                    vec![part(vec![(
-                        door.clone(),
-                        Some(r#box(1656.9, 3460.2, 70.0, 200.0)),
-                        Some(zones::WARP_SHAPE),
-                    )])],
-                ),
-                (
-                    9,
-                    vec![puzzle(model, &[[1, 0, 1]], &[[0, 0, 1], [1, 2, 5]])],
-                ),
-            ]),
-            &IndexMap::from([(9, zones::PUSHES)]),
-        ))
-        .unwrap();
-        area.gaps
-            .iter()
-            .map(|gap| (gap.x, gap.z, gap.code))
-            .collect()
-    };
-
+    assert_eq!(puzzle.code, 0xCB);
+    assert_eq!(puzzle.squares, [[2, 3], [1, 0], [0, 2]]);
+    let holes = puzzle.squares_of(zones::HOLE_SQUARE);
+    let middles: Vec<(f64, f64)> = holes.iter().map(|&one| puzzle.middle(one)).collect();
+    assert_eq!(middles, [(2420.0, 3900.0), (2720.0, 4500.0)]);
+    assert_eq!(puzzle.floor(), [(0, 0), (1, 0), (1, 1), (0, 2), (1, 2)]);
     assert_eq!(
-        gaps_of(0xCB),
-        [(2420.0, 3900.0, 0xCB), (2720.0, 4500.0, 0xCB)]
+        [(2569.0, 3900.0), (2571.0, 3900.0), (2420.0, 4651.0)]
+            .map(|(x, z)| puzzle.square(x, z).unwrap()),
+        [Some((0, 0)), Some((1, 0)), None]
     );
-    assert_eq!(gaps_of(0xCC), []);
+    // Six cells across from a place that is not on the cells' own lines.
+    let mut cells = puzzle.cells((0, 0), 50.0).unwrap();
+    cells.sort();
+    assert_eq!((cells.len(), cells[0], cells[35]), (36, (45, 75), (50, 80)));
 }
 
 /// Ten Carat Hill's cave as its events have it, cut down (spike 339): the line along its
@@ -875,6 +892,34 @@ fn test_a_thing_keeps_the_kind_that_says_it_is_a_sign() {
     assert_eq!((sign.code, sign.script, sign.zone), (0xB, 0, Some(ROUTE)));
 }
 
+/// The Pokémon League's west door, as Sun's area 178 has it: turned 81 degrees from south to
+/// east, its range a cylinder 450 round it, and the end of its bridge the place before it.
+#[test]
+fn test_a_league_door_is_opened_from_where_its_range_ends_before_it() {
+    let half = 81.0_f64.to_radians() / 2.0;
+    let kind = [(zones::THING_KIND, "<I", zones::CHAMBER_DOOR)];
+    let mut door = record(zones::THING_RECORD, 2, 108.3, 1739.4, 703, &kind);
+    let turned = zones::THING_TURNED as usize;
+    door[turned..turned + 16].copy_from_slice(&f32s(&[0.0, half.sin(), 0.0, half.cos()]));
+    let area = zones::area(&event_data(&IndexMap::from([(
+        zones::THINGS,
+        vec![part(vec![(
+            door,
+            Some(cylinder(108.3, 1739.4, 450.0, 50.0)),
+            Some(zones::THING_SHAPE),
+        )])],
+    )])))
+    .unwrap();
+    let [found] = &area.things[0][..] else {
+        panic!("{:?}", area.things[0])
+    };
+    let front = found.front.expect("a place before it");
+    assert!(
+        (front.0 - 552.8).abs() <= 0.1 && (front.1 - 1809.8).abs() <= 0.1,
+        "{front:?}"
+    );
+}
+
 #[test]
 fn test_an_area_built_with_its_warps_and_things_alone_has_no_people() {
     let rom = SunZones {
@@ -898,6 +943,35 @@ fn test_an_area_built_with_its_warps_and_things_alone_has_no_people() {
     assert_eq!(rom.record(1, zones::ITEMS, 0.0, 0.0).unwrap(), None);
 }
 
+/// Hano Grand Resort's area: the resort's part has a warp, and the beach's, where the swimmers
+/// stand, none. Where two parts lack one, which is which is not known, and both stay of none.
+#[test]
+fn test_a_part_with_no_warp_is_the_zone_its_area_s_shapes_have_to_spare() {
+    let at = |place: f64, zone: Option<i64>| Record {
+        x: place,
+        z: place,
+        zone,
+        ..Default::default()
+    };
+    let area = Area {
+        warps: vec![vec![at(0.0, Some(86))], vec![]],
+        things: vec![vec![], vec![at(1.0, None)]],
+        trainers: vec![vec![], vec![at(2.0, None), at(3.0, None)]],
+        ..Default::default()
+    };
+    let homed = zones::homed(area, &[86, 87]);
+    let trainers: Vec<_> = homed.trainers.iter().flatten().map(|r| r.zone).collect();
+    assert_eq!(trainers, [Some(87), Some(87)]);
+    assert_eq!(homed.things[1][0].zone, Some(87));
+    assert_eq!(homed.warps[0][0].zone, Some(86));
+    let two = Area {
+        warps: vec![vec![], vec![]],
+        things: vec![vec![at(1.0, None)], vec![at(1.0, None)]],
+        ..Default::default()
+    };
+    assert_eq!(zones::homed(two.clone(), &[86, 87]), two);
+}
+
 /// Area 0's events as they lie, area 1's packed in LZ11, and area 2's first file not events,
 /// where the reading stops. The event archive is never read whole: Sun's is 332 MB.
 ///
@@ -912,7 +986,7 @@ fn test_the_rom_s_areas_are_read_file_by_file_from_their_events() {
             zones::WARPS,
             vec![part(vec![(
                 door,
-                Some(r#box(100.0, 200.0, 70.0, 200.0)),
+                Some(cylinder(100.0, 200.0, 70.0, 200.0)),
                 Some(zones::WARP_SHAPE),
             )])],
         )]))

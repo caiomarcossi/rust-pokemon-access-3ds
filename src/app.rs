@@ -32,12 +32,12 @@ use crate::core::keys::Hotkeys;
 use crate::core::loudness::Loudness;
 use crate::core::memory::{self, Memory};
 use crate::core::names::merge_all;
-use crate::core::rpc::{Process, Rpc};
+use crate::core::rpc::{Process, Rpc, UdpRpc};
 use crate::core::rtti::demangle;
 use crate::core::snapshot::{self, PAGE};
 use crate::core::speech::{Category, Speech};
 use crate::core::tones::Tones;
-use crate::core::touch::{SharedLog, TouchServer};
+use crate::core::touch::{Finger, SharedLog};
 use crate::core::words::own;
 use crate::games::catalog;
 use crate::games::common::field::keys::{
@@ -113,9 +113,6 @@ pub struct Settings {
     /// Azahar's `qt-config.ini`, where it lists the ROMs it has opened (`config.Config.emulator`).
     /// None is the one in AppData.
     pub emulator: Option<PathBuf>,
-    /// The port touch mode serves its taps on, which Azahar's touch device asks
-    /// (`--touch-port`). None is `TouchServer`'s own.
-    pub touch_port: Option<i64>,
     /// Log touch mode's targets as they change, every screen poll: a replay presses no key of
     /// pa3ds's, so without it nothing touch mode offers is on a tape (ADR-0041). On for replays,
     /// never for a player.
@@ -150,7 +147,6 @@ impl Default for Settings {
             captures: None,
             restarted: false,
             emulator: None,
-            touch_port: None,
             census: false,
             ways: None,
             attached: None,
@@ -175,6 +171,11 @@ pub fn wait_for_game(
         match rpc.attach() {
             Ok(process) => return Ok(Some(process)),
             Err(error) if error.is(Kind::RpcError) => {
+                if error.is(Kind::RpcOldError)
+                    && let Some(attached) = &settings.attached
+                {
+                    attached(); // its window says how old it is
+                }
                 if !told {
                     speech.say(&own("app-waiting", &[]), Category::System);
                     told = true;
@@ -443,14 +444,16 @@ impl Faults {
             "a reader failed, carrying on:\n{}",
             failure.detail
         ));
-        self.snapshot();
+        self.snapshot(&failure.detail);
         self.speech
             .say(&own("app-reader-error", &[]), Category::System);
         Some(failure.fault.clone())
     }
 
-    /// Capture what the readers were reading, for a test to replay the failure through.
-    fn snapshot(&self) {
+    /// Capture what the readers were reading, for a test to replay the failure through, and
+    /// the traceback beside it, `.txt` for `.idx`: a player plays without a log, and the pages
+    /// alone do not say which reader failed.
+    fn snapshot(&self, report: &str) {
         let Some(capture) = &self.capture else { return };
         if self.left.get() <= 0 {
             (self.log)("no snapshot: this run has written all it will");
@@ -461,7 +464,11 @@ impl Faults {
         let taken = panic::catch_unwind(AssertUnwindSafe(capture));
         match taken {
             Ok(Ok(Some(written))) => {
-                (self.log)(&format!("snapshot of the failure: {}", written.display()))
+                (self.log)(&format!("snapshot of the failure: {}", written.display()));
+                let beside = written.with_extension("txt");
+                if let Err(failed) = std::fs::write(beside, format!("{report}\n")) {
+                    (self.log)(&format!("no traceback beside the snapshot: {failed:?}"));
+                }
             }
             Ok(Ok(None)) => (self.log)("no snapshot of the failure: nothing had been read yet"),
             Ok(Err(failed)) => (self.log)(&format!("no snapshot of the failure: {failed:?}")),
@@ -665,10 +672,20 @@ fn session(
     .read(code.0, code.1 - code.0)?;
     // The title says which game is running, and its engine's package puts it together.
     let game = catalog::for_title(process.title_id);
-    // The server logs from a thread of its own, where the runtime's log, an `Rc`, cannot go: its
-    // lines come over a channel, into the log at each poll and once more after it closes.
+    // Touch mode's, where keys are bound: a replay touches nothing. The finger logs from a thread
+    // of its own, where the runtime's log, an `Rc`, cannot go: its lines come over a channel, into
+    // the log at each poll and once more after it closes.
     let (told, telling) = mpsc::channel::<String>();
-    let touching = touch_server(settings, log, told)?.map(Rc::new);
+    let touching = if settings.keys.is_some() {
+        let shared: SharedLog = Arc::new(move |line: &str| {
+            // A line sent once the session has ended and dropped its end has no one to read it.
+            let _ = told.send(line.to_string());
+        });
+        let own_connection = Arc::new(UdpRpc::connect(rpc.port())?);
+        Some(Rc::new(Finger::new(shared, own_connection)?))
+    } else {
+        None
+    };
     let hear_touch: Rc<dyn Fn()> = {
         let log = log.clone();
         Rc::new(move || {
@@ -828,16 +845,28 @@ fn session(
             Ok(())
         })
     };
+    // Whether an app started amid a walk, for the loop to learn its classes and sweep for it.
+    let amid = Rc::new(Cell::new(false));
     let between: Rc<dyn Fn()> = {
-        let (poll_dialogue, answer_keys, poll_screen, profile, screen) = (
+        let (poll_dialogue, answer_keys, poll_screen, profile, screen, amid) = (
             poll_dialogue.clone(),
             answer_keys.clone(),
             poll_screen.clone(),
             profile.clone(),
             screen.clone(),
+            amid.clone(),
         );
         let walking = heap_walk.is_some();
+        let tick = settings.tick;
+        // When `between` last polled, in Sun.
+        let polled = Cell::new(0.0);
         Rc::new(move || {
+            // In Sun by the clock and not by the chunk: a chunk of a walk takes 3 ms since its
+            // reads are asked for together, and everything polled at each, 10 ms, was most of a
+            // walk's second in the PC Box (us_pc, spike 361).
+            if walking && time::monotonic() - polled.get() < tick {
+                return;
+            }
             raise(poll_dialogue());
             // Sun's sweep is a walk of its heaps, half a second on Route 1, and the navigation
             // keys, the menus' cursors and the field waited it out every 2 s (sun_4.ctm,
@@ -845,15 +874,21 @@ fn session(
             // halfway through reads what the last walk found, as it would just before this one.
             // A cursor's move is chased here too: a screen's walk comes as it opens, as the
             // player sets off through it, and its first moves waited for the screen poll for
-            // 3.6 s of the party's (us_party).
+            // 3.6 s of the party's (us_party). And the app: a walk of the PC Box's heaps takes 6
+            // to 10 s polled between, and Box Search, opened in one, was known for an app that
+            // late and its first line not said (us_pc).
             if walking {
                 raise(answer_keys());
+                raise(profile.poll_app().map(|started| {
+                    amid.set(started || amid.get());
+                }));
                 raise(profile.poll_menus().map(|polled| {
                     if polled {
                         screen.wait(time::monotonic());
                     }
                 }));
                 raise(poll_screen());
+                polled.set(time::monotonic());
             }
         })
     };
@@ -938,11 +973,11 @@ fn session(
     // `rpc.unsure` catches the stalls a reader swallowed: the game restarting itself replaces the
     // RPC server just as a new emulator does (movie13, 2026-09-29).
     let mut silent = false;
-    // Python's `finally`: the keyboard hook is let go and the touch server closed however the
-    // session ends.
+    // Python's `finally`: the keyboard hook is let go and the finger lifted however the session
+    // ends.
     struct Finally {
         hotkeys: Rc<RefCell<Option<Hotkeys>>>,
-        touching: Option<Rc<TouchServer>>,
+        touching: Option<Rc<Finger>>,
         hear_touch: Rc<dyn Fn()>,
     }
     impl Drop for Finally {
@@ -985,7 +1020,8 @@ fn session(
         let mut reread: Option<String> = None;
         let outcome = attempt(|| {
             answer_keys()?;
-            let app_started = profile.poll_app()?;
+            let app_started = profile.poll_app()? || amid.get();
+            amid.set(false);
             if app_started && profile.app_sweep_wanted() {
                 sweeping.soon(started + settings.app_sweep);
             }
@@ -1130,32 +1166,6 @@ fn still_there(rpc: &dyn Rpc) -> Result<Option<bool>> {
     match rpc.confirm() {
         Ok(answer) => Ok(Some(answer)),
         Err(error) if error.is(Kind::RpcError) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// The server touch mode taps through, when keys are bound; none in a replay, and none, said
-/// in the log, where its port is taken.
-///
-/// The server's log is `told`, a channel's end, since it logs from a thread of its own.
-fn touch_server(
-    settings: &Settings,
-    log: &Log,
-    told: mpsc::Sender<String>,
-) -> Result<Option<TouchServer>> {
-    if settings.keys.is_none() {
-        return Ok(None);
-    }
-    let shared: SharedLog = Arc::new(move |line: &str| {
-        // A line sent once the session has ended and dropped its end has no one to read it.
-        let _ = told.send(line.to_string());
-    });
-    match TouchServer::new(shared, settings.touch_port) {
-        Ok(server) => Ok(Some(server)),
-        Err(error) if error.is(Kind::OsError) => {
-            log(&error.message);
-            Ok(None)
-        }
         Err(error) => Err(error),
     }
 }

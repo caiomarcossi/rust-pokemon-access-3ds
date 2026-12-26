@@ -52,4 +52,10 @@ pub mod touch_targets;
 
 pub mod screen_order;
 
+pub mod credits;
 pub mod pawn;
+
+pub mod feedback;
+pub mod forms;
+pub mod petting;
+pub mod stylus;

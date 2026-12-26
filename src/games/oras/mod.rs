@@ -13,13 +13,15 @@ use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 
+use crate::core::config::Extras;
 use crate::core::folders::data_path;
 use crate::core::memory::Memory;
 use crate::core::pathfind::SOUTH;
+use crate::games::common::credits::Source;
 use crate::games::common::field::ground::{CUT, ROCK_SMASH, STRENGTH};
 use crate::games::common::pictures;
 use crate::games::gen6::anchors::Chain;
-use crate::games::gen6::apps::FIELD;
+use crate::games::gen6::apps::{FIELD, SANGO_CREDITS};
 use crate::games::gen6::field::features::Feature;
 use crate::games::gen6::field::landform::{Belts, Landform, gen6};
 use crate::games::gen6::field::reader::PC_TILE;
@@ -162,6 +164,8 @@ pub const MOVE_NAMES: i64 = 14;
 
 /// The PC's own text (`archives.PC_LINES`).
 pub const PC_TEXT: i64 = 92;
+/// Saving's own text, and its "Would you like to save the game?".
+pub const SAVE_QUESTION: (i64, i64) = (65, 15);
 
 /// The AreaNav's text: a description a place, then the facilities' names from line 348.
 pub const FACILITY_NAMES: i64 = 33;
@@ -535,6 +539,7 @@ pub fn rom() -> &'static RomLayout {
         bike: Some(MACH_BIKE),
         acro: Some(ACRO_BIKE),
         items: Some(ITEM_NAMES),
+        save_question: Some(SAVE_QUESTION),
         pockets: Some((bag_pockets().0, 0)),
         puffs: Some(PUFF_NAMES),
         goods: Some(GOODS_NAMES),
@@ -930,18 +935,34 @@ pub fn furniture() -> &'static IndexMap<(i64, i64), FurnitureKind> {
     })
 }
 
-/// `lambda memory, _image, _text: DexNav(memory)`, as a factory `Game.features` holds.
-fn dex_nav(memory: Arc<dyn Memory>, _image: &[u8], _text: &GameText) -> Rc<dyn Feature> {
+/// `lambda memory, _image, _text, _extras: DexNav(memory)`, as a factory `Game.features` holds.
+fn dex_nav(
+    memory: Arc<dyn Memory>,
+    _image: &[u8],
+    _text: &GameText,
+    _extras: &Extras,
+) -> Rc<dyn Feature> {
     Rc::new(DexNav::new(memory))
 }
 
-/// `SecretBases`, as a factory `Game.features` holds.
-fn secret_bases(memory: Arc<dyn Memory>, image: &[u8], text: &GameText) -> Rc<dyn Feature> {
+/// `lambda memory, image, text, _extras: SecretBases(memory, image, text)`, as a factory
+/// `Game.features` holds.
+fn secret_bases(
+    memory: Arc<dyn Memory>,
+    image: &[u8],
+    text: &GameText,
+    _extras: &Extras,
+) -> Rc<dyn Feature> {
     Rc::new(SecretBases::new(memory, image, text))
 }
 
-/// `lambda memory, _image, _text: AshPiles(memory)`, as a factory `Game.features` holds.
-fn ash_piles(memory: Arc<dyn Memory>, _image: &[u8], _text: &GameText) -> Rc<dyn Feature> {
+/// `lambda memory, _image, _text, _extras: AshPiles(memory)`, as a factory `Game.features` holds.
+fn ash_piles(
+    memory: Arc<dyn Memory>,
+    _image: &[u8],
+    _text: &GameText,
+    _extras: &Extras,
+) -> Rc<dyn Feature> {
     Rc::new(AshPiles::new(memory))
 }
 
@@ -1083,6 +1104,12 @@ pub fn game() -> &'static Game {
         version_flags: Some(VERSION_FLAGS),
         models: Some(MODELS),
         worded: WORDED.iter().map(|texture| texture.to_string()).collect(),
+        credits: Some(Source {
+            app: SANGO_CREDITS,
+            archives: text_archives().clone(),
+            names: 41,
+            song: None,
+        }),
         ..Game::new(
             "Omega Ruby and Alpha Sapphire",
             [OMEGA_RUBY, ALPHA_SAPPHIRE],
